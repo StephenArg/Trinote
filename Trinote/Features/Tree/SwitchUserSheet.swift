@@ -33,7 +33,7 @@ struct SwitchUserSheet: View {
                     }
                 }
             }
-            .navigationTitle(String(localized: "Switch user", comment: "Switch user sheet title"))
+            .navigationTitle(String(localized: "Switch instance", comment: "Switch instance sheet title"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

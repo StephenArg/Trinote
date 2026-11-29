@@ -200,12 +200,13 @@ final class AppState {
         serverReachable = !ServerReachabilityMemory.wasUnreachable(profileId: profileId)
     }
 
-    /// Records a failed session check: a connection error means the server can't be reached, an answer (a refused
-    /// sign-in, an HTTP error) means it can. Anything else leaves things as they are.
+    /// Records a failed session check: Trilium refusing the session means it can be reached; anything else but a
+    /// cancelled check or a session missing on the device means no working Trilium answered
+    /// (`APIError.isServerOutOfReach`).
     private func noteServerCheckFailed(_ apiError: APIError) {
-        if apiError.isNetworkError {
+        if apiError.isServerOutOfReach {
             markServerUnreachable()
-        } else if apiError.isAnswerFromServer {
+        } else if case .unauthorized = apiError {
             markServerReachable()
         }
     }
@@ -1818,29 +1819,40 @@ final class AppState {
         }
 
         Task { @MainActor in
-            await self.finishOnlineProfileActivationAfterLaunch(profile: profile, hadPersistedSessionCookies: hadPersistedSessionCookies)
+            await self.checkSessionAfterLaunch(profile: profile)
         }
     }
 
-    /// Runs after launch: `restoreSession`, offline queues, a full or quick sync (`OfflineCacheSettings.fullSyncOnLaunch`),
-    /// WebSocket — without blocking the main tab / cached tree.
-    private func finishOnlineProfileActivationAfterLaunch(profile: ServerProfile, hadPersistedSessionCookies: Bool) async {
-        guard let client = self.client as? TriliumClient else { return }
+    /// Runs after launch, with the cached notes already showing: `restoreSession`, offline queues, a full or quick
+    /// sync (`OfflineCacheSettings.fullSyncOnLaunch`), WebSocket.
+    ///
+    /// Signed in on this phone, the person stays signed in whatever the check finds, until they sign out: a server
+    /// that is down or out of reach leaves the app on its cache (checking again), and a session the server refused
+    /// shows the Signed Out alert over the cached notes, as it does while the app runs.
+    func checkSessionAfterLaunch(profile: ServerProfile) async {
+        guard let client else { return }
         do {
             // This is the launch's server check: one set off by a network change meanwhile would only repeat it.
             isCheckingServer = true
             do {
-                try await restoreSessionWithTimeout(client: client, seconds: Self.serverCheckSeconds)
+                if let tc = client as? TriliumClient {
+                    try await restoreSessionWithTimeout(client: tc, seconds: Self.serverCheckSeconds)
+                } else {
+                    try await TriliumSessionFactory.restoreSession(of: client, timeout: Self.serverCheckSeconds)
+                }
                 isCheckingServer = false
             } catch {
                 isCheckingServer = false
                 throw error
             }
+            guard activeProfile?.id == profile.id else { return }
             markServerReachable()
             await resumeOrEndProtectedSessionAfterLaunch(profileId: profile.id)
             self.connectionError = nil
             self.lastRefreshed = .now
-            await saveSessionCookies(of: client, profileId: profile.id, reason: "launch")
+            if let tc = client as? TriliumClient {
+                await saveSessionCookies(of: tc, profileId: profile.id, reason: "launch")
+            }
             Log.auth.info("Connected to \(profile.name)")
             syncManager.restoreSyncState(profileId: profile.id)
             _ = try await triliumInstanceId(for: profile)
@@ -1860,15 +1872,18 @@ final class AppState {
         } catch {
             let apiError = APIError.from(error)
             if case .cancelled = apiError { return }
-            let canUseCacheOffline = hadPersistedSessionCookies && !apiError.isAuthError && apiError.isNetworkError
-            if canUseCacheOffline {
-                // The phone has a network but the server didn't answer: cache only, until a later check reaches it.
+            guard activeProfile?.id == profile.id else { return }
+            if apiError.isServerOutOfReach {
+                // The phone has a network but no working server answered: cache only, until a later check reaches it.
+                Log.auth.warning("Server out of reach at launch, working from the cache: \(error)")
                 markServerUnreachable()
                 await enterOfflineCacheMode(profile: profile)
             } else {
-                self.isAuthenticated = false
+                // The session was refused: the cached notes stay open, and the alert offers to sign in again.
+                Log.auth.warning("Session refused at launch, keeping the cached notes: \(error)")
+                if case .unauthorized = apiError { markServerReachable() }
                 self.connectionError = apiError.localizedDescription
-                Log.auth.warning("Session restore failed: \(error)")
+                self.sessionEndedByServer = true
             }
         }
     }
@@ -1947,13 +1962,13 @@ final class AppState {
             }
 
             let canUseCacheOffline = !apiError.isAuthError
-                && (apiError.isNetworkError || !networkMonitor.isConnected)
+                && (apiError.isServerOutOfReach || !networkMonitor.isConnected)
 
             if canUseCacheOffline {
                 self.client = newClient
                 self.activeProfile = profile
                 self.protectedSessionActive = false
-                if apiError.isNetworkError, networkMonitor.isConnected {
+                if networkMonitor.isConnected {
                     markServerUnreachable()
                 } else {
                     resetServerReachability(profileId: profile.id)
@@ -2013,7 +2028,6 @@ final class AppState {
             newClient = pending
         } else {
             pendingPasswordLoginClient = nil
-            try await keychain.clearServerAuthArtifacts(forServer: profile.id)
             newClient = await makeTriliumClient(
                 baseURL: url,
                 profileId: profile.id,
@@ -2033,6 +2047,8 @@ final class AppState {
         }
 
         pendingPasswordLoginClient = nil
+        // Only now: a sign-in that fails (the server down, a wrong password) leaves the stored one to use again.
+        try await keychain.clearServerAuthArtifacts(forServer: profile.id)
         try await finalizeSuccessfulLogin(
             profile: profile,
             client: newClient,
@@ -2053,7 +2069,6 @@ final class AppState {
     ) async throws {
         guard let url = profile.url else { throw APIError.invalidURL }
 
-        try await keychain.clearServerAuthArtifacts(forServer: profile.id)
         let newClient = await makeTriliumClient(
             baseURL: url,
             profileId: profile.id,
@@ -2062,6 +2077,8 @@ final class AppState {
             skipBootstrapWithoutOIDCSession: true
         )
         try await restoreSessionWithTimeout(client: newClient, seconds: 12)
+        // Only once the new session works, as for a password sign-in.
+        try await keychain.clearServerAuthArtifacts(forServer: profile.id)
 
         try await finalizeSuccessfulLogin(
             profile: profile,

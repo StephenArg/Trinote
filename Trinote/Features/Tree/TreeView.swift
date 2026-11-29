@@ -1008,7 +1008,7 @@ struct TreeView: View {
                             showSwitchUserSheet = true
                         } label: {
                             Label(
-                                String(localized: "Switch user", comment: "Tree menu: switch signed-in instance"),
+                                String(localized: "Switch instance", comment: "Tree menu: switch signed-in instance"),
                                 systemImage: "person.2"
                             )
                         }
@@ -1117,7 +1117,7 @@ struct TreeView: View {
                             showSwitchUserSheet = true
                         } label: {
                             Label(
-                                String(localized: "Switch user", comment: "Tree menu: switch signed-in instance"),
+                                String(localized: "Switch instance", comment: "Tree menu: switch signed-in instance"),
                                 systemImage: "person.2"
                             )
                         }

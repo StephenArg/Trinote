@@ -71,23 +71,34 @@ enum APIError: LocalizedError, Sendable {
         }
     }
 
+    /// The server can't be reached right now: no connection, or a proxy in front of Trilium answering for it because
+    /// Trilium is down (see `gatewayStatusCodes`).
     var isNetworkError: Bool {
         switch self {
         case .networkUnavailable, .timeout, .connectionRefused, .certificateError:
             return true
+        case .serverError(let code, _):
+            return Self.gatewayStatusCodes.contains(code)
         default:
             return false
         }
     }
 
-    /// The server itself replied, if only to refuse: it can be reached. (`noToken` is raised on the device, and
-    /// `unknown` covers connection failures that have no case of their own.)
-    var isAnswerFromServer: Bool {
+    /// What a reverse proxy, a Cloudflare Tunnel or Cloudflare itself answers when the server behind it doesn't:
+    /// 502 Bad Gateway, 503 Service Unavailable, 504 Gateway Timeout, Cloudflare's 520–527 and 530.
+    static let gatewayStatusCodes: Set<Int> = [502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 527, 530]
+
+    /// As the result of a failed session check (`restoreSession`, `GET /api/app-info`): no working Trilium answered,
+    /// so the app works from its cache and checks again. A working Trilium answers that request with the session or
+    /// with 401, so anything else (no connection, a proxy's error page, a captive portal, a TLS failure, a page from
+    /// another server at that address) counts. Only a refused session (`unauthorized`) or a missing one (`noToken`,
+    /// raised on the device) ends a session; `cancelled` says nothing.
+    var isServerOutOfReach: Bool {
         switch self {
-        case .unauthorized, .notFound, .serverError, .invalidResponse, .decodingFailed, .rejected, .totpRequired, .totpInvalid:
-            return true
-        default:
+        case .unauthorized, .noToken, .cancelled:
             return false
+        default:
+            return true
         }
     }
 
@@ -114,7 +125,8 @@ enum APIError: LocalizedError, Sendable {
             switch nsError.code {
             case NSURLErrorCancelled:
                 return .cancelled
-            case NSURLErrorNotConnectedToInternet, NSURLErrorDataNotAllowed:
+            case NSURLErrorNotConnectedToInternet, NSURLErrorDataNotAllowed,
+                 NSURLErrorInternationalRoamingOff, NSURLErrorCallIsActive:
                 return .networkUnavailable
             // A connection that dropped mid-request (a VPN going off does that) is the server going out of reach.
             case NSURLErrorTimedOut, NSURLErrorNetworkConnectionLost:
@@ -122,7 +134,11 @@ enum APIError: LocalizedError, Sendable {
             case NSURLErrorServerCertificateUntrusted,
                  NSURLErrorServerCertificateHasBadDate,
                  NSURLErrorServerCertificateNotYetValid,
-                 NSURLErrorServerCertificateHasUnknownRoot:
+                 NSURLErrorServerCertificateHasUnknownRoot,
+                 // A TLS handshake that failed, as one with another server at the address does (a VPN that is off).
+                 NSURLErrorSecureConnectionFailed,
+                 NSURLErrorClientCertificateRejected,
+                 NSURLErrorClientCertificateRequired:
                 return .certificateError
             case NSURLErrorCannotConnectToHost, NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed:
                 return .connectionRefused

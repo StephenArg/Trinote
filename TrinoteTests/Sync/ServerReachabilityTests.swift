@@ -2,8 +2,8 @@ import XCTest
 @testable import Trinote
 
 /// Whether the server answers, apart from whether the phone has a network (`AppState.serverReachable`): a session
-/// check that can't connect turns `isOnline` off so the app works from its cache, an answer turns it back on and
-/// sends what was queued, and only connection failures count.
+/// check that finds no working Trilium turns `isOnline` off so the app works from its cache, an answer turns it back
+/// on and sends what was queued, and a launch stays signed in whatever its check finds.
 /// Uses the app's shared store under a server id of its own, cleared after each test.
 @MainActor
 final class ServerReachabilityTests: XCTestCase {
@@ -81,27 +81,40 @@ final class ServerReachabilityTests: XCTestCase {
         XCTAssertTrue(ServerReachabilityMemory.wasUnreachable(profileId: profileId), "the next launch starts from the cache")
     }
 
-    func testARefusedSignInOrAnHTTPErrorIsStillAnAnswer() async throws {
+    func testARefusedSessionIsStillAnAnswer() async throws {
+        await client.setAppInfoResult(.failure(APIError.timeout))
+        await appState.checkServerAndCatchUp()
+        XCTAssertFalse(appState.serverReachable)
+
         await client.setAppInfoResult(.failure(APIError.unauthorized))
         let answered = await appState.checkServerAndCatchUp()
         XCTAssertFalse(answered)
         XCTAssertTrue(appState.serverReachable, "the server answered, if only to refuse")
         XCTAssertTrue(appState.sessionEndedByServer)
-
-        await client.setAppInfoResult(.failure(APIError.serverError(statusCode: 502, message: nil)))
-        await appState.checkServerAndCatchUp()
-        XCTAssertTrue(appState.isOnline)
-        XCTAssertFalse(ServerReachabilityMemory.wasUnreachable(profileId: profileId))
+        XCTAssertTrue(appState.isAuthenticated)
     }
 
-    func testAnErrorThatSaysNothingAboutTheServerLeavesThingsAsTheyWere() async throws {
-        await client.setAppInfoResult(.failure(APIError.timeout))
+    func testAProxyAnsweringForAServerThatIsDownIsOutOfReach() async throws {
+        await client.setAppInfoResult(.failure(APIError.serverError(statusCode: 502, message: nil)))
         await appState.checkServerAndCatchUp()
-        XCTAssertFalse(appState.serverReachable)
+        XCTAssertFalse(appState.isOnline, "a 502 comes from the proxy, not Trilium")
+        XCTAssertTrue(ServerReachabilityMemory.wasUnreachable(profileId: profileId))
+        XCTAssertFalse(appState.sessionEndedByServer)
+    }
 
-        await client.setAppInfoResult(.failure(APIError.unknown("TLS handshake failed")))
-        await appState.checkServerAndCatchUp()
-        XCTAssertFalse(appState.serverReachable, "not an answer, so still out of reach")
+    func testAnythingButAWorkingTriliumIsOutOfReach() async throws {
+        for failure in [APIError.unknown("TLS handshake failed"), .notFound("/api/app-info"), .serverError(statusCode: 500, message: nil)] {
+            await client.setAppInfoResult(.success(AppInfoResponse(
+                appVersion: "0.107.0", dbVersion: 227, syncVersion: 32, buildDate: "2026-11-08", buildRevision: "abc",
+                dataDirectory: nil, clipperProtocolVersion: nil, utcDateTime: nil
+            )))
+            await appState.checkServerAndCatchUp()
+            XCTAssertTrue(appState.serverReachable)
+
+            await client.setAppInfoResult(.failure(failure))
+            await appState.checkServerAndCatchUp()
+            XCTAssertFalse(appState.serverReachable, "\(failure)")
+        }
     }
 
     func testSessionRefreshRecordsTheSameThing() async throws {
@@ -205,6 +218,79 @@ final class ServerReachabilityTests: XCTestCase {
         XCTAssertTrue(appState.serverReachable, "no network says nothing about the server")
         let asked = await client.restoreSessionCalls
         XCTAssertEqual(asked, 0)
+    }
+
+    // MARK: - Launch
+
+    /// The launch's own check, with the cached notes already showing (`quickActivateProfileForLaunch` has set
+    /// `isAuthenticated`).
+    private func launchCheck(_ result: Result<AppInfoResponse, Error>) async throws {
+        await client.setAppInfoResult(result)
+        let profile = try XCTUnwrap(appState.activeProfile)
+        // Working from the cache makes this test's server the active one in the app's own store and gives it a sync
+        // id in the Keychain: both are put back, so the simulator's app still opens on its own server.
+        let storedProfiles = try PersistenceManager.shared.fetchServerProfiles()
+        let activeIds = Set(storedProfiles.filter(\.isActive).map(\.id))
+        let lastConnected = Dictionary(storedProfiles.map { ($0.id, $0.lastConnected) }, uniquingKeysWith: { first, _ in first })
+        await appState.checkSessionAfterLaunch(profile: profile)
+        for stored in storedProfiles {
+            stored.isActive = activeIds.contains(stored.id)
+            stored.lastConnected = lastConnected[stored.id] ?? nil
+        }
+        try? PersistenceManager.shared.context.save()
+        try? await KeychainManager.shared.clearServerAuthArtifacts(forServer: profileId)
+    }
+
+    func testALaunchWithTheServerDownOrOutOfReachStaysSignedIn() async throws {
+        let failures: [APIError] = [
+            .serverError(statusCode: 502, message: nil),
+            .serverError(statusCode: 530, message: nil),
+            .timeout,
+            .connectionRefused,
+            .certificateError,
+            .unknown("An SSL error has occurred"),
+            .notFound("/api/app-info"),
+            .decodingFailed("HTML")
+        ]
+        for failure in failures {
+            ServerReachabilityMemory.forget(profileId: profileId)
+            appState.markServerReachable()
+            appState.connectionError = nil
+
+            try await launchCheck(.failure(failure))
+
+            XCTAssertTrue(appState.isAuthenticated, "signed out by \(failure)")
+            XCTAssertFalse(appState.serverReachable, "\(failure)")
+            XCTAssertFalse(appState.isOnline)
+            XCTAssertNotNil(appState.connectionError)
+            XCTAssertFalse(appState.sessionEndedByServer, "\(failure)")
+            XCTAssertTrue(ServerReachabilityMemory.wasUnreachable(profileId: profileId), "the next launch starts from the cache")
+        }
+    }
+
+    func testALaunchWhoseSessionWasRefusedKeepsTheCachedNotesAndAsks() async throws {
+        try await launchCheck(.failure(APIError.unauthorized))
+
+        XCTAssertTrue(appState.isAuthenticated, "only signing out leaves the notes")
+        XCTAssertTrue(appState.sessionEndedByServer, "the Signed Out alert offers to sign in again")
+        XCTAssertTrue(appState.serverReachable)
+        XCTAssertNotNil(appState.connectionError)
+    }
+
+    func testALaunchWhoseServerAnswersIsOnline() async throws {
+        ServerReachabilityMemory.remember(unreachable: true, profileId: profileId)
+        appState.markServerUnreachable()
+
+        try await launchCheck(.success(AppInfoResponse(
+            appVersion: "0.107.0", dbVersion: 227, syncVersion: 32, buildDate: "2026-11-08", buildRevision: "abc",
+            dataDirectory: nil, clipperProtocolVersion: nil, utcDateTime: nil
+        )))
+
+        XCTAssertTrue(appState.isAuthenticated)
+        XCTAssertTrue(appState.isOnline)
+        XCTAssertNil(appState.connectionError)
+        XCTAssertFalse(appState.sessionEndedByServer)
+        XCTAssertFalse(ServerReachabilityMemory.wasUnreachable(profileId: profileId))
     }
 
     // MARK: - Remembered between launches

@@ -746,6 +746,12 @@ final class TreeLogicTests: XCTestCase {
         XCTAssertTrue(APIError.connectionRefused.isNetworkError)
         XCTAssertTrue(APIError.certificateError.isNetworkError)
         XCTAssertFalse(APIError.unauthorized.isNetworkError)
+        // A proxy or Cloudflare answering for a server that is down.
+        for code in [502, 503, 504, 521, 530] {
+            XCTAssertTrue(APIError.serverError(statusCode: code, message: nil).isNetworkError, "\(code)")
+        }
+        XCTAssertFalse(APIError.serverError(statusCode: 500, message: nil).isNetworkError)
+        XCTAssertFalse(APIError.serverError(statusCode: 403, message: nil).isNetworkError)
     }
 
     func testAPIErrorFromNSError() {
@@ -766,14 +772,26 @@ final class TreeLogicTests: XCTestCase {
         // A connection dropped mid-request and a failed DNS lookup both mean the server can't be reached.
         XCTAssertTrue(APIError.from(NSError(domain: NSURLErrorDomain, code: NSURLErrorNetworkConnectionLost)).isNetworkError)
         XCTAssertTrue(APIError.from(NSError(domain: NSURLErrorDomain, code: NSURLErrorDNSLookupFailed)).isNetworkError)
+        // A TLS handshake with whatever answers at the address while a VPN is off.
+        if case .certificateError = APIError.from(NSError(domain: NSURLErrorDomain, code: NSURLErrorSecureConnectionFailed)) {} else {
+            XCTFail("Expected certificateError")
+        }
+        if case .networkUnavailable = APIError.from(NSError(domain: NSURLErrorDomain, code: NSURLErrorInternationalRoamingOff)) {} else {
+            XCTFail("Expected networkUnavailable")
+        }
     }
 
-    func testOnlyAnswersFromTheServerCountAsReachingIt() {
-        XCTAssertTrue(APIError.unauthorized.isAnswerFromServer)
-        XCTAssertTrue(APIError.serverError(statusCode: 502, message: nil).isAnswerFromServer)
-        XCTAssertFalse(APIError.timeout.isAnswerFromServer)
-        XCTAssertFalse(APIError.noToken.isAnswerFromServer)
-        XCTAssertFalse(APIError.unknown("TLS").isAnswerFromServer)
+    func testOnlyTriliumRefusingTheSessionCountsAsReachingItInASessionCheck() {
+        XCTAssertFalse(APIError.unauthorized.isServerOutOfReach, "Trilium answered: signed out")
+        XCTAssertFalse(APIError.noToken.isServerOutOfReach)
+        XCTAssertFalse(APIError.cancelled.isServerOutOfReach)
+        XCTAssertTrue(APIError.timeout.isServerOutOfReach)
+        XCTAssertTrue(APIError.connectionRefused.isServerOutOfReach)
+        XCTAssertTrue(APIError.serverError(statusCode: 502, message: nil).isServerOutOfReach)
+        XCTAssertTrue(APIError.serverError(statusCode: 500, message: nil).isServerOutOfReach)
+        XCTAssertTrue(APIError.notFound("/api/app-info").isServerOutOfReach, "another server at the address")
+        XCTAssertTrue(APIError.decodingFailed("HTML").isServerOutOfReach, "a captive portal's page")
+        XCTAssertTrue(APIError.unknown("TLS").isServerOutOfReach)
     }
 
     // MARK: - Helpers
