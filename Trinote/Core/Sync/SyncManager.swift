@@ -5,12 +5,16 @@ import UIKit
 @Observable
 @MainActor
 final class SyncManager {
-    private(set) var isSyncing = false
+    private(set) var isSyncing = false {
+        didSet { updateIncrementalProgressDelay() }
+    }
     /// Progress as the UI sees it: published from the working counters below at most every 200 ms or when the whole
     /// percent changes, so a 40k-note sync doesn't redraw its banner thousands of times.
     private(set) var syncProgress: Double = 0
     private(set) var syncedNoteCount = 0
-    private(set) var totalNoteCount = 0
+    private(set) var totalNoteCount = 0 {
+        didSet { updateIncrementalProgressDelay() }
+    }
 
     @ObservationIgnored private var progressDone = 0
     @ObservationIgnored private var progressTotal = 0
@@ -30,10 +34,14 @@ final class SyncManager {
         if totalNoteCount != progressTotal { totalNoteCount = progressTotal }
         if syncProgress != progressFraction { syncProgress = progressFraction }
     }
-    private(set) var lastFullSyncDate: Date?
+    private(set) var lastFullSyncDate: Date? {
+        didSet { updateIncrementalProgressDelay() }
+    }
     private(set) var lastIncrementalSyncDate: Date?
     private(set) var syncError: String?
-    private(set) var phase: SyncPhase = .idle
+    private(set) var phase: SyncPhase = .idle {
+        didSet { updateIncrementalProgressDelay() }
+    }
 
     /// True when the most recently **finished** sync applied incoming entity rows to SwiftData (read on `phase == .done`).
     private(set) var lastCompletedSyncUpdatedLocalDatabase = false
@@ -63,12 +71,43 @@ final class SyncManager {
     /// Quick syncs stay a spinner; a progress bar is worth showing from this many changes or notes.
     static let incrementalProgressMinimum = 100
 
-    /// A quick (incremental) sync large enough for a progress bar: `syncedNoteCount` of `totalNoteCount` changes
-    /// while pulling (`.fetchingChanges`), then notes while downloading their bodies (`.downloadingContent`).
+    /// How long a quick sync must need the progress bar before it shows. A launch sync often finishes its few hundred
+    /// notes in a moment, and a bar that appears and vanishes at once jolts the tree.
+    static let incrementalProgressDelay: Duration = .seconds(1)
+
+    /// A quick (incremental) sync large enough for a progress bar, once it has needed one for
+    /// `incrementalProgressDelay`: `syncedNoteCount` of `totalNoteCount` changes while pulling (`.fetchingChanges`),
+    /// then notes while downloading their bodies (`.downloadingContent`).
     var showsIncrementalProgress: Bool {
+        incrementalProgressDelayPassed && needsIncrementalProgress
+    }
+
+    /// The bar's condition, without the delay.
+    private var needsIncrementalProgress: Bool {
         isSyncing && hasCompletedFullSync
             && (phase == .fetchingChanges || phase == .downloadingContent)
             && totalNoteCount >= Self.incrementalProgressMinimum
+    }
+
+    /// Set once this sync has needed the bar for `incrementalProgressDelay`; it stays set until the sync ends, so a
+    /// phase change mid-sync doesn't restart the wait and blink the bar.
+    private(set) var incrementalProgressDelayPassed = false
+    @ObservationIgnored private var incrementalProgressDelayTask: Task<Void, Never>?
+
+    private func updateIncrementalProgressDelay() {
+        guard isSyncing else {
+            incrementalProgressDelayTask?.cancel()
+            incrementalProgressDelayTask = nil
+            if incrementalProgressDelayPassed { incrementalProgressDelayPassed = false }
+            return
+        }
+        guard needsIncrementalProgress, !incrementalProgressDelayPassed, incrementalProgressDelayTask == nil else { return }
+        incrementalProgressDelayTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.incrementalProgressDelay)
+            guard let self, !Task.isCancelled else { return }
+            self.incrementalProgressDelayTask = nil
+            if self.isSyncing { self.incrementalProgressDelayPassed = true }
+        }
     }
 
     enum SyncPhase: Equatable {
@@ -689,6 +728,33 @@ final class SyncManager {
         var serverBehindCursor = false
     }
 
+    /// Servers asked this run to send their protected-notes password options again.
+    @ObservationIgnored private var keyMaterialRequestedProfileIds: Set<String> = []
+
+    /// Trilium's protected-notes password options sync like any option, but Trinote's pull started at the server's
+    /// latest change, after they were made. Without them protected notes can't be opened offline, so the server is
+    /// asked once a run to send them again (sectors `e` and `p`: `encryptedDataKey` and the `password…` options); this
+    /// pull then brings them. A server without a document password has none to send.
+    private func requestProtectedNotesKeyMaterialIfMissing(client: any TriliumClientProtocol, profileId: String) async {
+        await requestProtectedNotesKeyMaterial(client: client, profileId: profileId, force: false)
+    }
+
+    /// `force` asks again even when the options are on the phone or were asked for this run (the password changed in
+    /// Trilium and the server's answer didn't open the stored data key).
+    func requestProtectedNotesKeyMaterial(client: any TriliumClientProtocol, profileId: String, force: Bool) async {
+        if !force {
+            guard ProtectedNotesKeyMaterial.load(profileId: profileId)?.canOpenDataKey != true,
+                  keyMaterialRequestedProfileIds.insert(profileId).inserted
+            else { return }
+        }
+        do {
+            try await client.queueSyncSector(entityName: "options", sector: "e")
+            try await client.queueSyncSector(entityName: "options", sector: "p")
+        } catch {
+            Log.sync.warning("Couldn't ask for the protected-notes options: \(error)")
+        }
+    }
+
     /// Trilium-style pull: repeats `GET /api/sync/changed` from the saved cursor until an empty batch with nothing
     /// outstanding, applying each batch to SwiftData and saving the cursor as it goes. `nil` when a newer sync
     /// superseded this one.
@@ -701,6 +767,7 @@ final class SyncManager {
     ) async throws -> EntityPullResult? {
         var result = EntityPullResult()
         let store = await self.store
+        await requestProtectedNotesKeyMaterialIfMissing(client: client, profileId: profileId)
         var cursor = try await store.pullCursor(profileId: profileId)
         var pullIterations = 0
         /// Empty batches with `outstandingPullCount > 0` but no cursor advance (server stuck).

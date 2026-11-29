@@ -71,9 +71,23 @@ final class TreeViewModel {
     private let persistence: PersistenceManager
     private let cacheExclusion: CacheExclusionPolicy
 
-    init(appState: AppState, parentNoteId: String = "root", persistence: PersistenceManager? = nil) {
+    /// Hoisted tree: the parent note is drawn as the single top row (Trilium style) and its children one level
+    /// deeper, so inline expansion stops one level sooner.
+    let showsParentAsTopRow: Bool
+    /// The tree's parent note, kept for the hoisted top row (server answer, else the cache).
+    private(set) var treeParentNote: NoteItem?
+    /// The hoisted top row folded shut, hiding every row under it. Starts open; a new hoist builds a new view model.
+    var isTreeParentCollapsed = false
+
+    init(
+        appState: AppState,
+        parentNoteId: String = "root",
+        showsParentAsTopRow: Bool = false,
+        persistence: PersistenceManager? = nil
+    ) {
         self.appState = appState
         self.parentNoteId = parentNoteId
+        self.showsParentAsTopRow = showsParentAsTopRow
         let persistence = persistence ?? .shared
         self.persistence = persistence
         self.cacheExclusion = CacheExclusionPolicy(persistence: persistence)
@@ -84,6 +98,26 @@ final class TreeViewModel {
     var isOnline: Bool { appState.isOnline }
     /// The note whose children are this page's top-level rows.
     var treeParentNoteId: String { parentNoteId }
+    /// Deepest row depth (from this tree's top-level rows) that still expands inline; one less under a hoisted top row.
+    var inlineDepthLimit: Int {
+        showsParentAsTopRow ? TriliumTreeConstants.maxInlineDepth - 1 : TriliumTreeConstants.maxInlineDepth
+    }
+
+    /// Reads the hoisted top row's note from the cache (first paint and offline), and keeps the hoist's title current.
+    private func loadTreeParentNoteFromCache() {
+        guard showsParentAsTopRow, let profileId = serverProfileId,
+              let cached = NoteDetailViewModel.cachedNoteItem(noteId: parentNoteId, serverProfileId: profileId, persistence: persistence)
+        else { return }
+        setTreeParentNote(cached)
+    }
+
+    private func setTreeParentNote(_ note: NoteItem) {
+        guard showsParentAsTopRow else { return }
+        treeParentNote = note
+        if !note.isProtected || appState.protectedSessionActive {
+            appState.refreshHoistedNoteTitle(noteId: note.noteId, title: note.title)
+        }
+    }
 
     var rootChildren: [TreeNode] {
         get { _rootChildren }
@@ -263,6 +297,7 @@ final class TreeViewModel {
                 let pn = try await client.getNote(parentNoteId)
                 let pi = NoteItem(from: pn)
                 noteCache[parentNoteId] = pi
+                setTreeParentNote(pi)
                 let ch = try await loadChildren(of: pi, client: client)
                 return (pn, ch)
             }
@@ -348,6 +383,12 @@ final class TreeViewModel {
         } catch {
             let apiError = APIError.from(error)
             if case .cancelled = apiError {
+                return
+            }
+
+            // The hoisted note is gone from the server (deleted elsewhere): back to All Notes, as Trilium does.
+            if showsParentAsTopRow, case .notFound = apiError, appState.hoistedNoteId == parentNoteId {
+                appState.unhoist()
                 return
             }
 
@@ -652,6 +693,15 @@ final class TreeViewModel {
     /// Whether the Collapse All button has anything to do.
     var hasExpandedBranches: Bool { !expandedBranches.isEmpty }
 
+    /// Something Collapse All would close: an open branch, or the hoisted top row while it's open.
+    var canCollapseAll: Bool { hasExpandedBranches || (showsParentAsTopRow && !isTreeParentCollapsed) }
+
+    /// Collapse All: every open branch, and the hoisted top row too, so the tree folds down to that one row.
+    func collapseEverything() {
+        if showsParentAsTopRow { isTreeParentCollapsed = true }
+        collapseAllExpanded()
+    }
+
     /// Collapses every expanded branch on this tree page.
     func collapseAllExpanded() {
         guard !expandedBranches.isEmpty else { return }
@@ -674,9 +724,13 @@ final class TreeViewModel {
     ) async -> (branchId: String, noteId: String)? {
         let path = await resolvePathUnderThisTree(to: noteId)
         let (expandNoteIds, revealNoteId) = TreePathReveal.ancestorsToExpandAndRevealNoteId(
-            pathFromTreeChildrenToTarget: path
+            pathFromTreeChildrenToTarget: path,
+            maxInlineDepth: inlineDepthLimit
         )
         guard revealNoteId != nil, !path.isEmpty else { return nil }
+
+        // The note sits under the hoisted top row: open it so the note can show.
+        if showsParentAsTopRow, isTreeParentCollapsed { isTreeParentCollapsed = false }
 
         suppressVisibleNodeAnimation = true
         defer { suppressVisibleNodeAnimation = false }
@@ -695,7 +749,7 @@ final class TreeViewModel {
         }
 
         // Deepest path note that is actually attached after expansion (C3 for deep notes, not C1).
-        let visiblePath = Array(path.prefix(min(path.count, TriliumTreeConstants.maxInlineDepth + 1)))
+        let visiblePath = Array(path.prefix(min(path.count, inlineDepthLimit + 1)))
         var deepest: TreeNode?
         level = rootChildren
         for id in visiblePath {
@@ -902,6 +956,7 @@ final class TreeViewModel {
 
         guard let profileId = serverProfileId else { return false }
         do {
+            appState.unhoistIfDeleting([noteId])
             try persistence.enqueueOfflineNoteDeletion(noteId: noteId, serverProfileId: profileId, eraseNotes: eraseNotes)
             appState.backgroundSyncPendingChanges()
             return true
@@ -915,17 +970,13 @@ final class TreeViewModel {
     /// Local cleanup once the server has deleted these notes and their subnotes.
     private func forgetDeletedNotes(_ noteIds: [String]) {
         guard let profileId = serverProfileId else { return }
+        appState.unhoistIfDeleting(noteIds)
         for noteId in noteIds {
             GhostNoteTracker.shared.add(noteId, serverProfileId: profileId)
             persistence.removeFavoritesForCachedSubtree(rootNoteId: noteId, serverProfileId: profileId)
             persistence.closeOpenNoteTabs(forDeletedNoteId: noteId, serverProfileId: profileId)
         }
         try? persistence.deleteCachedNotes(noteIds: noteIds, serverProfileId: profileId)
-    }
-
-    /// Whether "Duplicate Without Children" can be offered for this server.
-    var canDuplicateWithoutChildren: Bool {
-        TriliumServerCompatibility.supportsDuplicateWithoutChildren(appState.serverAppInfo)
     }
 
     /// Duplicates a note as a new sibling under the same parent (same placement as in the tree). Returns the new note for navigation.
@@ -1007,6 +1058,7 @@ final class TreeViewModel {
         noteCache.removeAll()
         branchCache.removeAll()
         expandedBranches = savedExpansion
+        loadTreeParentNoteFromCache()
         let nodes = loadCachedChildren(parentNoteId: parentNoteId)
         guard !nodes.isEmpty else {
             expandedBranches = []
@@ -1322,7 +1374,7 @@ final class TreeViewModel {
                 let iconClass = cachedAttrs.first { $0.name == "iconClass" }?.value
                 return ChildNoteSummary(
                     noteId: n.noteId,
-                    title: n.title,
+                    title: n.readableTitle,
                     isProtected: n.isProtected,
                     type: NoteType(rawValue: n.noteType) ?? .text,
                     iconClass: iconClass,
@@ -1463,6 +1515,7 @@ final class TreeViewModel {
     // MARK: - Cache Fallback (recursive)
 
     private func loadTreeFromCache() {
+        loadTreeParentNoteFromCache()
         let nodes = loadCachedChildren(parentNoteId: parentNoteId)
         if !nodes.isEmpty {
             let withExpanded = attachExpandedCachedChildren(nodes: nodes)
@@ -1510,7 +1563,7 @@ final class TreeViewModel {
                 var seenChildren = Set<String>()
                 let noteItem = NoteItem(
                     noteId: note.noteId,
-                    title: note.title,
+                    title: note.readableTitle,
                     type: NoteType(rawValue: note.noteType) ?? .text,
                     mime: note.mime,
                     isProtected: note.isProtected,

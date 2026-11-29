@@ -41,8 +41,9 @@ extension AppState {
             // Already synced: open it at once, even while a cold launch is still restoring the session.
             let day = TodaysJournalNote.localISODay(Date())
             let persistence = PersistenceManager.shared
-            if let noteId = persistence.cachedNoteIds(withLabel: "dateNote", value: day, serverProfileId: profileId).first {
-                let title = (try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId))?.title ?? ""
+            let scopedRootId = JournalScope.cachedScopedRootId(hoistedNoteId: hoistedNoteId, profileId: profileId)
+            if let noteId = JournalScope.cachedDayNoteId(day: day, scopedRootId: scopedRootId, profileId: profileId) {
+                let title = (try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId))?.readableTitle ?? ""
                 pendingExternalOpen = .note(NoteNavItem(noteId: noteId, title: title))
                 return
             }

@@ -61,7 +61,7 @@ enum CreateNoteShortcut {
                 useParentTitleTemplate: rawTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             )
             // A parent's title template may have named it.
-            let savedTitle = (try? PersistenceManager.shared.fetchCachedNote(id: noteId, serverProfileId: profileId))?.title
+            let savedTitle = (try? PersistenceManager.shared.fetchCachedNote(id: noteId, serverProfileId: profileId))?.readableTitle
             return NoteNavItem(noteId: noteId, title: savedTitle ?? resolvedTitle)
         } catch {
             throw ShortcutError.server(APIError.from(error).localizedDescription)

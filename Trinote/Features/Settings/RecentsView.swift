@@ -143,15 +143,11 @@ struct RecentsView: View {
                 }
 
                 let leafProtected = (try? pm.fetchCachedNote(id: recent.noteId, serverProfileId: profileId))?.isProtected ?? false
-                let rowTitle = NoteItem.maskedStoredTitle(
-                    recent.title,
-                    isProtected: leafProtected,
-                    protectedSessionActive: appState.protectedSessionActive
-                )
+                let rowTitle = pm.displayTitle(storedTitle: recent.title, noteId: recent.noteId, serverProfileId: profileId)
 
                 let pathFull = pm.cachedNotePathDisplay(
                     noteId: recent.noteId,
-                    leafTitle: recent.title,
+                    leafTitle: rowTitle,
                     leafIsProtected: leafProtected,
                     serverProfileId: profileId,
                     protectedSessionActive: appState.protectedSessionActive

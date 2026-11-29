@@ -248,6 +248,8 @@ final class DraftContent {
     var content: String
     var savedAt: Date
     var serverProfileId: String
+    /// A protected note's draft, stored encrypted with Trilium's data key (`readableContent` opens it).
+    var isEncrypted: Bool = false
 
     init(noteId: String, content: String, serverProfileId: String) {
         self.id = "\(serverProfileId):\(noteId)"
@@ -277,6 +279,12 @@ final class PendingNoteCreation {
     /// When true, the create request leaves `title` out so the server fills it from the parent's `#titleTemplate`;
     /// `title` is only the placeholder shown until then. Defaults to false for older rows.
     var titleFromTemplate: Bool = false
+    /// Made under a protected note while protected notes were unlocked (Trilium's rule), so it's created protected,
+    /// as long as they're still unlocked when it uploads. Defaults to false for older rows.
+    var isProtected: Bool = false
+    /// `title` and `initialContent` are stored encrypted with Trilium's data key (a protected note); they open only
+    /// while protected notes are unlocked, so the upload waits for that.
+    var isEncrypted: Bool = false
 
     init(
         id: String = UUID().uuidString,
@@ -290,7 +298,8 @@ final class PendingNoteCreation {
         initialContent: String,
         initialAttributesJSON: String = "[]",
         queuedAt: Date = .now,
-        titleFromTemplate: Bool = false
+        titleFromTemplate: Bool = false,
+        isProtected: Bool = false
     ) {
         self.id = id
         self.serverProfileId = serverProfileId
@@ -304,6 +313,7 @@ final class PendingNoteCreation {
         self.initialAttributesJSON = initialAttributesJSON
         self.queuedAt = queuedAt
         self.titleFromTemplate = titleFromTemplate
+        self.isProtected = isProtected
     }
 }
 
@@ -318,6 +328,8 @@ final class PendingNoteBodyUpload {
     var queuedAt: Date
     /// Server `utcDateModified` when this offline edit was queued; used to detect remote changes before flush.
     var baseUtcDateModified: String
+    /// A protected note's edit, stored encrypted with Trilium's data key (`readableBody` opens it).
+    var isEncrypted: Bool = false
 
     init(
         noteId: String,
@@ -363,6 +375,8 @@ final class PendingNotePatch {
     /// When non-nil, flush also updates the note MIME (code-language change).
     var mime: String?
     var queuedAt: Date
+    /// A protected note's new title, stored encrypted with Trilium's data key (`readableTitle` opens it).
+    var isEncrypted: Bool = false
 
     init(
         serverProfileId: String,
@@ -534,6 +548,8 @@ final class CachedImageData {
     var mime: String
     var fetchedAt: Date
     @Attribute(hashModifier: "indexes-v1") var serverProfileId: String
+    /// A picture of (or in) a protected note, stored encrypted with Trilium's data key (`readableData` opens it).
+    var isEncrypted: Bool = false
 
     init(entityId: String, entityType: String, data: Data, mime: String, serverProfileId: String) {
         self.id = "\(serverProfileId):\(entityType):\(entityId)"
@@ -544,5 +560,130 @@ final class CachedImageData {
         self.mime = mime
         self.fetchedAt = .now
         self.serverProfileId = serverProfileId
+    }
+}
+
+// MARK: - Protected notes, stored encrypted
+
+/// A protected note's title and body are stored on the phone the way Trilium stores them: encrypted with Trilium's
+/// data key (`TriliumCrypto`), the title in Trilium's base64 form and the body as that form's UTF-8 bytes (as a synced
+/// blob row carries it). They read only while protected notes are unlocked (`ProtectedNotesKey`). Code reads
+/// `readableTitle` / `readableContent` and writes through the setters below; `title` / `content` are the stored
+/// values, for queries, sizes and sync only.
+extension CachedNote {
+    /// What Trilium sends as a protected note's title while its protected session is closed.
+    static let serverLockedTitle = "[protected]"
+
+    /// The title to show. A protected note's reads while protected notes are unlocked; otherwise it's
+    /// `NoteItem.protectedTitlePlaceholder`.
+    var readableTitle: String {
+        guard isProtected else { return title }
+        return ProtectedNotesKey.shared.readableTitle(stored: title, noteId: noteId) ?? NoteItem.protectedTitlePlaceholder
+    }
+
+    /// Whether `readableTitle` is the note's real title (not the locked placeholder).
+    var hasReadableTitle: Bool {
+        !isProtected || ProtectedNotesKey.shared.readableTitle(stored: title, noteId: noteId) != nil
+    }
+
+    /// The body. A protected note's reads while protected notes are unlocked; otherwise nil, as if not downloaded.
+    var readableContent: Data? {
+        guard isProtected, let stored = content, !stored.isEmpty else { return content }
+        return ProtectedNotesKey.shared.readableBody(stored: stored)
+    }
+
+    /// Stores a readable title (from the server's note API, or typed here). A protected note's is encrypted; the
+    /// server's locked placeholder or an empty title keeps what's stored, and without a key it isn't stored at all.
+    func setReadableTitle(_ readable: String) {
+        guard isProtected else {
+            title = readable
+            return
+        }
+        guard !readable.isEmpty, readable != Self.serverLockedTitle else { return }
+        if let stored = ProtectedNotesKey.shared.storedTitle(readable: readable, noteId: noteId) {
+            title = stored
+        }
+    }
+
+    /// Stores a readable body (from the server's note API, or written here). A protected note's is encrypted; without
+    /// a key it isn't stored, and the note counts as not downloaded.
+    func setReadableContent(_ readable: Data?) {
+        guard isProtected, let readable, !readable.isEmpty else {
+            content = readable
+            contentByteCount = readable?.count
+            return
+        }
+        let stored = ProtectedNotesKey.shared.storedBody(readable: readable)
+        content = stored
+        contentByteCount = stored?.count
+        if stored == nil { contentFetchedAt = nil }
+    }
+
+    /// The protected flag changes (Protect or Unprotect Subtree). What's stored now is re-stored in the new form while
+    /// it can be read; otherwise it's dropped, and the next sync or unlock brings it back.
+    func setProtection(_ protected: Bool) {
+        guard protected != isProtected else { return }
+        if protected {
+            let readable = title
+            let body = content
+            isProtected = true
+            title = ""
+            setReadableTitle(readable)
+            setReadableContent(body)
+        } else {
+            let readable = ProtectedNotesKey.shared.readableTitle(stored: title, noteId: noteId)
+            let body = readableContent
+            isProtected = false
+            title = readable ?? ""
+            content = body
+            contentByteCount = body?.count
+            if body == nil { contentFetchedAt = nil }
+        }
+    }
+}
+
+
+// MARK: - Queued edits of protected notes, stored encrypted
+
+extension DraftContent {
+    /// The draft's text; nil for a protected note's while protected notes are locked.
+    var readableContent: String? {
+        isEncrypted ? ProtectedNotesKey.shared.decryptString(content) : content
+    }
+}
+
+extension PendingNoteBodyUpload {
+    /// The queued body; nil for a protected note's while protected notes are locked (it waits).
+    var readableBody: Data? {
+        guard isEncrypted else { return body }
+        return ProtectedNotesKey.shared.readableBody(stored: body)
+    }
+}
+
+extension PendingNotePatch {
+    /// The queued title; nil for a protected note's while protected notes are locked (it waits).
+    var readableTitle: String? {
+        isEncrypted ? ProtectedNotesKey.shared.decryptString(title) : title
+    }
+}
+
+extension PendingNoteCreation {
+    /// The queued title; nil while protected notes are locked for one stored encrypted.
+    var readableTitle: String? {
+        isEncrypted ? ProtectedNotesKey.shared.decryptString(title) : title
+    }
+
+    /// The queued first body; nil while protected notes are locked for one stored encrypted.
+    var readableInitialContent: String? {
+        guard isEncrypted else { return initialContent }
+        if initialContent.isEmpty { return "" }
+        return ProtectedNotesKey.shared.decryptString(initialContent)
+    }
+}
+
+extension CachedImageData {
+    /// The picture's bytes; nil for a protected note's while protected notes are locked.
+    var readableData: Data? {
+        isEncrypted ? ProtectedNotesKey.shared.readableBody(stored: data) : data
     }
 }

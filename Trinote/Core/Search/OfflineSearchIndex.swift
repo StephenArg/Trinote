@@ -173,7 +173,7 @@ actor OfflineSearchIndex {
                 try findDoc.bind(noteId)
                 let existingId: Int64? = try findDoc.step() ? findDoc.int64(at: 0) : nil
                 guard let row = rows[noteId], !row.isProtected,
-                      let fetchedAt = row.contentFetchedAt, let data = row.content
+                      let fetchedAt = row.contentFetchedAt, let data = row.readableContent
                 else {
                     // Gone or protected since the stamps were read; the next refresh settles it.
                     if let existingId {
@@ -203,7 +203,13 @@ actor OfflineSearchIndex {
 
     /// Notes on this device matching `query`: each term in the title or body, and every label filter. Notes whose
     /// titles hold every term come first, then the most recently modified.
-    func search(_ query: LocalSearchQuery, profileId: String, limit: Int) throws -> LocalSearchOutcome {
+    /// `withinNoteIds` keeps results to those notes (a hoisted note's subtree); nil searches every note.
+    func search(
+        _ query: LocalSearchQuery,
+        profileId: String,
+        limit: Int,
+        withinNoteIds: Set<String>? = nil
+    ) throws -> LocalSearchOutcome {
         var outcome = LocalSearchOutcome(hits: [], indexProgress: progressByProfile[profileId])
         guard !query.isEmpty else { return outcome }
 
@@ -221,7 +227,12 @@ actor OfflineSearchIndex {
         var titleMatches: [Set<String>] = []
         var bodyMatches: [Set<String>] = []
         for term in query.terms {
-            titleMatches.append(try cache.fetchCachedNoteIds(titleContaining: term, serverProfileId: profileId))
+            // Protected titles are stored encrypted, so the query above can't match them; while protected notes are
+            // unlocked they're matched in memory.
+            titleMatches.append(
+                try cache.fetchCachedNoteIds(titleContaining: term, serverProfileId: profileId)
+                    .union(cache.fetchProtectedNoteIds(readableTitleContaining: term, serverProfileId: profileId))
+            )
             bodyMatches.append(try database.map { try Self.bodyMatches(term: term, in: $0) } ?? [])
         }
         var required: [Set<String>] = zip(titleMatches, bodyMatches).map { $0.union($1) }
@@ -234,6 +245,9 @@ actor OfflineSearchIndex {
         }
         // Trilium's hidden subtree (`_hidden`, `_options…`, built-in templates) isn't part of the user's notes.
         candidates = candidates.filter { !$0.hasPrefix("_") }
+        if let withinNoteIds {
+            candidates.formIntersection(withinNoteIds)
+        }
         guard !candidates.isEmpty else { return outcome }
 
         let titleHasEveryTerm = candidates.filter { noteId in titleMatches.allSatisfy { $0.contains(noteId) } }
@@ -259,7 +273,7 @@ actor OfflineSearchIndex {
                 let bodyTerm = query.terms.indices.first { bodyMatches[$0].contains(noteId) }.map { query.terms[$0] }
                 hits.append(LocalSearchHit(
                     noteId: row.noteId,
-                    title: row.title,
+                    title: row.readableTitle,
                     noteType: row.noteType,
                     mime: row.mime,
                     isProtected: row.isProtected,
@@ -314,7 +328,7 @@ actor OfflineSearchIndex {
     }
 
     private static func snippet(for term: String, in row: CachedNote) -> String? {
-        guard !row.isProtected, let data = row.content,
+        guard !row.isProtected, let data = row.readableContent,
               let text = NotePlainText.searchableText(noteType: row.noteType, data: data)
         else { return nil }
         return SearchNoteMatchExtractor.firstMatchPreview(inPlainText: text, term: term)

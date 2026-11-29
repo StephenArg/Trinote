@@ -198,7 +198,7 @@ final class CalendarNoteViewModel {
         var titlesByNoteId: [String: String] = [:]
         if let profileId = serverProfileId {
             for noteId in Set(dateToNoteId.values) {
-                if let title = try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId)?.title,
+                if let title = try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId)?.readableTitle,
                    !title.isEmpty {
                     titlesByNoteId[noteId] = title
                 }
@@ -337,7 +337,7 @@ final class CalendarNoteViewModel {
         guard let pairs = try? persistence.fetchCachedChildren(parentNoteId: parentNoteId, serverProfileId: profileId) else {
             return []
         }
-        return pairs.map { DayNoteInfo(noteId: $0.1.noteId, title: $0.1.title) }
+        return pairs.map { DayNoteInfo(noteId: $0.1.noteId, title: $0.1.readableTitle) }
     }
 
     /// Direct children of loaded day notes from `tree/load` (cache titles first, then the tree payload).
@@ -385,7 +385,7 @@ final class CalendarNoteViewModel {
                 .filter { parentIds.contains($0.parentNoteId) && $0.isDeleted != true }
                 .map(\.noteId)
             for noteId in Set(childIds) {
-                if let title = try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId)?.title,
+                if let title = try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId)?.readableTitle,
                    !title.isEmpty {
                     titlesByNoteId[noteId] = title
                 }
@@ -572,7 +572,7 @@ final class CalendarNoteViewModel {
         let yearStr = String(year)
         guard let pairs = try? persistence.fetchCachedChildren(parentNoteId: calendarRootId, serverProfileId: profileId) else { return nil }
         for (_, note) in pairs {
-            if note.title == yearStr { return note.noteId }
+            if note.readableTitle == yearStr { return note.noteId }
             let attrs = (try? persistence.fetchCachedAttributes(noteId: note.noteId, serverProfileId: profileId)) ?? []
             if attrs.contains(where: { $0.type == "label" && $0.name == "yearNote" && $0.value == yearStr }) {
                 return note.noteId
@@ -587,7 +587,7 @@ final class CalendarNoteViewModel {
         let monthPrefix = String(format: "%02d", month)
         guard let pairs = try? persistence.fetchCachedChildren(parentNoteId: parentYearId, serverProfileId: profileId) else { return nil }
         for (_, note) in pairs {
-            if note.title == monthPrefix || note.title.hasPrefix(monthPrefix + " - ") { return note.noteId }
+            if note.readableTitle == monthPrefix || note.readableTitle.hasPrefix(monthPrefix + " - ") { return note.noteId }
             let attrs = (try? persistence.fetchCachedAttributes(noteId: note.noteId, serverProfileId: profileId)) ?? []
             if attrs.contains(where: { $0.type == "label" && $0.name == "monthNote" && $0.value == monthStr }) {
                 return note.noteId
@@ -605,7 +605,7 @@ final class CalendarNoteViewModel {
             if attrs.contains(where: { $0.type == "label" && $0.name == "dateNote" && $0.value == isoDate }) {
                 return note.noteId
             }
-            if note.title == dayPrefix || note.title.hasPrefix(dayPrefix + " - ") {
+            if note.readableTitle == dayPrefix || note.readableTitle.hasPrefix(dayPrefix + " - ") {
                 return note.noteId
             }
         }
@@ -631,11 +631,11 @@ final class CalendarNoteViewModel {
                 let attrs = (try? persistence.fetchCachedAttributes(noteId: note.noteId, serverProfileId: profileId)) ?? []
                 if let dateVal = attrs.first(where: { $0.type == "label" && $0.name == "dateNote" })?.value,
                    isoFormatter.date(from: dateVal) != nil {
-                    map[dateVal] = DayNoteInfo(noteId: note.noteId, title: note.title)
+                    map[dateVal] = DayNoteInfo(noteId: note.noteId, title: note.readableTitle)
                     continue
                 }
-                if let iso = isoDateFromDayNoteTitle(note.title, year: year, month: month) {
-                    map[iso] = DayNoteInfo(noteId: note.noteId, title: note.title)
+                if let iso = isoDateFromDayNoteTitle(note.readableTitle, year: year, month: month) {
+                    map[iso] = DayNoteInfo(noteId: note.noteId, title: note.readableTitle)
                 }
             }
         }

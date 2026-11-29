@@ -20,6 +20,8 @@ struct NotePickerSheet: View {
 
     @AppStorage("notePickerMode") private var modeRaw: String = PickerMode.search.rawValue
     @State private var searchViewModel: SearchViewModel?
+    /// While a note is hoisted: on when this picker shows All Notes (its tree and its search follow it).
+    @State private var showsAllNotes = false
 
     private var modeSelection: Binding<PickerMode> {
         Binding(
@@ -96,7 +98,8 @@ struct NotePickerSheet: View {
             },
             showsNavigationToolbar: !hidesEmbeddedTreeToolbar,
             showsRootNotebookHeader: !hidesEmbeddedTreeRootHeader,
-            showsNoteTabsBarInset: !hidesEmbeddedTreeTabsBar
+            showsNoteTabsBarInset: !hidesEmbeddedTreeTabsBar,
+            pickerShowsAllNotes: $showsAllNotes
         )
     }
 
@@ -130,6 +133,8 @@ struct NotePickerSheet: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
+
+            HoistSearchScopePicker(viewModel: vm, showsAllNotes: $showsAllNotes)
 
             Divider()
 

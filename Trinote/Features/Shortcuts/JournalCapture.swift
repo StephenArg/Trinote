@@ -47,7 +47,9 @@ enum JournalCapture {
         client: any TriliumClientProtocol,
         protectedSessionActive: Bool
     ) async throws -> NoteIdTitle {
-        let note = try await client.getOrCreateDayNote(onISODay: entry.isoDay)
+        // A hoisted note with its own journal keeps captures there, as the Today tab shows them.
+        let calendarRootId = await JournalScope.scopedRootId(profileId: entry.profileId, client: client)
+        let note = try await client.getOrCreateDayNote(onISODay: entry.isoDay, calendarRootId: calendarRootId)
         if let type = note.type, type != "text" {
             throw ShortcutError.journalNoteNotText
         }

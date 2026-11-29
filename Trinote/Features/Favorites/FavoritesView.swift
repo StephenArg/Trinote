@@ -80,7 +80,7 @@ struct FavoritesView: View {
                 key = topId
                 if titles[key] == nil {
                     if let cached = try? pm.fetchCachedNote(id: topId, serverProfileId: profileId) {
-                        let t = cached.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let t = cached.readableTitle.trimmingCharacters(in: .whitespacesAndNewlines)
                         let raw = t.isEmpty ? String(localized: "Notebook", comment: "Default notebook title") : t
                         titles[key] = NoteItem.maskedStoredTitle(
                             raw,
@@ -98,10 +98,8 @@ struct FavoritesView: View {
             buckets[key, default: []].append(fav)
         }
 
-        let session = appState.protectedSessionActive
         let sortKey: (FavoriteNoteItem) -> String = { fav in
-            let prot = (try? pm.fetchCachedNote(id: fav.noteId, serverProfileId: profileId))?.isProtected ?? false
-            return NoteItem.maskedStoredTitle(fav.title, isProtected: prot, protectedSessionActive: session)
+            pm.displayTitle(storedTitle: fav.title, noteId: fav.noteId, serverProfileId: profileId)
         }
         let sortedItems: ([FavoriteNoteItem]) -> [FavoriteNoteItem] = { notes in
             switch sortOrder {
@@ -510,15 +508,11 @@ struct FavoritesView: View {
                 }
 
                 let leafProtected = (try? pm.fetchCachedNote(id: fav.noteId, serverProfileId: profileId))?.isProtected ?? false
-                let rowTitle = NoteItem.maskedStoredTitle(
-                    fav.title,
-                    isProtected: leafProtected,
-                    protectedSessionActive: appState.protectedSessionActive
-                )
+                let rowTitle = pm.displayTitle(storedTitle: fav.title, noteId: fav.noteId, serverProfileId: profileId)
 
                 let pathFull = pm.cachedNotePathDisplay(
                     noteId: fav.noteId,
-                    leafTitle: fav.title,
+                    leafTitle: rowTitle,
                     leafIsProtected: leafProtected,
                     serverProfileId: profileId,
                     protectedSessionActive: appState.protectedSessionActive

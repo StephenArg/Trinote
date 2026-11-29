@@ -31,6 +31,15 @@ struct ParentPickerSheet: View {
     }
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppState.self) private var appState
+    /// While a note is hoisted the tree starts at it; on when the user switched this picker to All Notes.
+    @State private var showsAllNotes = false
+
+    /// "Top level (under Notes)" is the whole tree's top, so it isn't offered while the picker shows a hoisted note
+    /// (its top row stands in for it).
+    private var offersTopLevel: Bool {
+        showsTopLevelButton && (appState.hoistedNoteId == nil || showsAllNotes)
+    }
 
     var body: some View {
         NavigationStack {
@@ -73,7 +82,7 @@ struct ParentPickerSheet: View {
                     .padding(.bottom, 8)
                 }
 
-                if showsTopLevelButton {
+                if offersTopLevel {
                     Button {
                         onPick(
                             TriliumTreeConstants.rootNoteId,
@@ -95,7 +104,8 @@ struct ParentPickerSheet: View {
                     onPickParent: { noteId, title, parentBranchId in
                         onPick(noteId, title, parentBranchId)
                     },
-                    rootPlacementButtonTitle: rootHeaderPlacementTitle
+                    rootPlacementButtonTitle: rootHeaderPlacementTitle,
+                    pickerShowsAllNotes: $showsAllNotes
                 )
             }
             .navigationTitle(navigationTitle)

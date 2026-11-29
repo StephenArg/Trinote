@@ -76,10 +76,16 @@ final class AppStateAIConfigTests: XCTestCase {
         }
         defer { NotificationCenter.default.removeObserver(observer) }
 
+        // Unlocked with the password: Trilium's data key is in memory, so readable titles are stored encrypted.
+        ProtectedNotesKey.shared.unlock(dataKey: Data(repeating: 7, count: 32), password: "pw", profileId: profileId)
+        defer { ProtectedNotesKey.shared.forget() }
         appState.protectedSessionActive = true
         await appState.refreshProtectedNoteTitles()
-        XCTAssertEqual(try persistence.fetchCachedNote(id: "deep1", serverProfileId: profileId)?.title, "Budget 2027")
-        XCTAssertEqual(try persistence.fetchCachedNote(id: "deep2", serverProfileId: profileId)?.title, "Diary")
+        let deep1 = try XCTUnwrap(persistence.fetchCachedNote(id: "deep1", serverProfileId: profileId))
+        let deep2 = try XCTUnwrap(persistence.fetchCachedNote(id: "deep2", serverProfileId: profileId))
+        XCTAssertEqual(deep1.readableTitle, "Budget 2027")
+        XCTAssertEqual(deep2.readableTitle, "Diary")
+        XCTAssertNotEqual(deep1.title, "Budget 2027", "stored encrypted")
         XCTAssertEqual(try persistence.fetchCachedNote(id: "plain", serverProfileId: profileId)?.title, "Plain")
         XCTAssertGreaterThanOrEqual(treeRefreshes, 1)
         let loaded = await mock.batchTreeLoadCalls.flatMap { $0 }

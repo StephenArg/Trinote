@@ -29,10 +29,12 @@ struct CacheStore {
     func cacheNote(from response: NoteResponse, serverProfileId: String) throws {
         let existing = try fetchCachedNote(id: response.noteId, serverProfileId: serverProfileId)
         if let existing {
-            existing.title = response.title
+            // Protected notes are stored encrypted (`CachedNote.setReadableTitle`); the flag first, so the title is
+            // stored in the note's new form.
+            existing.setProtection(response.isProtected)
+            existing.setReadableTitle(response.title)
             existing.noteType = response.type
             existing.mime = response.mime
-            existing.isProtected = response.isProtected
             existing.parentNoteIds = response.parentNoteIds
             existing.childNoteIds = response.childNoteIds
             existing.parentBranchIds = response.parentBranchIds
@@ -47,7 +49,7 @@ struct CacheStore {
         } else {
             let cached = CachedNote(
                 noteId: response.noteId,
-                title: response.title,
+                title: response.isProtected ? "" : response.title,
                 noteType: response.type,
                 mime: response.mime,
                 isProtected: response.isProtected,
@@ -59,29 +61,51 @@ struct CacheStore {
                 serverProfileId: serverProfileId,
                 blobId: response.blobId
             )
+            cached.setReadableTitle(response.title)
             context.insert(cached)
         }
     }
 
     /// - Parameter contentBlobId: The blob id this body was downloaded for, when known (sync). `nil` leaves the next
     ///   sync to compare dates for this body.
+    /// - Parameter serverStoredForm: The body as the server stores it (a synced blob row): a protected note's is
+    ///   already encrypted, so it's kept as it is. Otherwise the body is readable and a protected note's is encrypted.
     func cacheNoteContent(
         _ noteId: String,
         content: Data,
         serverProfileId: String,
         utcDateModified: String? = nil,
-        contentBlobId: String? = nil
+        contentBlobId: String? = nil,
+        serverStoredForm: Bool = false
     ) throws {
         if let existing = try fetchCachedNote(id: noteId, serverProfileId: serverProfileId) {
-            Self.storeBody(content, in: existing, utcDateModified: utcDateModified, contentBlobId: contentBlobId)
+            Self.storeBody(
+                content,
+                in: existing,
+                utcDateModified: utcDateModified,
+                contentBlobId: contentBlobId,
+                serverStoredForm: serverStoredForm
+            )
             try context.save()
         }
     }
 
-    /// Writes a downloaded body onto its row (the caller saves).
-    static func storeBody(_ content: Data, in note: CachedNote, utcDateModified: String?, contentBlobId: String?) {
-        note.content = content
-        note.contentByteCount = content.count
+    /// Writes a downloaded body onto its row (the caller saves). A protected note's readable body is stored encrypted;
+    /// without a key it isn't stored and the note stays not downloaded.
+    static func storeBody(
+        _ content: Data,
+        in note: CachedNote,
+        utcDateModified: String?,
+        contentBlobId: String?,
+        serverStoredForm: Bool = false
+    ) {
+        if serverStoredForm {
+            note.content = content
+            note.contentByteCount = content.count
+        } else {
+            note.setReadableContent(content)
+            if note.isProtected, note.content == nil, !content.isEmpty { return }
+        }
         note.contentFetchedAt = .now
         if let date = utcDateModified {
             note.utcDateModified = date
@@ -119,8 +143,8 @@ struct CacheStore {
         guard !titles.isEmpty else { return 0 }
         var changed = 0
         for (noteId, row) in try fetchCachedNotes(ids: titles.keys, serverProfileId: serverProfileId) {
-            if let title = titles[noteId], row.title != title {
-                row.title = title
+            if let title = titles[noteId], row.readableTitle != title {
+                row.setReadableTitle(title)
                 changed += 1
             }
         }
@@ -207,22 +231,22 @@ struct CacheStore {
     @discardableResult
     func upsertNoteForFullSync(_ response: NoteResponse, existing: CachedNote?, serverProfileId: String) -> Bool {
         guard let existing else {
-            context.insert(
-                CachedNote(
-                    noteId: response.noteId,
-                    title: response.title,
-                    noteType: response.type,
-                    mime: response.mime,
-                    isProtected: response.isProtected,
-                    parentNoteIds: response.parentNoteIds,
-                    childNoteIds: response.childNoteIds,
-                    parentBranchIds: response.parentBranchIds,
-                    childBranchIds: response.childBranchIds,
-                    utcDateModified: nil,
-                    serverProfileId: serverProfileId,
-                    blobId: response.blobId
-                )
+            let note = CachedNote(
+                noteId: response.noteId,
+                title: response.isProtected ? "" : response.title,
+                noteType: response.type,
+                mime: response.mime,
+                isProtected: response.isProtected,
+                parentNoteIds: response.parentNoteIds,
+                childNoteIds: response.childNoteIds,
+                parentBranchIds: response.parentBranchIds,
+                childBranchIds: response.childBranchIds,
+                utcDateModified: nil,
+                serverProfileId: serverProfileId,
+                blobId: response.blobId
             )
+            note.setReadableTitle(response.title)
+            context.insert(note)
             return true
         }
         var changed = false
@@ -232,10 +256,21 @@ struct CacheStore {
                 changed = true
             }
         }
-        set(\.title, response.title)
+        if existing.isProtected != response.isProtected {
+            existing.setProtection(response.isProtected)
+            changed = true
+        }
+        if existing.isProtected {
+            // Stored encrypted: a readable title from the server is encrypted; `[protected]` keeps the stored one.
+            if response.title != CachedNote.serverLockedTitle, !response.title.isEmpty, existing.readableTitle != response.title {
+                existing.setReadableTitle(response.title)
+                changed = true
+            }
+        } else {
+            set(\.title, response.title)
+        }
         set(\.noteType, response.type)
         set(\.mime, response.mime)
-        set(\.isProtected, response.isProtected)
         set(\.parentNoteIds, response.parentNoteIds)
         set(\.childNoteIds, response.childNoteIds)
         set(\.parentBranchIds, response.parentBranchIds)
@@ -497,6 +532,17 @@ struct CacheStore {
         )
         descriptor.propertiesToFetch = [\.noteId]
         return Set(try context.fetch(descriptor).map(\.noteId))
+    }
+
+    /// Protected notes whose title contains `text`, read with the key in memory; empty while protected notes are
+    /// locked (their titles are stored encrypted, so the query above never matches them).
+    func fetchProtectedNoteIds(readableTitleContaining text: String, serverProfileId: String) throws -> Set<String> {
+        guard ProtectedNotesKey.shared.hasKey else { return [] }
+        let profileId = serverProfileId
+        let rows = try context.fetch(FetchDescriptor<CachedNote>(
+            predicate: #Predicate { $0.serverProfileId == profileId && $0.isProtected == true }
+        ))
+        return Set(rows.filter { $0.hasReadableTitle && $0.readableTitle.localizedStandardContains(text) }.map(\.noteId))
     }
 
     /// Ids of notes that have the label `name` themselves (not inherited), with `value` when given (compared

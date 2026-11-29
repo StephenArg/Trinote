@@ -278,6 +278,12 @@ actor MockTriliumClient: TriliumClientProtocol {
         syncPullNoteChanges.append((id, note))
     }
 
+    var queuedSyncSectors: [(entityName: String, sector: String)] = []
+
+    func queueSyncSector(entityName: String, sector: String) async throws {
+        queuedSyncSectors.append((entityName, sector))
+    }
+
     func syncPull(instanceId: String, lastEntityChangeId: Int64) async throws -> SyncPullResponse {
         _ = instanceId
         syncPullCursors.append(lastEntityChangeId)
@@ -533,7 +539,7 @@ actor MockTriliumClient: TriliumClientProtocol {
         )
     }
 
-    func createChildNoteWithContent(parentNoteId: String, title: String, noteType: String, mime: String, body: Data) async throws -> CreateNoteResponse {
+    func createChildNoteWithContent(parentNoteId: String, title: String, noteType: String, mime: String, body: Data, isProtected: Bool) async throws -> CreateNoteResponse {
         let initial: String
         let needsBinary: Bool
         if TriliumNoteBodyEncoding.usesUTF8JSONContent(type: noteType, mime: mime),
@@ -555,7 +561,7 @@ actor MockTriliumClient: TriliumClientProtocol {
             content: initial,
             notePosition: nil,
             prefix: nil,
-            isProtected: false,
+            isProtected: isProtected ? true : nil,
             noteId: nil,
             branchId: nil,
             templateNoteId: nil
@@ -601,8 +607,11 @@ actor MockTriliumClient: TriliumClientProtocol {
         dayNoteResultsByDay[day] = result
     }
 
-    func getOrCreateDayNote(onISODay day: String) async throws -> NoteIdTitle {
+    var getOrCreateDayNoteCalendarRoots: [String?] = []
+
+    func getOrCreateDayNote(onISODay day: String, calendarRootId: String?) async throws -> NoteIdTitle {
         getOrCreateDayNoteCalls.append(day)
+        getOrCreateDayNoteCalendarRoots.append(calendarRootId)
         if let result = dayNoteResultsByDay[day] { return try result.get() }
         return getOrCreateDayNoteResult
     }

@@ -962,6 +962,56 @@ final class TriliumClientTests: XCTestCase {
         } catch {}
     }
 
+    /// A hoisted note's own journal is named in the request; the server would pick the main one otherwise.
+    func testDayNoteNamesAHoistedJournal() async throws {
+        var dayURL: URL?
+        MockURLProtocol.requestHandler = { [appInfoJSON] request in
+            let path = request.url?.path ?? ""
+            func ok(_ json: String) -> (HTTPURLResponse, Data) {
+                (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(json.utf8))
+            }
+            if path.hasSuffix("/bootstrap") { return ok(#"{"csrfToken":"x","device":"desktop"}"#) }
+            if path.contains("/api/app-info") { return ok(appInfoJSON) }
+            if path == "/api/special-notes/days/2026-11-28" {
+                dayURL = request.url
+                return ok(#"{"noteId":"wsDay","title":"28 - Saturday","type":"text","mime":"text/html","isProtected":false,"blobId":"b1"}"#)
+            }
+            XCTFail("Unexpected path: \(path)")
+            return ok("{}")
+        }
+        let client = makeClient(persistedCookies: oidcSessionCookieData())
+        try await client.restoreSession()
+
+        let note = try await client.getOrCreateDayNote(onISODay: "2026-11-28", calendarRootId: "wsCal")
+        XCTAssertEqual(note.noteId, "wsDay")
+        XCTAssertEqual(dayURL?.query, "calendarRootId=wsCal")
+    }
+
+    /// A hoisted note's search asks for its subtree only.
+    func testSearchNotesSendsTheAncestor() async throws {
+        var searchURL: URL?
+        MockURLProtocol.requestHandler = { [appInfoJSON] request in
+            let path = request.url?.path ?? ""
+            func ok(_ json: String) -> (HTTPURLResponse, Data) {
+                (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(json.utf8))
+            }
+            if path.hasSuffix("/bootstrap") { return ok(#"{"csrfToken":"x","device":"desktop"}"#) }
+            if path.contains("/api/app-info") { return ok(appInfoJSON) }
+            if path.contains("/api/search") {
+                searchURL = request.url
+                return ok("[]")
+            }
+            XCTFail("Unexpected path: \(path)")
+            return ok("{}")
+        }
+        let client = makeClient(persistedCookies: oidcSessionCookieData())
+        try await client.restoreSession()
+
+        _ = try await client.searchNotes(query: "hello", ancestorNoteId: "ws", limit: 10)
+        let query = try XCTUnwrap(searchURL?.query)
+        XCTAssertTrue(query.contains("ancestorNoteId=ws"), query)
+    }
+
     // MARK: - Bulk delete (v0.106 POST /api/delete-notes)
 
     // MARK: - Protect subtree

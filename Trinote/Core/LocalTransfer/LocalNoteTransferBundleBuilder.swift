@@ -34,7 +34,7 @@ enum LocalNoteTransferBundleBuilder {
         if cached.isProtected, !protectedSessionActive { throw BuildError.protectedNote }
 
         var bodyData: Data?
-        if let cachedBody = cached.content, !cachedBody.isEmpty {
+        if let cachedBody = cached.readableContent, !cachedBody.isEmpty {
             bodyData = cachedBody
         } else if let client {
             bodyData = try await client.getNoteContent(noteId)
@@ -82,7 +82,7 @@ enum LocalNoteTransferBundleBuilder {
 
         return NoteTransferBundle(
             transferVersion: LocalNoteTransferConstants.transferProtocolVersion,
-            title: cached.title,
+            title: cached.readableTitle,
             noteType: cached.noteType,
             mime: cached.mime,
             textContent: textContent,

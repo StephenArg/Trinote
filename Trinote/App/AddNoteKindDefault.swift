@@ -119,7 +119,7 @@ enum AddNoteCreation {
             )
             noteId = id
         }
-        let savedTitle = (try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId))?.title
+        let savedTitle = (try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId))?.readableTitle
         return NoteNavItem(noteId: noteId, title: savedTitle ?? NoteCreationTitle.resolved(from: title))
     }
 }

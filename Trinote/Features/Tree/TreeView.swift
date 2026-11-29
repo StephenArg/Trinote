@@ -39,6 +39,18 @@ private struct NoteEditTarget: Hashable {
     var attachmentTitleToInsert: String? = nil
 }
 
+/// A Protect/Unprotect Subtree waiting for confirmation (and the document password while protected notes are locked).
+private struct TreeSubtreeProtectionRequest: Equatable {
+    let noteId: String
+    let protect: Bool
+}
+
+/// What the tree is built for: the server and the note whose children it lists.
+private struct TreeRootKey: Equatable {
+    let profileId: String?
+    let rootNoteId: String
+}
+
 private struct CreateNoteSheetContext: Identifiable {
     let id = UUID()
     let parentNote: NoteItem
@@ -119,6 +131,9 @@ struct TreeView: View {
     var showsRootNotebookHeader: Bool = true
     /// When `false`, hides the open-note tab bar inset (embedded note pickers).
     var showsNoteTabsBarInset: Bool = true
+    /// Picker trees while a note is hoisted: on when the picker shows All Notes. A sheet passes it to follow the
+    /// choice (to hide its own top-level button); otherwise the tree keeps it.
+    var pickerShowsAllNotesBinding: Binding<Bool>?
 
     init(
         parentNoteId: String = "root",
@@ -127,7 +142,8 @@ struct TreeView: View {
         rootPlacementButtonTitle: String? = nil,
         showsNavigationToolbar: Bool = true,
         showsRootNotebookHeader: Bool = true,
-        showsNoteTabsBarInset: Bool = true
+        showsNoteTabsBarInset: Bool = true,
+        pickerShowsAllNotes: Binding<Bool>? = nil
     ) {
         self.parentNoteId = parentNoteId
         self.parentTitle = parentTitle
@@ -136,6 +152,7 @@ struct TreeView: View {
         self.showsNavigationToolbar = showsNavigationToolbar
         self.showsRootNotebookHeader = showsRootNotebookHeader
         self.showsNoteTabsBarInset = showsNoteTabsBarInset
+        self.pickerShowsAllNotesBinding = pickerShowsAllNotes
     }
 
     @Environment(AppState.self) private var appState
@@ -143,6 +160,14 @@ struct TreeView: View {
     /// Set in the iPad split layout: notes open in the note pane instead of being pushed here.
     @Environment(\.noteWorkspace) private var noteWorkspace
     @State private var viewModel: TreeViewModel?
+    /// Picker trees: All Notes chosen while a note is hoisted, when no sheet owns the choice.
+    @State private var localPickerShowsAllNotes = false
+    /// `#workspace` notes for the ⋯ menu's Workspaces submenu (Notes tree only).
+    @State private var workspaces: [NoteReference] = []
+    /// Long-press Protect/Unprotect Subtree: the confirmation, its password field, and the change while it runs.
+    @State private var pendingTreeSubtreeProtection: TreeSubtreeProtectionRequest?
+    @State private var treeSubtreeProtectionPassword = ""
+    @State private var treeSubtreeProtectionInProgress: Bool?
     /// Pull-to-refresh / toolbar refresh in progress; it reloads the tree after its sync, so a finished sync needn't.
     @State private var isRefreshingWithSync = false
     @State private var navigateToNote: NoteItem?
@@ -165,6 +190,7 @@ struct TreeView: View {
     @State private var treeShareSheetPayload: TreeShareSheetPayload?
     @State private var shareLocallySheetContext: ShareLocallySheetContext?
     @State private var copyToInstanceSheetContext: CopyToInstanceSheetContext?
+    @State private var duplicateNoteRequest: DuplicateNoteRequest?
     @State private var treeSharingError: String?
     @State private var moveNoteSheetContext: MoveNoteSheetContext?
     @State private var moveNoteConfirmPayload: MoveNoteConfirmPayload?
@@ -190,6 +216,10 @@ struct TreeView: View {
     /// Settings → Tree View → Show Collapse All Button (on by default).
     static let showCollapseAllButtonKey = "treeShowCollapseAllButton"
     @AppStorage(TreeView.showCollapseAllButtonKey) private var showCollapseAllButton = true
+    /// Settings → Tree View → Show Workspace Button (on by default): a workspace switcher beside Collapse All, shown
+    /// when the server has `#workspace` notes.
+    static let showWorkspaceButtonKey = "treeShowWorkspaceButton"
+    @AppStorage(TreeView.showWorkspaceButtonKey) private var showWorkspaceButton = true
     /// Settings → Tree View → Show + on Note Rows (on by default): a child-note button instead of the row chevron.
     static let showRowAddButtonKey = "treeShowRowAddButton"
     @AppStorage(TreeView.showRowAddButtonKey) private var showRowAddButton = true
@@ -253,6 +283,37 @@ struct TreeView: View {
         if appState.connectionError != nil { return true }
         return !sync.isSyncing
     }
+
+    private var pickerShowsAllNotes: Bool {
+        pickerShowsAllNotesBinding?.wrappedValue ?? localPickerShowsAllNotes
+    }
+
+    private func setPickerShowsAllNotes(_ value: Bool) {
+        if let pickerShowsAllNotesBinding {
+            pickerShowsAllNotesBinding.wrappedValue = value
+        } else {
+            localPickerShowsAllNotes = value
+        }
+    }
+
+    /// Trees that start at the root (the Notes tree and pickers) start at the hoisted note instead. Drill-down pages
+    /// keep their own note, and a picker switched to All Notes shows everything.
+    private var hoistedRootNoteId: String? {
+        guard parentNoteId == TriliumTreeConstants.rootNoteId, let hoisted = appState.hoistedNoteId else { return nil }
+        if onPickParent != nil, pickerShowsAllNotes { return nil }
+        return hoisted
+    }
+
+    /// The note whose children this tree lists (the hoisted note is drawn above them as the top row).
+    private var treeRootNoteId: String { hoistedRootNoteId ?? parentNoteId }
+
+    /// Rebuilds the view model when either changes, once even when a server switch changes both.
+    private var treeRootKey: TreeRootKey {
+        TreeRootKey(profileId: appState.activeProfile?.id, rootNoteId: treeRootNoteId)
+    }
+
+    /// The hoisted note's top row id, for scrolling to it.
+    static let hoistedTopRowId = "trinote.hoistedTopRow"
 
     /// Only the main Notes tab tree hosts local-transfer alerts/sheets (not picker-embedded trees).
     private var isLocalTransferUIHost: Bool {
@@ -331,7 +392,68 @@ struct TreeView: View {
     // whole nested view type in one go and Debug builds copy the whole view value through every generic initializer,
     // both on the iPhone's 1 MB main-thread stack. Add new modifiers to the layer they belong to.
     private var treeViewCommonSheetsAndAlerts: AnyView {
+        AnyView(treeViewSubtreeProtectionLayer)
+    }
+
+    /// Protect/Unprotect Subtree from the long-press menu: its confirmation and the cover while the server works. Its
+    /// own layer over the type-erased alerts, so the chain above doesn't grow.
+    private var treeViewSubtreeProtectionLayer: some View {
         AnyView(treeViewCommonSheetsAndAlertsContent)
+            .alert(
+                SubtreeProtection.confirmationTitle(protect: pendingTreeSubtreeProtection?.protect ?? true),
+                isPresented: Binding(
+                    get: { pendingTreeSubtreeProtection != nil },
+                    set: { if !$0 { pendingTreeSubtreeProtection = nil } }
+                )
+            ) {
+                if !appState.protectedSessionActive {
+                    SecureField(SubtreeProtection.passwordPlaceholder, text: $treeSubtreeProtectionPassword)
+                        .textContentType(.password)
+                }
+                Button(SubtreeProtection.cancelTitle, role: .cancel) {
+                    pendingTreeSubtreeProtection = nil
+                    treeSubtreeProtectionPassword = ""
+                }
+                Button(SubtreeProtection.confirmButtonTitle(protect: pendingTreeSubtreeProtection?.protect ?? true)) {
+                    guard let request = pendingTreeSubtreeProtection else { return }
+                    let password = treeSubtreeProtectionPassword
+                    pendingTreeSubtreeProtection = nil
+                    treeSubtreeProtectionPassword = ""
+                    changeSubtreeProtection(request, documentPassword: password)
+                }
+            } message: {
+                Text(SubtreeProtection.confirmationMessage(
+                    protect: pendingTreeSubtreeProtection?.protect ?? true,
+                    protectedSessionActive: appState.protectedSessionActive
+                ))
+            }
+            .overlay {
+                if let protect = treeSubtreeProtectionInProgress {
+                    SubtreeProtectionProgressView(protect: protect)
+                }
+            }
+    }
+
+    /// Runs a confirmed Protect/Unprotect Subtree; a failure shows in the tree's Error alert.
+    private func changeSubtreeProtection(_ request: TreeSubtreeProtectionRequest, documentPassword: String) {
+        guard treeSubtreeProtectionInProgress == nil else { return }
+        treeSubtreeProtectionInProgress = request.protect
+        Task { @MainActor in
+            defer { treeSubtreeProtectionInProgress = nil }
+            do {
+                try await SubtreeProtection.apply(
+                    noteId: request.noteId,
+                    protect: request.protect,
+                    documentPassword: documentPassword,
+                    appState: appState
+                )
+            } catch {
+                treeSharingError = SubtreeProtection.message(for: error)
+                return
+            }
+            await SubtreeProtection.refreshAfterChange(appState: appState)
+            await viewModel?.refresh()
+        }
     }
 
     private var treeViewCommonSheetsAndAlertsContent: some View {
@@ -367,11 +489,15 @@ struct TreeView: View {
                     noteToDelete = nil
                 }
             )
-            .onReceive(NotificationCenter.default.publisher(for: .noteDeleted)) { _ in
+            .onReceive(NotificationCenter.default.publisher(for: .noteDeleted)) { notification in
+                if let deletedId = notification.userInfo?["noteId"] as? String, deletedId == appState.hoistedNoteId {
+                    appState.unhoist()
+                }
                 triggerSyncAndReload()
             }
             .onReceive(NotificationCenter.default.publisher(for: .trinoteTreeShouldRefresh), perform: handleTreeShouldRefresh)
             .onReceive(NotificationCenter.default.publisher(for: .ghostNoteDetected)) { _ in
+                appState.unhoistIfHoistedNoteIsGone()
                 self.viewModel?.reloadFromCache()
             }
             .sheet(item: $createSheetContext, content: createChildNoteSheet)
@@ -392,6 +518,7 @@ struct TreeView: View {
                 CopyToInstanceSheet(note: ctx.note, sourceClient: appState.client)
                     .environment(appState)
             }
+            .duplicateNoteDialog($duplicateNoteRequest)
             .alert(
                 "Error",
                 isPresented: treeSharingErrorBinding,
@@ -728,10 +855,7 @@ struct TreeView: View {
         }
         .task {
             if viewModel == nil {
-                let vm = TreeViewModel(appState: appState, parentNoteId: parentNoteId)
-                applyCalendarTreePreference(to: vm)
-                viewModel = vm
-                await vm.loadTree()
+                await installViewModel()
             }
             loadFavoriteIds()
             lastActiveOpenTabIdForBar = LastActiveOpenTabStore.get(profileId: appState.activeProfile?.id)
@@ -743,18 +867,29 @@ struct TreeView: View {
                 applyCalendarTreePreference(to: viewModel)
             }
         }
-        .onChange(of: appState.activeProfile?.id) { _, _ in
-            loadFavoriteIds()
-            Self.autoRestoreOpenTabHandledForProfileId = nil
-            lastActiveOpenTabIdForBar = LastActiveOpenTabStore.get(profileId: appState.activeProfile?.id)
-            resetNavigationStackBeforeServerProfileChange()
+        .onChange(of: treeRootKey) { old, new in
+            let switchedServer = old.profileId != new.profileId
+            if switchedServer {
+                loadFavoriteIds()
+                Self.autoRestoreOpenTabHandledForProfileId = nil
+                lastActiveOpenTabIdForBar = LastActiveOpenTabStore.get(profileId: appState.activeProfile?.id)
+                resetNavigationStackBeforeServerProfileChange()
+            } else {
+                // Hoisted (from here or a drilled page) or back to All Notes: this page shows the new root.
+                drillDownTarget = nil
+                highlightedNoteId = nil
+                isSelectMode = false
+                selectedIds = []
+            }
             Task { @MainActor in
-                let vm = TreeViewModel(appState: appState, parentNoteId: parentNoteId)
-                applyCalendarTreePreference(to: vm)
-                viewModel = vm
-                await vm.loadTree()
-                if parentNoteId == "root" {
-                    autoRestoreOpenTabOnLaunchIfNeeded()
+                await installViewModel()
+                if switchedServer {
+                    if parentNoteId == "root" {
+                        autoRestoreOpenTabOnLaunchIfNeeded()
+                    }
+                } else if new.rootNoteId == parentNoteId, old.rootNoteId != parentNoteId {
+                    // Back to All Notes: show where the hoisted note sits in the whole tree.
+                    await revealNoteInTree(old.rootNoteId, collapsingOthers: true)
                 }
             }
         }
@@ -900,6 +1035,8 @@ struct TreeView: View {
                                 systemImage: "checkmark.circle"
                             )
                         }
+
+                        workspacesMenu
                     }
 
                     Button {
@@ -1003,6 +1140,12 @@ struct TreeView: View {
     private func handleTreeShouldRefresh(_ notification: Notification) {
         let nid = notification.userInfo?["noteId"] as? String
         guard let nid else {
+            // Sync erased or deleted the hoisted note: back to All Notes.
+            appState.unhoistIfHoistedNoteIsGone()
+            // A label added or removed elsewhere (`#workspace`) shows in the workspace switcher.
+            if parentNoteId == TriliumTreeConstants.rootNoteId, onPickParent == nil, let profileId = appState.activeProfile?.id {
+                workspaces = HoistWorkspaces.cached(profileId: profileId, protectedSessionActive: appState.protectedSessionActive)
+            }
             self.viewModel?.pruneDeletedNodes()
             if notification.userInfo?[Notification.Name.trinoteTreeReloadFromServerUserInfoKey] as? Bool == true {
                 Task { await self.viewModel?.refreshFromServerIfOnline() }
@@ -1346,6 +1489,7 @@ struct TreeView: View {
         // server reload below rebuilds it either way.
         await self.appState.refreshSessionThenIncrementalSync(maxWaitSeconds: 120, downloadChangedBodies: false)
         await self.viewModel?.refreshFromServerIfOnline()
+        await refreshWorkspaces()
     }
 
     /// Process-wide flag so we only auto-open a tab on the first qualifying root-tree appearance per app launch.
@@ -1479,7 +1623,12 @@ struct TreeView: View {
     private func rootNotebookHeaderRow(viewModel vm: TreeViewModel) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                ScreenLargeTitleText(title: String(localized: "Notes", comment: "Root notebook screen title"))
+                // Hoisted, the title's place goes to the way back to every note.
+                if hoistedRootNoteId != nil {
+                    showAllNotesButton
+                } else {
+                    ScreenLargeTitleText(title: String(localized: "Notes", comment: "Root notebook screen title"))
+                }
                 if !appState.isOnline, vm.isFromCache {
                     Image(systemName: "icloud.slash")
                         .font(.headline)
@@ -1487,7 +1636,10 @@ struct TreeView: View {
                 }
             }
             Spacer(minLength: 0)
-            if let onPickParent, let rootPlacementButtonTitle, parentNoteId == TriliumTreeConstants.rootNoteId {
+            // Placing at the top level means the whole tree's top: not offered while the picker shows a hoisted note.
+            if let onPickParent, let rootPlacementButtonTitle, parentNoteId == TriliumTreeConstants.rootNoteId,
+               hoistedRootNoteId == nil {
+                pickerReturnToHoistButton
                 Button {
                     onPickParent(
                         TriliumTreeConstants.rootNoteId,
@@ -1501,10 +1653,11 @@ struct TreeView: View {
                 }
                 .buttonStyle(.borderless)
             } else if !isSelectMode {
+                pickerReturnToHoistButton
                 // Only while something is open: with every root note closed there is nothing to collapse.
-                if showCollapseAllButton, vm.hasExpandedBranches {
+                if showCollapseAllButton, vm.canCollapseAll {
                     Button {
-                        withAnimation(.easeInOut(duration: 0.2)) { vm.collapseAllExpanded() }
+                        withAnimation(.easeInOut(duration: 0.2)) { vm.collapseEverything() }
                     } label: {
                         CollapseAllIcon()
                             .foregroundStyle(Color.accentColor)
@@ -1513,22 +1666,103 @@ struct TreeView: View {
                     .transition(.opacity)
                     .accessibilityLabel(String(localized: "Collapse All", comment: "Tree: close every open branch"))
                 }
-                Button {
-                    createSheetContext = CreateNoteSheetContext(parentNote: syntheticRootNoteItem(), viewModel: vm)
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.title2.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
+                // Stays while hoisted, so another workspace (or All Notes) is one tap away.
+                if showWorkspaceButton, onPickParent == nil, parentNoteId == TriliumTreeConstants.rootNoteId,
+                   !workspaces.isEmpty {
+                    Menu {
+                        workspacePicker
+                            .pickerStyle(.inline)
+                    } label: {
+                        Image(systemName: appState.hoistedNote == nil ? "square.stack.3d.up" : "square.stack.3d.up.fill")
+                            .font(.title3)
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(String(localized: "Workspaces", comment: "Tree menu: hoist a #workspace note"))
                 }
-                .buttonStyle(.borderless)
-                .accessibilityLabel(String(localized: "New top-level note", comment: "Toolbar add note"))
+                // Not while hoisted: the hoisted note's own row (its "+" and long-press New Note) adds notes there.
+                if hoistedRootNoteId == nil {
+                    Button {
+                        createSheetContext = CreateNoteSheetContext(parentNote: syntheticRootNoteItem(), viewModel: vm)
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.title2.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(String(localized: "New top-level note", comment: "Toolbar add note"))
+                }
             }
         }
     }
 
-    /// Placeholder for the Trilium `root` note when presenting “new child” flows from the root tree.
+    /// "← Show all notes", in the header title's place while this tree shows a hoisted note. The Notes tree unhoists;
+    /// a picker switches only itself.
+    @ViewBuilder
+    private var showAllNotesButton: some View {
+        if hoistedRootNoteId != nil {
+            Button {
+                if onPickParent == nil {
+                    appState.unhoist()
+                } else {
+                    setPickerShowsAllNotes(true)
+                }
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "arrow.left")
+                        .fontWeight(.light)
+                    Text(String(localized: "Show all notes", comment: "Tree header while a note is hoisted: leave it and show every note"))
+                        .lineLimit(1)
+                }
+                .font(.body)
+                .foregroundStyle(Color.accentColor)
+            }
+            .buttonStyle(.borderless)
+        }
+    }
+
+    /// A picker switched to All Notes while a note is hoisted: "← <hoisted note>" goes back to it.
+    @ViewBuilder
+    private var pickerReturnToHoistButton: some View {
+        if onPickParent != nil, parentNoteId == TriliumTreeConstants.rootNoteId, pickerShowsAllNotes,
+           let hoisted = appState.hoistedNote {
+            Button {
+                setPickerShowsAllNotes(false)
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Image(systemName: "arrow.left")
+                        .fontWeight(.light)
+                    Text(hoisted.title)
+                        .lineLimit(1)
+                }
+                .font(.subheadline)
+                .foregroundStyle(Color.accentColor)
+                .frame(maxWidth: 180, alignment: .trailing)
+            }
+            .buttonStyle(.borderless)
+        }
+    }
+
+    /// Where "new top-level note" flows put a note: the hoisted note while one is shown, else Trilium's `root`.
     private func syntheticRootNoteItem() -> NoteItem {
-        NoteItem(
+        if let hoisted = hoistedRootNoteId {
+            if let note = viewModel?.treeParentNote, note.noteId == hoisted { return note }
+            return NoteItem(
+                noteId: hoisted,
+                title: appState.hoistedNote?.title ?? "",
+                type: .text,
+                mime: "text/html",
+                isProtected: false,
+                dateCreated: "",
+                dateModified: "",
+                parentNoteIds: [],
+                childNoteIds: [],
+                parentBranchIds: [],
+                childBranchIds: [],
+                attributes: []
+            )
+        }
+        return NoteItem(
             noteId: "root",
             title: String(localized: "Notes", comment: "Root notebook screen title"),
             type: .text,
@@ -1624,8 +1858,22 @@ struct TreeView: View {
                         .listRowInsets(ScreenLargeTitle.insets)
                         .listRowSeparator(.hidden)
                         .listRowBackground(treeBgColor ?? Color(.systemGroupedBackground))
+                } else if parentNoteId == "root", onPickParent != nil, appState.hoistedNote != nil {
+                    // Embedded pickers without the header still need a way out of the hoisted note.
+                    HStack {
+                        showAllNotesButton
+                        pickerReturnToHoistButton
+                        Spacer(minLength: 0)
+                    }
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(treeBgColor ?? Color(.systemGroupedBackground))
                 }
-                ForEach(vm.visibleNodes) { flat in
+                if let topNode = hoistedTopRowNode(vm) {
+                    hoistedTopRow(topNode, vm: vm)
+                        .id(Self.hoistedTopRowId)
+                }
+                // A folded hoisted top row hides everything under it.
+                ForEach(vm.showsParentAsTopRow && vm.isTreeParentCollapsed ? [] : vm.visibleNodes) { flat in
                     treeNodeRow(flat: flat, vm: vm, favoriteNoteIds: favoriteNoteIds, onFavoriteChanged: loadFavoriteIds)
                         .id(flat.id)
                 }
@@ -1682,7 +1930,9 @@ struct TreeView: View {
             return
         }
         guard let vm = viewModel else { return }
-        if vm.visibleNodes.contains(where: { $0.node.note.noteId == noteId }) {
+        let rowsShown = !(vm.showsParentAsTopRow && vm.isTreeParentCollapsed)
+        if (rowsShown && vm.visibleNodes.contains(where: { $0.node.note.noteId == noteId }))
+            || (vm.showsParentAsTopRow && vm.treeParentNoteId == noteId) {
             highlightedNoteId = noteId
             return
         }
@@ -1694,6 +1944,12 @@ struct TreeView: View {
     /// Expands ancestors toward `noteId`, highlights the deepest visible row on its path and centers it.
     private func revealNoteInTree(_ noteId: String, collapsingOthers: Bool) async {
         guard let vm = viewModel else { return }
+        if vm.showsParentAsTopRow, noteId == vm.treeParentNoteId {
+            highlightedNoteId = noteId
+            await Task.yield()
+            pendingScrollBranchId = Self.hoistedTopRowId
+            return
+        }
         if let target = await vm.expandAncestorsTowardNote(noteId, collapsingOthers: collapsingOthers) {
             highlightedNoteId = target.noteId
             // Let the list apply the unanimated expansion before scrolling.
@@ -1730,6 +1986,65 @@ struct TreeView: View {
         }
     }
 
+    /// A view model for this tree's current root (the hoisted note, when one applies), loaded.
+    private func installViewModel() async {
+        let vm = TreeViewModel(
+            appState: appState,
+            parentNoteId: treeRootNoteId,
+            showsParentAsTopRow: hoistedRootNoteId != nil
+        )
+        applyCalendarTreePreference(to: vm)
+        viewModel = vm
+        await vm.loadTree()
+        await refreshWorkspaces()
+    }
+
+    private func refreshWorkspaces() async {
+        guard parentNoteId == TriliumTreeConstants.rootNoteId, onPickParent == nil else { return }
+        workspaces = await HoistWorkspaces.load(appState: appState)
+    }
+
+    /// The ⋯ menu's Workspaces submenu.
+    @ViewBuilder
+    private var workspacesMenu: some View {
+        if !workspaces.isEmpty || appState.hoistedNote != nil {
+            workspacePicker
+                .pickerStyle(.menu)
+        }
+    }
+
+    /// Trilium's workspace switcher: All Notes, every `#workspace` note, and the hoisted note when it isn't one, with
+    /// a checkmark on the current choice.
+    private var workspacePicker: some View {
+        let hoisted = appState.hoistedNote
+        let choices = workspaces + (hoisted.map { note in
+            workspaces.contains { $0.noteId == note.noteId } ? [] : [note]
+        } ?? [])
+        return Picker(
+            selection: Binding(
+                get: { appState.hoistedNoteId ?? "" },
+                set: { noteId in
+                    if noteId.isEmpty {
+                        appState.unhoist()
+                    } else if let choice = choices.first(where: { $0.noteId == noteId }) {
+                        appState.hoist(noteId: choice.noteId, title: choice.title)
+                    }
+                }
+            )
+        ) {
+            Text(String(localized: "All Notes", comment: "Tree header: leave the hoisted note and show every note"))
+                .tag("")
+            ForEach(choices, id: \.noteId) { choice in
+                Text(choice.title).tag(choice.noteId)
+            }
+        } label: {
+            Label(
+                String(localized: "Workspaces", comment: "Tree menu: hoist a #workspace note"),
+                systemImage: "square.stack.3d.up"
+            )
+        }
+    }
+
     /// Parent/move pickers keep year/month/day notes visible so notes can still be filed under a day.
     private func applyCalendarTreePreference(to vm: TreeViewModel) {
         vm.hidesCalendarRootChildrenInTree = onPickParent == nil && hideCalendarChildNotesInTree
@@ -1737,19 +2052,23 @@ struct TreeView: View {
         vm.hidesSubtreeHiddenChildren = onPickParent == nil
     }
 
-    private func buildTreeNodeRow(node: TreeNode, depth: Int, vm: TreeViewModel) -> TreeNodeRow {
+    private func buildTreeNodeRow(node: TreeNode, depth: Int, vm: TreeViewModel, isHoistedTopRow: Bool = false) -> TreeNodeRow {
         let noteId = node.note.noteId
         return TreeNodeRow(
             node: node,
             depth: depth,
             viewModel: vm,
             resolvedTitleColor: resolvedTreeTitleColor(for: node.note),
-            isSelectMode: isSelectMode,
+            // The hoisted note can't be picked for a bulk delete (Trilium won't delete the hoisted note).
+            isSelectMode: isSelectMode && !isHoistedTopRow,
             isSelected: selectedIds.contains(noteId),
             forceInlineExpand: isSelectMode,
             buttonHeight: displayDensity.rowButtonHeight,
+            isHoistedTopRow: isHoistedTopRow,
             onSelect: { note, parentBranchId in
-                if isSelectMode {
+                if isSelectMode, isHoistedTopRow {
+                    return
+                } else if isSelectMode {
                     toggleNoteSelection(note.noteId)
                 } else if let pick = onPickParent {
                     pick(note.noteId, note.uiTitle(forProtectedSessionActive: appState.protectedSessionActive), parentBranchId)
@@ -1766,66 +2085,179 @@ struct TreeView: View {
         )
     }
 
+    /// Tree menu's Duplicate Note: a note with sub-notes asks first (Include Sub-notes, off by default); the new
+    /// note opens once the server has made it.
+    private func duplicateNote(_ note: NoteItem, parentNoteId: String, vm: TreeViewModel) {
+        let perform: @MainActor (Bool) -> Void = { withChildren in
+            Task { @MainActor in
+                if let newNote = await vm.duplicateNote(
+                    sourceNoteId: note.noteId,
+                    parentNoteId: parentNoteId,
+                    withChildren: withChildren
+                ) {
+                    openNoteDetail(newNote)
+                }
+            }
+        }
+        guard DuplicateNoteRequest.asksAboutSubNotes(note, serverAppInfo: appState.serverAppInfo) else {
+            perform(true)
+            return
+        }
+        DuplicateNoteRequest.present {
+            duplicateNoteRequest = DuplicateNoteRequest(
+                noteTitle: note.uiTitle(forProtectedSessionActive: appState.protectedSessionActive),
+                perform: perform
+            )
+        }
+    }
+
     private func treeRowContextMenuModel(
-        flat: FlatTreeNode,
+        node: TreeNode,
         vm: TreeViewModel,
         isFav: Bool,
-        onFavoriteChanged: @escaping () -> Void
+        onFavoriteChanged: @escaping () -> Void,
+        isHoistedTopRow: Bool = false
     ) -> TreeListRowContextMenuModel {
-        TreeListRowContextMenuModel(
-            note: flat.node.note,
+        return TreeListRowContextMenuModel(
+            note: node.note,
             vm: vm,
             isFavorite: isFav,
-            duplicateParentNoteId: flat.node.branch.parentNoteId,
-            isRootRow: flat.node.note.noteId == "root",
+            isRootRow: node.note.noteId == "root",
             client: appState.client,
             onNewNote: {
-                createSheetContext = CreateNoteSheetContext(parentNote: flat.node.note, viewModel: vm)
+                createSheetContext = CreateNoteSheetContext(parentNote: node.note, viewModel: vm)
             },
-            onDuplicateSuccess: { openNoteDetail($0) },
+            onDuplicate: {
+                duplicateNote(node.note, parentNoteId: node.branch.parentNoteId, vm: vm)
+            },
             onFavoriteToggle: {
-                toggleFavorite(flat.node.note, isFav: isFav, onFavoriteChanged: onFavoriteChanged)
+                toggleFavorite(node.note, isFav: isFav, onFavoriteChanged: onFavoriteChanged)
             },
             onDelete: {
                 eraseNotesOnDelete = false
-                noteToDelete = (flat.node.note, vm)
+                noteToDelete = (node.note, vm)
             },
             onPresentShareSheet: { scheduleTreeShareSheet(url: $0) },
             onSharingError: { treeSharingError = $0 },
             onShareLocally: {
-                shareLocallySheetContext = ShareLocallySheetContext(note: flat.node.note)
+                shareLocallySheetContext = ShareLocallySheetContext(note: node.note)
             },
             onCopyToAnotherInstance: {
-                copyToInstanceSheetContext = CopyToInstanceSheetContext(note: flat.node.note)
+                copyToInstanceSheetContext = CopyToInstanceSheetContext(note: node.note)
             },
             showsCopyToAnotherInstance: CrossInstanceCopyAvailability.shouldShowMenuItem(
-                noteId: flat.node.note.noteId
+                noteId: node.note.noteId
             ),
             onMove: {
                 moveNoteSheetContext = MoveNoteSheetContext(
-                    sourceBranchId: flat.node.branch.branchId,
-                    sourceNoteId: flat.node.note.noteId,
-                    sourceTitle: flat.node.displayTitle(protectedSessionActive: appState.protectedSessionActive),
-                    oldParentNoteId: flat.node.branch.parentNoteId
+                    sourceBranchId: node.branch.branchId,
+                    sourceNoteId: node.note.noteId,
+                    sourceTitle: node.displayTitle(protectedSessionActive: appState.protectedSessionActive),
+                    oldParentNoteId: node.branch.parentNoteId
                 )
             },
             onOpenInNewTab: paneWorkspace != nil && showNoteTabsBar
-                ? { openNoteInNewTab(flat.node.note) }
-                : nil
+                ? { openNoteInNewTab(node.note) }
+                : nil,
+            onHoist: (isHoistedTopRow || node.note.type == .search) ? nil : {
+                appState.hoist(
+                    noteId: node.note.noteId,
+                    title: node.note.uiTitle(forProtectedSessionActive: appState.protectedSessionActive)
+                )
+            },
+            isHoistedTopRow: isHoistedTopRow,
+            onShowAllNotes: isHoistedTopRow ? { appState.unhoist() } : nil,
+            previewBackgroundColor: treeBgColor.map { UIColor($0) } ?? .systemBackground,
+            subtreeProtection: SubtreeProtection.canChange(noteId: node.note.noteId)
+                ? (appState.isOnline && appState.client != nil
+                    ? .available(protect: !node.note.isProtected)
+                    : .needsConnection)
+                : nil,
+            onChangeSubtreeProtection: {
+                treeSubtreeProtectionPassword = ""
+                pendingTreeSubtreeProtection = TreeSubtreeProtectionRequest(
+                    noteId: node.note.noteId,
+                    protect: !node.note.isProtected
+                )
+            }
         )
     }
 
+    /// The hoisted note as the tree's single top row (Trilium style): from the server or cache, else the hoist's
+    /// remembered title until the note loads.
+    private func hoistedTopRowNode(_ vm: TreeViewModel) -> TreeNode? {
+        guard vm.showsParentAsTopRow else { return nil }
+        let note = vm.treeParentNote ?? NoteItem(
+            noteId: vm.treeParentNoteId,
+            title: appState.hoistedNote?.title ?? "",
+            type: .text,
+            mime: "text/html",
+            isProtected: false,
+            dateCreated: "",
+            dateModified: "",
+            parentNoteIds: [],
+            childNoteIds: [],
+            parentBranchIds: [],
+            childBranchIds: [],
+            attributes: []
+        )
+        let branch = BranchItem(
+            branchId: note.parentBranchIds.first ?? Self.hoistedTopRowId,
+            noteId: note.noteId,
+            parentNoteId: note.parentNoteIds.first ?? TriliumTreeConstants.rootNoteId,
+            prefix: nil,
+            notePosition: 0,
+            isExpanded: true
+        )
+        return TreeNode(branch: branch, note: note, children: [])
+    }
+
+    private func hoistedTopRow(_ node: TreeNode, vm: TreeViewModel) -> some View {
+        let isFav = favoriteNoteIds.contains(node.note.noteId)
+        let isHighlighted = highlightCurrentNoteInTree && highlightedNoteId == node.note.noteId
+        let row = buildTreeNodeRow(node: node, depth: 0, vm: vm, isHoistedTopRow: true)
+        return Group {
+            if onPickParent == nil, !isSelectMode {
+                TreeListRowUIKitContextMenu(
+                    model: treeRowContextMenuModel(
+                        node: node,
+                        vm: vm,
+                        isFav: isFav,
+                        onFavoriteChanged: loadFavoriteIds,
+                        isHoistedTopRow: true
+                    )
+                ) {
+                    row
+                }
+            } else {
+                row
+            }
+        }
+        .listRowInsets(EdgeInsets(
+            top: displayDensity.rowVerticalInset,
+            leading: 16,
+            bottom: displayDensity.rowVerticalInset,
+            trailing: 16
+        ))
+        .listRowBackground(treeRowBackground(isHighlighted: isHighlighted))
+        .listRowSeparator(displayDensity.showsSeparators ? .automatic : .hidden)
+        .listRowSeparatorTint(Color(.separator))
+        .accessibilityAddTraits(isHighlighted ? .isSelected : [])
+    }
+
     private func treeNodeRow(flat: FlatTreeNode, vm: TreeViewModel, favoriteNoteIds: Set<String>, onFavoriteChanged: @escaping () -> Void) -> some View {
-        let leading = CGFloat(flat.depth) * 20 + 16
+        // Under a hoisted top row everything sits one level deeper, so deep folders open on their own page sooner.
+        let depth = flat.depth + (vm.showsParentAsTopRow ? 1 : 0)
+        let leading = CGFloat(depth) * 20 + 16
         let isFav = favoriteNoteIds.contains(flat.node.note.noteId)
         let isHighlighted = highlightCurrentNoteInTree
             && highlightedNoteId == flat.node.note.noteId
-        let row = buildTreeNodeRow(node: flat.node, depth: flat.depth, vm: vm)
+        let row = buildTreeNodeRow(node: flat.node, depth: depth, vm: vm)
 
         return Group {
             if onPickParent == nil, !isSelectMode {
                 TreeListRowUIKitContextMenu(
-                    model: treeRowContextMenuModel(flat: flat, vm: vm, isFav: isFav, onFavoriteChanged: onFavoriteChanged)
+                    model: treeRowContextMenuModel(node: flat.node, vm: vm, isFav: isFav, onFavoriteChanged: onFavoriteChanged)
                 ) {
                     row
                 }
@@ -1900,6 +2332,8 @@ struct TreeNodeRow: View {
     var forceInlineExpand: Bool = false
     /// Height of the chevron and + buttons, which set the row's height (`TreeDisplayDensity.rowButtonHeight`).
     var buttonHeight: CGFloat = TreeDisplayDensity.relaxed.rowButtonHeight
+    /// The hoisted note's top row: its chevron folds or opens the whole tree under it.
+    var isHoistedTopRow: Bool = false
     let onSelect: (NoteItem, String) -> Void
     let onDrillDown: (String, String) -> Void
     /// Set to show a "+" at the row's trailing edge that makes a child of this note (Trilium's hover button);
@@ -1962,7 +2396,19 @@ struct TreeNodeRow: View {
 
     @ViewBuilder
     private var expandChevron: some View {
-        if viewModel.showsExpandChevron(for: node.note) {
+        if isHoistedTopRow {
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) { viewModel.isTreeParentCollapsed.toggle() }
+            } label: {
+                Image(systemName: viewModel.isTreeParentCollapsed ? "chevron.right" : "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 32, height: buttonHeight)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(viewModel.isTreeParentCollapsed ? "Expand" : "Collapse")
+        } else if viewModel.showsExpandChevron(for: node.note) {
             Button {
                 if shouldDrillDown {
                     onDrillDown(node.note.noteId, node.displayTitle(protectedSessionActive: appState.protectedSessionActive))

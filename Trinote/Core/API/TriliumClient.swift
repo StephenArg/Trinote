@@ -71,7 +71,9 @@ protocol TriliumClientProtocol: Actor, Sendable {
     /// the sub-notes unless `withChildren` is false (which needs Trilium 0.107+; older servers copy them regardless).
     func duplicateNoteAsChild(sourceNoteId: String, parentNoteId: String, withChildren: Bool) async throws -> CreateNoteResponse
     /// New child with arbitrary body (text in `createNote`, binary via `updateNoteContent` when needed).
-    func createChildNoteWithContent(parentNoteId: String, title: String, noteType: String, mime: String, body: Data) async throws -> CreateNoteResponse
+    /// `isProtected` asks the server to encrypt it, which needs the protected session (Trilium's rule for a new note
+    /// under a protected one: `PersistenceManager.isNewNoteProtected`).
+    func createChildNoteWithContent(parentNoteId: String, title: String, noteType: String, mime: String, body: Data, isProtected: Bool) async throws -> CreateNoteResponse
     func searchNotes(query: String, fastSearch: Bool, includeArchived: Bool, ancestorNoteId: String?, orderBy: String?, orderDirection: String?, limit: Int?) async throws -> SearchResponse
     /// Search note ids, then one `tree/load` for titles (no per-note `GET /api/notes`).
     func searchNoteIdTitles(query: String, limit: Int) async throws -> [NoteIdTitle]
@@ -94,7 +96,8 @@ protocol TriliumClientProtocol: Actor, Sendable {
     /// `GET /api/special-notes/days/{yyyy-MM-dd}`, behind Trilium's "Open Today's Journal Note": the journal's day
     /// note, which the server makes first when missing, with its month (or week) and year notes, the journal's title
     /// patterns and templates, and a "Calendar" journal when there is none.
-    func getOrCreateDayNote(onISODay day: String) async throws -> NoteIdTitle
+    /// `calendarRootId` picks the journal (a hoisted note's own); nil leaves it to the server (the main journal).
+    func getOrCreateDayNote(onISODay day: String, calendarRootId: String?) async throws -> NoteIdTitle
     /// `GET /api/special-notes/inbox-target` (Trilium 0.106+): where Trilium would put a captured note, without making
     /// anything (no day note, no journal).
     func getInboxTarget() async throws -> InboxTargetResponse
@@ -180,11 +183,25 @@ protocol TriliumClientProtocol: Actor, Sendable {
 
     func syncCheck() async throws -> SyncCheckResponse
     func syncPull(instanceId: String, lastEntityChangeId: Int64) async throws -> SyncPullResponse
+    /// `POST /api/sync/queue-sector/:entityName/:sector`: the server sends that sector's rows (entity ids starting with
+    /// `sector`) again in the next pull. Trinote uses it once per server for the protected-notes password options,
+    /// which were synced before its pull cursor started.
+    func queueSyncSector(entityName: String, sector: String) async throws
 }
 
 extension TriliumClientProtocol {
     func fullSyncFetchTreeBatch(noteIds: [String]) async throws -> [FullSyncTreeBatchEntry] {
         try await fullSyncFetchTreeBatch(noteIds: noteIds, cached: [:])
+    }
+
+    /// An unprotected note (copies to another server, and notes whose place is never protected).
+    func createChildNoteWithContent(parentNoteId: String, title: String, noteType: String, mime: String, body: Data) async throws -> CreateNoteResponse {
+        try await createChildNoteWithContent(parentNoteId: parentNoteId, title: title, noteType: noteType, mime: mime, body: body, isProtected: false)
+    }
+
+    /// The main journal's day note (the server picks the journal).
+    func getOrCreateDayNote(onISODay day: String) async throws -> NoteIdTitle {
+        try await getOrCreateDayNote(onISODay: day, calendarRootId: nil)
     }
 }
 
@@ -1008,6 +1025,10 @@ actor TriliumClient: TriliumClientProtocol {
     /// the unknown query param.
     private static let syncPullMaxBlobContentSize = 65_536
 
+    func queueSyncSector(entityName: String, sector: String) async throws {
+        try await postWithoutBody(path: "/api/sync/queue-sector/\(entityName)/\(sector)", method: "POST", csrf: true)
+    }
+
     func syncPull(instanceId: String, lastEntityChangeId: Int64) async throws -> SyncPullResponse {
         let params: [String: String] = [
             "instanceId": instanceId,
@@ -1402,7 +1423,7 @@ actor TriliumClient: TriliumClientProtocol {
         return CreateNoteResponse(note: note, branch: branch)
     }
 
-    func createChildNoteWithContent(parentNoteId: String, title: String, noteType: String, mime: String, body: Data) async throws -> CreateNoteResponse {
+    func createChildNoteWithContent(parentNoteId: String, title: String, noteType: String, mime: String, body: Data, isProtected: Bool) async throws -> CreateNoteResponse {
         let (initialContent, needsBinaryUpload) = Self.initialCreateContentForDuplicate(
             data: body,
             type: noteType,
@@ -1416,7 +1437,7 @@ actor TriliumClient: TriliumClientProtocol {
             content: initialContent,
             notePosition: nil,
             prefix: nil,
-            isProtected: false,
+            isProtected: isProtected ? true : nil,
             noteId: nil,
             branchId: nil,
             templateNoteId: nil
@@ -1453,11 +1474,10 @@ actor TriliumClient: TriliumClientProtocol {
     ) async throws -> SearchResponse {
         _ = fastSearch
         _ = includeArchived
-        _ = ancestorNoteId
         _ = orderBy
         _ = orderDirection
 
-        let ids = try await searchResultNoteIds(query)
+        let ids = try await searchResultNoteIds(query, ancestorNoteId: ancestorNoteId)
 
         let max = limit ?? 50
         let slice = Array(ids.prefix(max))
@@ -1558,7 +1578,7 @@ actor TriliumClient: TriliumClientProtocol {
         }
     }
 
-    func getOrCreateDayNote(onISODay day: String) async throws -> NoteIdTitle {
+    func getOrCreateDayNote(onISODay day: String, calendarRootId: String?) async throws -> NoteIdTitle {
         guard JournalDayEditedNotes.isISODay(day) else {
             throw APIError.unknown("Invalid journal day \(day)")
         }
@@ -1568,7 +1588,11 @@ actor TriliumClient: TriliumClientProtocol {
             let isProtected: Bool?
             let type: String?
         }
-        let note: DayNote = try await get("/api/special-notes/days/\(day)", csrf: true)
+        let note: DayNote = try await get(
+            "/api/special-notes/days/\(day)",
+            queryParams: calendarRootId.map { ["calendarRootId": $0] },
+            csrf: true
+        )
         return NoteIdTitle(noteId: note.noteId, title: note.title ?? "", isProtected: note.isProtected ?? false, type: note.type)
     }
 

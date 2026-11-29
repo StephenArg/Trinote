@@ -268,6 +268,25 @@ final class SharedImportImporterTests: XCTestCase {
         }
     }
 
+    /// Under a protected note, Trilium protects a shared picture while protected notes are unlocked.
+    func testImageNoteOnlineUnderAProtectedNoteIsProtectedWhileUnlocked() async throws {
+        try persistence.cacheNote(from: TestFixtures.noteResponse(id: "vault", title: "Vault", isProtected: true), serverProfileId: profileId)
+        let note = try SharedImportImporter.contentNote(for: imagePackage(), noteType: .image, title: "dot")
+        let client = MockTriliumClient()
+
+        persistence.protectedSessionActive = true
+        _ = try await SharedImportImporter.createContentNoteOnServer(
+            note, title: "dot", parentNoteId: "vault", client: client, persistence: persistence, serverProfileId: profileId
+        )
+        persistence.protectedSessionActive = false
+        _ = try await SharedImportImporter.createContentNoteOnServer(
+            note, title: "dot", parentNoteId: "vault", client: client, persistence: persistence, serverProfileId: profileId
+        )
+
+        let created = await client.createNoteCalls
+        XCTAssertEqual(created.map(\.isProtected), [true, nil])
+    }
+
     func testImageNoteOnlineIsUploadedAsAFileAndCached() async throws {
         let client = MockTriliumClient()
         let made = TestFixtures.noteResponse(id: "img1", title: "dot", type: "image", mime: "image/png")

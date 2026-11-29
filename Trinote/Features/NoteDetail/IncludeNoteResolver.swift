@@ -580,7 +580,7 @@ struct IncludeNoteResolver {
             let icon = BoxiconsResolver.usableIconClass(from: persistence.cachedEffectiveNoteIconClass(noteId: cid, serverProfileId: profileId))
                 ?? CollectionNoteModels.defaultIconClass(type: type, hasChildren: hasChildren)
             var title = note.map {
-                NoteItem.maskedStoredTitle($0.title, isProtected: $0.isProtected, protectedSessionActive: protectedSessionActive)
+                NoteItem.maskedStoredTitle($0.readableTitle, isProtected: $0.isProtected, protectedSessionActive: protectedSessionActive)
             } ?? cid
             if title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { title = cid }
             rows += "<a href=\"#/\(cid)\"><span class=\"tn-icon \(Self.escapeHTML(icon))\"></span>\(Self.escapeHTML(title))</a><br>"
@@ -623,7 +623,7 @@ struct IncludeNoteResolver {
         guard isOnline, let client else { return }
         let policy = CacheExclusionPolicy()
         let cached = try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId)
-        let contentEmpty = cached?.content == nil || (cached?.content?.isEmpty ?? true)
+        let contentEmpty = cached?.readableContent == nil || (cached?.readableContent?.isEmpty ?? true)
         var parentNoteIds = cached?.parentNoteIds ?? []
         if cached == nil {
             do {
@@ -666,7 +666,7 @@ struct IncludeNoteResolver {
         if let body = options.bodies[noteId] { return .data(body) }
         if options.tooLargeNoteIds.contains(noteId) { return .tooLarge }
         let cached = try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId)
-        if let cached, let content = cached.content, !content.isEmpty || cached.contentFetchedAt != nil {
+        if let cached, let content = cached.readableContent, !content.isEmpty || cached.contentFetchedAt != nil {
             return .data(content)
         }
         guard isOnline, let client else { return .unavailable }
@@ -700,7 +700,7 @@ struct IncludeNoteResolver {
             let fake = NoteResponse(
                 noteId: cached.noteId,
                 isProtected: cached.isProtected,
-                title: cached.title,
+                title: cached.readableTitle,
                 type: cached.noteType,
                 mime: cached.mime,
                 blobId: nil,
@@ -733,7 +733,7 @@ struct IncludeNoteResolver {
 
     private static func cachedTitle(noteId: String, persistence: PersistenceManager, profileId: String) -> String? {
         guard let cached = try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId) else { return nil }
-        let t = cached.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let t = cached.readableTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         return t.isEmpty ? nil : t
     }
 

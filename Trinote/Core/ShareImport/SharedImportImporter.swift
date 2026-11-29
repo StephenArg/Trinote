@@ -113,7 +113,8 @@ enum SharedImportImporter {
             content: "",
             notePosition: nil,
             prefix: nil,
-            isProtected: nil,
+            // Under a protected note while protected notes are unlocked, Trilium protects a new note.
+            isProtected: persistence.isNewNoteProtected(parentNoteId: parentNoteId, serverProfileId: serverProfileId) ? true : nil,
             noteId: nil,
             branchId: nil,
             templateNoteId: nil

@@ -1075,6 +1075,8 @@ struct SyncPullResponse: @unchecked Sendable {
     let branches: [[String: Any]]
     let attributes: [[String: Any]]
     let blobs: [[String: Any]]
+    /// Synced `options` rows (`name`, `value`); Trinote keeps the protected-notes password options from them.
+    var options: [[String: Any]] = []
     /// `note_reordering` rows: parent note id → `{ branchId: notePosition }` for all of its children.
     /// The server sends these when it re-sorts children (`#sorted`), which rewrites positions without branch rows.
     var noteReorderings: [String: [String: Int]] = [:]
@@ -1106,6 +1108,7 @@ struct SyncPullResponse: @unchecked Sendable {
         var branches: [[String: Any]] = []
         var attributes: [[String: Any]] = []
         var blobs: [[String: Any]] = []
+        var options: [[String: Any]] = []
         var noteReorderings: [String: [String: Int]] = [:]
         changes.reserveCapacity(rawList.count)
 
@@ -1125,6 +1128,7 @@ struct SyncPullResponse: @unchecked Sendable {
                 case "branches":    branches.append(entity)
                 case "attributes":  attributes.append(entity)
                 case "blobs":       blobs.append(entity)
+                case "options":     options.append(entity)
                 case "note_reordering":
                     noteReorderings[eid] = entity.compactMapValues { FlexJSON.int($0) }
                 default: break
@@ -1132,7 +1136,7 @@ struct SyncPullResponse: @unchecked Sendable {
             }
         }
 
-        return SyncPullResponse(
+        var response = SyncPullResponse(
             entityChanges: changes,
             maxEntityChangeId: maxId,
             outstandingPullCount: outstanding,
@@ -1142,6 +1146,8 @@ struct SyncPullResponse: @unchecked Sendable {
             blobs: blobs,
             noteReorderings: noteReorderings
         )
+        response.options = options
+        return response
     }
 }
 

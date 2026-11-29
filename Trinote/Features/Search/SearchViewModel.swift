@@ -127,6 +127,10 @@ final class SearchViewModel {
     var snippetsByNoteId: [String: SearchResultSnippet] = [:]
     /// What's wrong with the query, as Trilium 0.106+ reads it (`POST /api/search/lint`); nil when nothing is.
     var queryProblem: String?
+    /// While a note is hoisted, searches stay inside it unless this is on (the All Notes choice).
+    var searchesAllNotes = false
+    /// The note whose subtree is searched; nil searches every note.
+    var scopeNoteId: String? { searchesAllNotes ? nil : appState.hoistedNoteId }
 
     /// Disclosure rows: note IDs expanded to show in-note match lines.
     var expandedMatchNoteIds: Set<String> = []
@@ -259,9 +263,19 @@ final class SearchViewModel {
             self.queryProblem = problem
         }
         let timeout = serverTimeout
+        // A note made offline isn't on the server yet: its subtree is searched on the device instead.
+        let ancestorNoteId = scopeNoteId.flatMap { $0.isOfflineLocalNoteId ? nil : $0 }
         do {
             let response = try await withTimeout(seconds: timeout) {
-                try await client.searchNotes(query: trimmed, fastSearch: false, includeArchived: false, ancestorNoteId: nil, orderBy: nil, orderDirection: nil, limit: Self.resultLimit)
+                try await client.searchNotes(
+                    query: trimmed,
+                    fastSearch: false,
+                    includeArchived: false,
+                    ancestorNoteId: ancestorNoteId,
+                    orderBy: nil,
+                    orderDirection: nil,
+                    limit: Self.resultLimit
+                )
             }
             guard !Task.isCancelled, generation == searchGeneration else { return }
             results = response.results.map(NoteItem.init)
@@ -327,7 +341,8 @@ final class SearchViewModel {
             return
         }
         do {
-            let outcome = try await localIndex.search(parsed, profileId: profileId, limit: Self.resultLimit)
+            let within = scopeNoteId.map { persistence.cachedSubtreeNoteIds(rootNoteId: $0, serverProfileId: profileId) }
+            let outcome = try await localIndex.search(parsed, profileId: profileId, limit: Self.resultLimit, withinNoteIds: within)
             guard !Task.isCancelled, generation == searchGeneration else { return }
             results = outcome.hits.map(NoteItem.init(localHit:))
             localIndexProgress = outcome.indexProgress
@@ -545,7 +560,7 @@ final class SearchViewModel {
     private func cachedBody(noteId: String) -> String? {
         guard let profileId = serverProfileId,
               let cached = try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId),
-              let data = cached.content
+              let data = cached.readableContent
         else { return nil }
         return String(data: data, encoding: .utf8)
     }

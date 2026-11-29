@@ -166,6 +166,7 @@ struct NoteDetailView: View {
     @State private var attributesStartAdding: AttributeFormKind?
     @State private var showShareLocally = false
     @State private var showCopyToInstance = false
+    @State private var duplicateNoteRequest: DuplicateNoteRequest?
     @State private var showNoteOverflowMenu = false
     @State private var showCalendarJournalSettings = false
     @State private var eraseNotesOnDelete = false
@@ -1647,7 +1648,7 @@ struct NoteDetailView: View {
 
         let cached = try? pm.fetchCachedNote(id: activeNoteId, serverProfileId: p)
         let resolvedTitle: String = {
-            if let c = cached, !c.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return c.title }
+            if let c = cached, !c.readableTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return c.readableTitle }
             let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
             return t.isEmpty ? row.title : title
         }()
@@ -2503,6 +2504,7 @@ struct NoteDetailView: View {
                         .environment(appState)
                 }
             }
+            .duplicateNoteDialog($duplicateNoteRequest)
             .sheet(isPresented: noteOverflowPresentationBinding(asPopover: false)) {
                 noteOverflowActionsSheet(vm: vm, note: note)
             }
@@ -2548,8 +2550,8 @@ struct NoteDetailView: View {
             }
             .alert(
                 pendingSubtreeProtection == false
-                    ? String(localized: "Unprotect This Note and Its Subtree?", comment: "Unprotect Subtree confirmation title")
-                    : String(localized: "Protect This Note and Its Subtree?", comment: "Protect Subtree confirmation title"),
+                    ? SubtreeProtection.confirmationTitle(protect: false)
+                    : SubtreeProtection.confirmationTitle(protect: true),
                 isPresented: Binding(
                     get: { pendingSubtreeProtection != nil },
                     set: { if !$0 { pendingSubtreeProtection = nil } }
@@ -2559,14 +2561,14 @@ struct NoteDetailView: View {
                     SecureField(String(localized: "Document password", comment: "Protected note placeholder"), text: $subtreeProtectionPassword)
                         .textContentType(.password)
                 }
-                Button(String(localized: "Cancel", comment: "Dismiss Protect or Unprotect Subtree"), role: .cancel) {
+                Button(SubtreeProtection.cancelTitle, role: .cancel) {
                     pendingSubtreeProtection = nil
                     subtreeProtectionPassword = ""
                 }
                 Button(
                     pendingSubtreeProtection == false
-                        ? String(localized: "Unprotect", comment: "Confirm Unprotect Subtree")
-                        : String(localized: "Protect", comment: "Confirm Protect Subtree")
+                        ? SubtreeProtection.confirmButtonTitle(protect: false)
+                        : SubtreeProtection.confirmButtonTitle(protect: true)
                 ) {
                     guard let protect = pendingSubtreeProtection else { return }
                     let password = subtreeProtectionPassword
@@ -2612,40 +2614,12 @@ struct NoteDetailView: View {
 
     /// What Protect/Unprotect Subtree will do, and that the password is needed while the protected session is closed.
     private func subtreeProtectionMessage(protect: Bool) -> String {
-        let effect = protect
-            ? String(
-                localized: "This note and every note under it will be encrypted on the server and need the document password to open, on every device.",
-                comment: "Protect Subtree confirmation message"
-            )
-            : String(
-                localized: "This note and every note under it will be decrypted on the server and open without the document password, on every device.",
-                comment: "Unprotect Subtree confirmation message"
-            )
-        guard !appState.protectedSessionActive else { return effect }
-        return effect + "\n\n" + String(
-            localized: "Enter the document password to continue.",
-            comment: "Protect or Unprotect Subtree confirmation: the protected session is closed"
-        )
+        SubtreeProtection.confirmationMessage(protect: protect, protectedSessionActive: appState.protectedSessionActive)
     }
 
     /// Covers the note while the server (un)protects the subtree, which can take a while for a large one.
     private func subtreeProtectionProgress(protect: Bool) -> some View {
-        ZStack {
-            Color.black.opacity(0.2).ignoresSafeArea()
-            VStack(spacing: 12) {
-                ProgressView()
-                Text(
-                    protect
-                        ? String(localized: "Protecting…", comment: "Progress while the server protects a note and its subtree")
-                        : String(localized: "Unprotecting…", comment: "Progress while the server unprotects a note and its subtree")
-                )
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            }
-            .padding(24)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        }
-        .accessibilityElement(children: .combine)
+        SubtreeProtectionProgressView(protect: protect)
     }
 
     @ViewBuilder
@@ -5605,32 +5579,18 @@ struct NoteDetailView: View {
         if !note.isProtected || appState.protectedSessionActive {
             Button {
                 recordToolbarQuickAction(.duplicate)
-                dismissNoteOverflow()
-                Task {
-                    if let dup = await vm.duplicateNote() {
-                        openLinkedNote(dup.noteId)
-                    }
+                if DuplicateNoteRequest.asksAboutSubNotes(note, serverAppInfo: appState.serverAppInfo) {
+                    // The menu sheet goes first; the dialog's cover can't open over it.
+                    dismissNoteOverflowThen { requestDuplicate(vm: vm, note: note) }
+                } else {
+                    dismissNoteOverflow()
+                    requestDuplicate(vm: vm, note: note)
                 }
             } label: {
                 noteOverflowLabel(String(localized: "Duplicate", comment: "Note overflow menu"), systemImage: "doc.on.doc")
             }
             .buttonStyle(.plain)
             .disabled(vm.isSaving)
-
-            if !note.childNoteIds.isEmpty, TriliumServerCompatibility.supportsDuplicateWithoutChildren(appState.serverAppInfo) {
-                Button {
-                    dismissNoteOverflow()
-                    Task {
-                        if let dup = await vm.duplicateNote(withChildren: false) {
-                            openLinkedNote(dup.noteId)
-                        }
-                    }
-                } label: {
-                    noteOverflowLabel(String(localized: "Duplicate Without Children", comment: "Duplicate a note but not its sub-notes"), systemImage: "doc.on.doc")
-                }
-                .buttonStyle(.plain)
-                .disabled(vm.isSaving)
-            }
         }
 
         if note.noteId != TriliumTreeConstants.rootNoteId, !note.isProtected || appState.protectedSessionActive {
@@ -5749,19 +5709,14 @@ struct NoteDetailView: View {
                     }
                 } label: {
                     noteOverflowLabel(
-                        note.isProtected
-                            ? String(localized: "Unprotect Subtree…", comment: "Note overflow menu: remove protection from this note and every note under it, as in Trilium's tree menu")
-                            : String(localized: "Protect Subtree…", comment: "Note overflow menu: protect this note and every note under it, as in Trilium's tree menu"),
-                        systemImage: note.isProtected ? "lock.open" : "lock.shield"
+                        SubtreeProtection.menuTitle(protect: !note.isProtected),
+                        systemImage: SubtreeProtection.menuSystemImage(protect: !note.isProtected)
                     )
                 }
                 .buttonStyle(.plain)
                 .disabled(vm.isEditing || vm.isSaving || vm.isChangingProtection)
             } else {
-                noteOverflowLabel(
-                    String(localized: "Protecting needs a connection", comment: "Note overflow: Protect or Unprotect Subtree offline"),
-                    systemImage: "wifi.slash"
-                )
+                noteOverflowLabel(SubtreeProtection.needsConnectionTitle, systemImage: "wifi.slash")
                 .foregroundStyle(.secondary)
                 .disabled(true)
             }
@@ -6010,6 +5965,25 @@ struct NoteDetailView: View {
         showNoteOverflowMenu = false
     }
 
+    /// Duplicate (⋯ menu and the toolbar's repeat button): a note with sub-notes asks first in a centered dialog
+    /// (Include Sub-notes, off by default); otherwise it's duplicated at once. The copy opens once made.
+    private func requestDuplicate(vm: NoteDetailViewModel, note: NoteItem) {
+        let perform: @MainActor (Bool) -> Void = { withChildren in
+            Task {
+                if let dup = await vm.duplicateNote(withChildren: withChildren) {
+                    openLinkedNote(dup.noteId)
+                }
+            }
+        }
+        guard DuplicateNoteRequest.asksAboutSubNotes(note, serverAppInfo: appState.serverAppInfo) else {
+            perform(true)
+            return
+        }
+        DuplicateNoteRequest.present {
+            duplicateNoteRequest = DuplicateNoteRequest(noteTitle: uiTitle(for: note), perform: perform)
+        }
+    }
+
     private func dismissNoteOverflowThen(_ work: @escaping () -> Void) {
         showNoteOverflowMenu = false
         Task { @MainActor in
@@ -6069,11 +6043,7 @@ struct NoteDetailView: View {
         case .noteDetails:
             toggleNoteDetails(vm)
         case .duplicate:
-            Task {
-                if let dup = await vm.duplicateNote() {
-                    openLinkedNote(dup.noteId)
-                }
-            }
+            requestDuplicate(vm: vm, note: note)
         case .findOnPage:
             if findControl.isPresented {
                 findControl.close()

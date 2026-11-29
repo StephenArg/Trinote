@@ -5,7 +5,7 @@ import Foundation
 /// - the note's own attributes;
 /// - each parent's inheritable attributes, recursively (root and `_hidden` don't inherit);
 /// - every attribute of the notes those attributes point at with `~template` / `~inherit`, without the
-///   templates' own `#template` / `#workspacetemplate` markers.
+///   templates' own `#template` / `#workspaceTemplate` markers.
 ///
 /// Read from two lookups, so it runs on a `tree/load` response (online) or on the device cache (offline).
 /// Results are memoized per note for the life of the resolver, as Trilium caches them per note.
@@ -52,7 +52,7 @@ final class TriliumAttributeInheritance {
         for attribute in parentAttributes
         where attribute.type == .relation && (attribute.name == "template" || attribute.name == "inherit") {
             templateAttributes += attributes(of: attribute.value, path: newPath).filter {
-                !($0.type == .label && ($0.name == "template" || $0.name == "workspacetemplate"))
+                !($0.type == .label && ($0.name == "template" || $0.name == "workspaceTemplate"))
             }
         }
 

@@ -92,7 +92,12 @@ struct FileNoteView: View {
                 previewItem = nil
             }
         }
-        .sheet(isPresented: $showShareSheet) {
+        // The shared copy is a temporary file: removed once the share sheet closes, so a protected file note's
+        // bytes don't stay in the app's temporary folder.
+        .sheet(isPresented: $showShareSheet, onDismiss: {
+            if let shareURL { AttachmentPreviewFileStore.remove(shareURL) }
+            shareURL = nil
+        }) {
             if let shareURL {
                 ShareSheet(items: [shareURL])
             }
@@ -537,7 +542,12 @@ struct AttachmentRow: View {
                 previewItem = nil
             }
         }
-        .sheet(isPresented: $showShareSheet) {
+        // The shared copy is a temporary file: removed once the share sheet closes, so a protected file note's
+        // bytes don't stay in the app's temporary folder.
+        .sheet(isPresented: $showShareSheet, onDismiss: {
+            if let shareURL { AttachmentPreviewFileStore.remove(shareURL) }
+            shareURL = nil
+        }) {
             if let shareURL {
                 ShareSheet(items: [shareURL])
             }

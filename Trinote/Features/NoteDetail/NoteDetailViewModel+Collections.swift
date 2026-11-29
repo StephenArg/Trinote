@@ -88,7 +88,7 @@ extension NoteDetailViewModel {
             }
             loaded.items[id] = NoteItem(
                 noteId: row.noteId,
-                title: row.title,
+                title: row.readableTitle,
                 type: NoteType(rawValue: row.noteType) ?? .text,
                 mime: row.mime,
                 isProtected: row.isProtected,
@@ -272,7 +272,7 @@ extension NoteDetailViewModel {
         let cached = (try? persistence.fetchCachedNotes(ids: ids, serverProfileId: profileId)) ?? [:]
         var missing: [String] = []
         for id in ids {
-            if let row = cached[id], let content = row.content, !content.isEmpty || row.contentFetchedAt != nil,
+            if let row = cached[id], let content = row.readableContent, !content.isEmpty || row.contentFetchedAt != nil,
                !(row.blobId != nil && row.contentBlobId != nil && row.blobId != row.contentBlobId) {
                 result.bodies[id] = content
             } else {

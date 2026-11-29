@@ -449,7 +449,7 @@ final class PersistenceManager {
             guard let utc = cached.utcDateModified,
                   JournalDayEditedNotes.utcDateModifiedFallsOnDay(utc, dayISO: dayISO)
             else { return nil }
-            return NoteIdTitle(noteId: cached.noteId, title: cached.title, isProtected: cached.isProtected)
+            return NoteIdTitle(noteId: cached.noteId, title: cached.readableTitle, isProtected: cached.isProtected)
         }
         .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         return JournalDayEditedNotes.displayList(from: matches, excludingNoteId: exclude, limit: limit)
@@ -580,6 +580,31 @@ final class PersistenceManager {
         return rows.map(\.noteId).filter { seen.insert($0).inserted }
     }
 
+    /// Notes carrying label `name` as Trilium's search counts it, from the synced notes: their own, inherited from an
+    /// ancestor's inheritable label, or from a template (`~template`, templates of templates too). Trilium's server
+    /// search does the same online.
+    func cachedNoteIdsIncludingInheritedLabel(_ name: String, serverProfileId: String) -> Set<String> {
+        let labelName = name
+        let pid = serverProfileId
+        let labelRows = (try? context.fetch(FetchDescriptor<CachedAttribute>(
+            predicate: #Predicate { $0.name == labelName && $0.type == "label" && $0.serverProfileId == pid }
+        ))) ?? []
+        var result = Set(labelRows.map(\.noteId))
+        for row in labelRows where row.isInheritable {
+            result.formUnion(cachedSubtreeNoteIds(rootNoteId: row.noteId, serverProfileId: pid))
+        }
+        let templateLinks = ((try? context.fetch(FetchDescriptor<CachedAttribute>(
+            predicate: #Predicate { $0.name == "template" && $0.type == "relation" && $0.serverProfileId == pid }
+        ))) ?? []).map { (noteId: $0.noteId, templateId: $0.value) }
+        // A note using one of these as its template has the label too; repeat for templates of templates.
+        for _ in 0..<5 {
+            let added = templateLinks.filter { result.contains($0.templateId) && !result.contains($0.noteId) }
+            guard !added.isEmpty else { break }
+            result.formUnion(added.map(\.noteId))
+        }
+        return result
+    }
+
     /// Cached notes carrying an own label `name` with exactly `value` (e.g. `#dateNote=2026-09-27`), still cached.
     func cachedNoteIds(withLabel name: String, value: String, serverProfileId: String) -> [String] {
         let labelName = name
@@ -639,10 +664,120 @@ final class PersistenceManager {
         }
     }
 
+    // MARK: - Protected notes, encrypted on the phone
+
+    /// Once per server, on the first launch that stores protected notes encrypted: the readable copies earlier
+    /// versions kept are removed (titles, bodies, their pictures, and titles in Recents, Favorites, tabs and the
+    /// remembered notes). They come back encrypted at the next unlock. Queued edits and drafts stay, and are encrypted
+    /// at that unlock (`encryptQueuedProtectedEdits`).
+    func removeReadableProtectedCopiesIfNeeded(serverProfileId: String, defaults: UserDefaults = .standard) {
+        let doneKey = "trinote.protectedCopiesEncrypted.v1.\(serverProfileId)"
+        guard !defaults.bool(forKey: doneKey) else { return }
+        let profileId = serverProfileId
+        let notes = (try? context.fetch(FetchDescriptor<CachedNote>(
+            predicate: #Predicate { $0.serverProfileId == profileId && $0.isProtected == true }
+        ))) ?? []
+        let ids = Set(notes.map(\.noteId))
+        if !ids.isEmpty {
+            let serverBase = (try? fetchServerProfiles())?.first { $0.id == profileId }?.url
+            var imageIds: Set<String> = []
+            for note in notes {
+                // Image notes themselves, and pictures their (still readable) bodies show.
+                imageIds.insert("\(profileId):notes:\(note.noteId)")
+                if let body = note.content, let html = String(data: body, encoding: .utf8) {
+                    let refs = TriliumInlineImageCaching.extractImageReferences(from: html)
+                        .union(TriliumInlineImageCaching.extractServerFileReferences(from: html, serverBase: serverBase))
+                    for ref in refs { imageIds.insert("\(profileId):\(ref.routeType):\(ref.entityId)") }
+                }
+                note.title = ""
+                note.content = nil
+                note.contentByteCount = nil
+                note.contentFetchedAt = nil
+                note.contentBlobId = nil
+            }
+            for imageId in imageIds {
+                var descriptor = FetchDescriptor<CachedImageData>(predicate: #Predicate { $0.id == imageId })
+                descriptor.fetchLimit = 1
+                if let row = try? context.fetch(descriptor).first { context.delete(row) }
+            }
+            let placeholder = NoteItem.protectedTitlePlaceholder
+            for recent in (try? context.fetch(FetchDescriptor<RecentNote>(predicate: #Predicate { $0.serverProfileId == profileId }))) ?? []
+            where ids.contains(recent.noteId) { recent.title = placeholder }
+            for favorite in (try? context.fetch(FetchDescriptor<FavoriteNote>(predicate: #Predicate { $0.serverProfileId == profileId }))) ?? []
+            where ids.contains(favorite.noteId) { favorite.title = placeholder }
+            for tab in (try? context.fetch(FetchDescriptor<OpenNoteTab>(predicate: #Predicate { $0.serverProfileId == profileId }))) ?? []
+            where ids.contains(tab.noteId) { tab.title = placeholder }
+            if let pinned = PinnedNoteTab.load(profileId: profileId, defaults: defaults), ids.contains(pinned.noteId) {
+                PinnedNoteTab.save(NoteReference(noteId: pinned.noteId, title: placeholder), profileId: profileId, defaults: defaults)
+            }
+            if case .note(let id, _) = AddNoteDefault.load(profileId: profileId, defaults: defaults), ids.contains(id) {
+                AddNoteDefault.note(id: id, title: placeholder).save(profileId: profileId, defaults: defaults)
+            }
+            if let hoisted = HoistedNoteStore.load(profileId: profileId, defaults: defaults), ids.contains(hoisted.noteId) {
+                HoistedNoteStore.save(NoteReference(noteId: hoisted.noteId, title: placeholder), profileId: profileId, defaults: defaults)
+            }
+            try? context.save()
+            Log.persistence.info("Removed readable copies of \(ids.count) protected notes; they come back encrypted at the next unlock")
+        }
+        defaults.set(true, forKey: doneKey)
+    }
+
+    /// With the data key in memory: edits and drafts of protected notes still stored readable (queued before the phone
+    /// encrypted protected notes, or while unlocked through the server only) are encrypted.
+    func encryptQueuedProtectedEdits(serverProfileId: String) {
+        let key = ProtectedNotesKey.shared
+        guard key.hasKey else { return }
+        let profileId = serverProfileId
+        func isProtected(_ noteId: String) -> Bool {
+            (try? fetchCachedNote(id: noteId, serverProfileId: profileId))?.isProtected == true
+        }
+        var changed = false
+        for draft in (try? context.fetch(FetchDescriptor<DraftContent>(predicate: #Predicate { $0.serverProfileId == profileId && $0.isEncrypted == false }))) ?? []
+        where isProtected(draft.noteId) {
+            if let encrypted = key.encryptString(draft.content) { draft.content = encrypted; draft.isEncrypted = true; changed = true }
+        }
+        for row in (try? context.fetch(FetchDescriptor<PendingNoteBodyUpload>(predicate: #Predicate { $0.serverProfileId == profileId && $0.isEncrypted == false }))) ?? []
+        where isProtected(row.noteId) {
+            if let encrypted = key.storedBody(readable: row.body) { row.body = encrypted; row.isEncrypted = true; changed = true }
+        }
+        for row in (try? context.fetch(FetchDescriptor<PendingNotePatch>(predicate: #Predicate { $0.serverProfileId == profileId && $0.isEncrypted == false }))) ?? []
+        where isProtected(row.noteId) {
+            if let encrypted = key.encryptString(row.title) { row.title = encrypted; row.isEncrypted = true; changed = true }
+        }
+        for row in (try? context.fetch(FetchDescriptor<PendingNoteCreation>(predicate: #Predicate { $0.serverProfileId == profileId && $0.isEncrypted == false && $0.isProtected == true }))) ?? [] {
+            if let title = key.encryptString(row.title) {
+                row.title = title
+                if !row.initialContent.isEmpty { row.initialContent = key.encryptString(row.initialContent) ?? row.initialContent }
+                row.isEncrypted = true
+                changed = true
+            }
+        }
+        if changed { try? context.save() }
+    }
+
+    // MARK: - Titles kept outside the note cache
+
+    /// A title to keep in Recents, Favorites, tabs and the remembered notes (pinned, Add Note place, hoisted): a
+    /// protected note's real title is only kept encrypted in the note cache, so these keep the placeholder.
+    func storableTitle(_ title: String, noteId: String, serverProfileId: String) -> String {
+        guard (try? fetchCachedNote(id: noteId, serverProfileId: serverProfileId))?.isProtected == true else { return title }
+        return NoteItem.protectedTitlePlaceholder
+    }
+
+    /// The title to show for a note kept in Recents, Favorites or tabs: a protected note's comes from the encrypted
+    /// note cache while protected notes are unlocked, and is the placeholder while they're locked.
+    func displayTitle(storedTitle: String, noteId: String, serverProfileId: String) -> String {
+        guard let cached = try? fetchCachedNote(id: noteId, serverProfileId: serverProfileId), cached.isProtected else {
+            return storedTitle
+        }
+        return cached.readableTitle
+    }
+
     // MARK: - Recent Notes
 
     func recordRecentNote(noteId: String, title: String, noteType: String, serverProfileId: String) throws {
         let id = "\(serverProfileId):\(noteId)"
+        let title = storableTitle(title, noteId: noteId, serverProfileId: serverProfileId)
         var descriptor = FetchDescriptor<RecentNote>(predicate: #Predicate { $0.id == id })
         descriptor.fetchLimit = 1
         if let existing = try context.fetch(descriptor).first {
@@ -689,7 +824,7 @@ final class PersistenceManager {
     func addOpenNoteTab(noteId: String, title: String, noteType: String, serverProfileId: String) throws -> String {
         let tab = OpenNoteTab(
             noteId: noteId,
-            title: title,
+            title: storableTitle(title, noteId: noteId, serverProfileId: serverProfileId),
             noteType: noteType,
             serverProfileId: serverProfileId,
             addedAt: .now
@@ -738,7 +873,7 @@ final class PersistenceManager {
     ) throws {
         guard let row = try openNoteTabRow(id: id, serverProfileId: serverProfileId) else { return }
         row.noteId = noteId
-        row.title = title
+        row.title = storableTitle(title, noteId: noteId, serverProfileId: serverProfileId)
         row.noteType = noteType
         try context.save()
         NotificationCenter.default.post(name: .openNoteTabsChanged, object: nil)
@@ -967,7 +1102,7 @@ final class PersistenceManager {
                 if maskProtected, cached.isProtected {
                     displayTitle = placeholder
                 } else {
-                    displayTitle = cached.title.isEmpty ? currentId : cached.title
+                    displayTitle = cached.readableTitle.isEmpty ? currentId : cached.readableTitle
                 }
             } else if currentId == noteId {
                 let t = leafTitle.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1340,7 +1475,12 @@ final class PersistenceManager {
         var descriptor = FetchDescriptor<FavoriteNote>(predicate: #Predicate { $0.id == id })
         descriptor.fetchLimit = 1
         if try context.fetch(descriptor).first == nil {
-            let fav = FavoriteNote(noteId: noteId, title: title, noteType: noteType, serverProfileId: serverProfileId)
+            let fav = FavoriteNote(
+                noteId: noteId,
+                title: storableTitle(title, noteId: noteId, serverProfileId: serverProfileId),
+                noteType: noteType,
+                serverProfileId: serverProfileId
+            )
             context.insert(fav)
             try context.save()
         }
@@ -1397,6 +1537,43 @@ final class PersistenceManager {
         return result
     }
 
+    /// `rootNoteId` and every cached note under it, nearest first (breadth-first). Follows both `childNoteIds` and
+    /// cached branches, since incremental sync often leaves `childNoteIds` empty; clones are listed once, and a cycle
+    /// stops the walk. Used to keep a hoisted note's journal, inbox, templates and search inside it.
+    func cachedSubtreeNoteIdsInOrder(rootNoteId: String, serverProfileId: String) -> [String] {
+        var seen: Set<String> = [rootNoteId]
+        var ordered: [String] = [rootNoteId]
+        var level: [String] = [rootNoteId]
+        while !level.isEmpty {
+            let notes = (try? fetchCachedNotes(ids: level, serverProfileId: serverProfileId)) ?? [:]
+            let branches = (try? fetchCachedChildBranchesByParent(parentNoteIds: level, serverProfileId: serverProfileId)) ?? [:]
+            var next: [String] = []
+            for id in level {
+                let children = (branches[id] ?? []).map(\.noteId) + (notes[id]?.childNoteIds ?? [])
+                for child in children where seen.insert(child).inserted {
+                    ordered.append(child)
+                    next.append(child)
+                }
+            }
+            level = next
+        }
+        return ordered
+    }
+
+    /// `cachedSubtreeNoteIdsInOrder` as a set, for membership checks.
+    func cachedSubtreeNoteIds(rootNoteId: String, serverProfileId: String) -> Set<String> {
+        Set(cachedSubtreeNoteIdsInOrder(rootNoteId: rootNoteId, serverProfileId: serverProfileId))
+    }
+
+    /// The cached note nearest to `rootNoteId` (itself included) carrying an own label `name`, if any is still cached.
+    func firstCachedNoteId(withLabel name: String, inSubtreeOf rootNoteId: String, serverProfileId: String) -> String? {
+        let labelled = Set(cachedNoteIds(withLabel: name, serverProfileId: serverProfileId))
+        guard !labelled.isEmpty else { return nil }
+        return cachedSubtreeNoteIdsInOrder(rootNoteId: rootNoteId, serverProfileId: serverProfileId).first { noteId in
+            labelled.contains(noteId) && (try? fetchCachedNote(id: noteId, serverProfileId: serverProfileId)) != nil
+        }
+    }
+
     /// Removes favorite rows for the root and cached descendants (e.g. after deleting a subtree on the server).
     func removeFavoritesForCachedSubtree(rootNoteId: String, serverProfileId: String) {
         let ids = cachedDescendantNoteIds(rootNoteId: rootNoteId, serverProfileId: serverProfileId)
@@ -1451,15 +1628,25 @@ final class PersistenceManager {
 
     // MARK: - Drafts
 
+    /// A protected note's draft is stored encrypted; without a key (unlocked through the server only) it isn't kept.
     func saveDraft(noteId: String, content: String, serverProfileId: String) throws {
         let id = "\(serverProfileId):\(noteId)"
+        var stored = content
+        var isEncrypted = false
+        if (try? fetchCachedNote(id: noteId, serverProfileId: serverProfileId))?.isProtected == true {
+            guard let encrypted = ProtectedNotesKey.shared.encryptString(content) else { return }
+            stored = encrypted
+            isEncrypted = true
+        }
         var descriptor = FetchDescriptor<DraftContent>(predicate: #Predicate { $0.id == id })
         descriptor.fetchLimit = 1
         if let existing = try context.fetch(descriptor).first {
-            existing.content = content
+            existing.content = stored
+            existing.isEncrypted = isEncrypted
             existing.savedAt = .now
         } else {
-            let draft = DraftContent(noteId: noteId, content: content, serverProfileId: serverProfileId)
+            let draft = DraftContent(noteId: noteId, content: stored, serverProfileId: serverProfileId)
+            draft.isEncrypted = isEncrypted
             context.insert(draft)
         }
         try context.save()
@@ -1483,6 +1670,18 @@ final class PersistenceManager {
     }
 
     // MARK: - Offline note creation queue
+
+    /// Mirrors `AppState.protectedSessionActive` (set from its `didSet`), so notes made anywhere follow Trilium's rule
+    /// for protection without each caller passing the session along.
+    var protectedSessionActive = false
+
+    /// Trilium's rule for a new note (its client decides; the server never copies protection from the parent): protected
+    /// when the parent is protected and protected notes are unlocked. Locked, the note is made unprotected, as Trilium
+    /// desktop does. The top of the tree and parents not on this device count as unprotected.
+    func isNewNoteProtected(parentNoteId: String, serverProfileId: String) -> Bool {
+        guard protectedSessionActive, parentNoteId != TriliumTreeConstants.rootNoteId else { return false }
+        return (try? fetchCachedNote(id: parentNoteId, serverProfileId: serverProfileId))?.isProtected ?? false
+    }
 
     /// Inserts a placeholder note + branch, enqueues `PendingNoteCreation`, and reconciles tree metadata.
     /// Pass `initialAttributes` for labels that should be created alongside the note (e.g. geolocation).
@@ -1513,20 +1712,27 @@ final class PersistenceManager {
         let branchId = "olb_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
 
         let contentData = cachedContent ?? Data(initialContent.utf8)
+        // Trilium's rule for a new note: protected under a protected note while protected notes are unlocked.
+        let isProtected = isNewNoteProtected(parentNoteId: parentNoteId, serverProfileId: serverProfileId)
         let cached = CachedNote(
             noteId: noteId,
-            title: title,
+            title: isProtected ? "" : title,
             noteType: noteType,
             mime: mime,
-            isProtected: false,
+            isProtected: isProtected,
             parentNoteIds: [parentNoteId],
             childNoteIds: [],
             parentBranchIds: [branchId],
             childBranchIds: [],
-            content: contentData.isEmpty ? nil : contentData,
+            content: isProtected || contentData.isEmpty ? nil : contentData,
             contentFetchedAt: contentData.isEmpty ? nil : .now,
             serverProfileId: serverProfileId
         )
+        if isProtected {
+            // Stored encrypted, as every protected note on the phone is.
+            cached.setReadableTitle(title)
+            if !contentData.isEmpty { cached.setReadableContent(contentData) }
+        }
         context.insert(cached)
 
         let branch = CachedBranch(
@@ -1590,8 +1796,17 @@ final class PersistenceManager {
             initialAttributesJSON: attrsJSON,
             titleFromTemplate: useParentTitleTemplate
                 && (hasEffectiveTitleTemplate(noteId: parentNoteId, serverProfileId: serverProfileId)
-                    || newNoteTemplateGivesTitle(initialAttributes: initialAttributes, parentNoteId: parentNoteId, serverProfileId: serverProfileId))
+                    || newNoteTemplateGivesTitle(initialAttributes: initialAttributes, parentNoteId: parentNoteId, serverProfileId: serverProfileId)),
+            isProtected: isProtected
         )
+        // A protected note's queued title and body are stored encrypted until they upload.
+        if isProtected, let encryptedTitle = ProtectedNotesKey.shared.encryptString(title) {
+            pending.title = encryptedTitle
+            pending.initialContent = initialContent.isEmpty
+                ? ""
+                : (ProtectedNotesKey.shared.encryptString(initialContent) ?? initialContent)
+            pending.isEncrypted = true
+        }
         context.insert(pending)
         try context.save()
         try reconcileCachedNoteBranchesMetadata(serverProfileId: serverProfileId)
@@ -1999,12 +2214,21 @@ final class PersistenceManager {
 
     /// Saves a pending title change (and optional MIME). Upserts: last values win per note.
     /// Pass `mime` to queue a code-language change; omit it to leave any previously queued MIME alone.
+    /// A protected note's new title is stored encrypted while protected notes are unlocked.
     func upsertPendingNotePatch(noteId: String, title: String, mime: String? = nil, serverProfileId: String) throws {
         let rowId = "\(serverProfileId):\(noteId)"
+        var storedTitle = title
+        var isEncrypted = false
+        if (try? fetchCachedNote(id: noteId, serverProfileId: serverProfileId))?.isProtected == true,
+           let encrypted = ProtectedNotesKey.shared.encryptString(title) {
+            storedTitle = encrypted
+            isEncrypted = true
+        }
         var descriptor = FetchDescriptor<PendingNotePatch>(predicate: #Predicate { $0.id == rowId })
         descriptor.fetchLimit = 1
         if let existing = try context.fetch(descriptor).first {
-            existing.title = title
+            existing.title = storedTitle
+            existing.isEncrypted = isEncrypted
             if let mime {
                 existing.mime = mime
             }
@@ -2013,9 +2237,10 @@ final class PersistenceManager {
             let row = PendingNotePatch(
                 serverProfileId: serverProfileId,
                 noteId: noteId,
-                title: title,
+                title: storedTitle,
                 mime: mime
             )
+            row.isEncrypted = isEncrypted
             context.insert(row)
         }
         try context.save()
@@ -2051,11 +2276,24 @@ final class PersistenceManager {
         baseUtcDateModified: String? = nil
     ) throws {
         let rowId = "\(serverProfileId):\(noteId)"
+        // A protected note's edit is stored encrypted while protected notes are unlocked (always, after an unlock
+        // with the password); it opens again at upload.
+        var storedBody = body
+        var isEncrypted = false
+        if (try? fetchCachedNote(id: noteId, serverProfileId: serverProfileId))?.isProtected == true {
+            if let encrypted = ProtectedNotesKey.shared.storedBody(readable: body) {
+                storedBody = encrypted
+                isEncrypted = true
+            } else {
+                Log.persistence.warning("Protected note \(noteId) edit queued without a key on the phone (unlocked through the server)")
+            }
+        }
         var descriptor = FetchDescriptor<PendingNoteBodyUpload>(predicate: #Predicate { $0.id == rowId })
         descriptor.fetchLimit = 1
         let existingRow = try context.fetch(descriptor).first
         if let existing = existingRow {
-            existing.body = body
+            existing.body = storedBody
+            existing.isEncrypted = isEncrypted
             existing.mime = mime
             existing.queuedAt = .now
         } else {
@@ -2071,10 +2309,11 @@ final class PersistenceManager {
             let row = PendingNoteBodyUpload(
                 noteId: noteId,
                 serverProfileId: serverProfileId,
-                body: body,
+                body: storedBody,
                 mime: mime,
                 baseUtcDateModified: base
             )
+            row.isEncrypted = isEncrypted
             context.insert(row)
         }
         try context.save()
@@ -2345,7 +2584,7 @@ final class PersistenceManager {
         for noteId in noteIds {
             let nid = noteId
             guard let note = try fetchCachedNote(id: noteId, serverProfileId: profileId),
-                  let content = note.content,
+                  let content = note.readableContent,
                   !content.isEmpty,
                   let html = String(data: content, encoding: .utf8)
             else { continue }
@@ -2473,7 +2712,8 @@ final class PersistenceManager {
             entityType: entityType,
             data: data,
             mime: mime,
-            serverProfileId: serverProfileId
+            serverProfileId: serverProfileId,
+            sourceNoteId: sourceNoteId
         )
     }
 
@@ -2499,7 +2739,7 @@ final class PersistenceManager {
             var result: [(noteId: String, content: Data, parentNoteIds: [String])] = []
             result.reserveCapacity(notes.count)
             for note in notes {
-                guard let content = note.content, !content.isEmpty else { continue }
+                guard let content = note.readableContent, !content.isEmpty else { continue }
                 result.append((note.noteId, content, note.parentNoteIds))
             }
             return result
@@ -2514,7 +2754,7 @@ final class PersistenceManager {
         descriptor.fetchLimit = 1
         let context = ModelContext(container)
         return try withExtendedLifetime(context) {
-            try context.fetch(descriptor).first?.data
+            try context.fetch(descriptor).first?.readableData
         }
     }
 
@@ -2525,23 +2765,52 @@ final class PersistenceManager {
         return try context.fetch(descriptor).first
     }
 
-    func cacheImage(entityId: String, entityType: String, data: Data, mime: String, serverProfileId: String) throws {
+    /// A picture of a protected note (an image note, or one shown in a protected note's body) is stored encrypted;
+    /// without a key on the phone it isn't stored.
+    func cacheImage(
+        entityId: String,
+        entityType: String,
+        data: Data,
+        mime: String,
+        serverProfileId: String,
+        sourceNoteId: String? = nil
+    ) throws {
         let id = "\(serverProfileId):\(entityType):\(entityId)"
+        var stored = data
+        var isEncrypted = false
+        if imageBelongsToProtectedNote(entityId: entityId, entityType: entityType, sourceNoteId: sourceNoteId, serverProfileId: serverProfileId) {
+            guard let encrypted = ProtectedNotesKey.shared.storedBody(readable: data) else { return }
+            stored = encrypted
+            isEncrypted = true
+        }
         var descriptor = FetchDescriptor<CachedImageData>(predicate: #Predicate { $0.id == id })
         descriptor.fetchLimit = 1
         if let existing = try context.fetch(descriptor).first {
-            existing.data = data
-            existing.byteCount = data.count
+            existing.data = stored
+            existing.byteCount = stored.count
+            existing.isEncrypted = isEncrypted
             existing.mime = mime
             existing.fetchedAt = .now
         } else {
             let cached = CachedImageData(
                 entityId: entityId, entityType: entityType,
-                data: data, mime: mime, serverProfileId: serverProfileId
+                data: stored, mime: mime, serverProfileId: serverProfileId
             )
+            cached.isEncrypted = isEncrypted
             context.insert(cached)
         }
         try context.save()
+    }
+
+    /// Whether a picture is a protected note's: the image note itself, or the note whose body shows it.
+    private func imageBelongsToProtectedNote(entityId: String, entityType: String, sourceNoteId: String?, serverProfileId: String) -> Bool {
+        if entityType == "notes", (try? fetchCachedNote(id: entityId, serverProfileId: serverProfileId))?.isProtected == true {
+            return true
+        }
+        if let sourceNoteId, (try? fetchCachedNote(id: sourceNoteId, serverProfileId: serverProfileId))?.isProtected == true {
+            return true
+        }
+        return false
     }
 
     // MARK: - Cleanup

@@ -28,23 +28,27 @@ struct JournalCalendarTabView: View {
                 ProgressView()
             }
         }
-        .task(id: appState.activeProfile?.id) { resolve() }
+        // Hoisting a note with its own journal shows that journal instead.
+        .task(id: "\(appState.activeProfile?.id ?? "")|\(appState.hoistedNoteId ?? "")") { await resolve() }
         // A sync may have brought the journal in.
         .onReceive(NotificationCenter.default.publisher(for: .trinoteTreeShouldRefresh)) { _ in
-            if journal == nil { resolve() }
+            if journal == nil { Task { await resolve() } }
         }
     }
 
-    private func resolve() {
+    private func resolve() async {
         defer { resolved = true }
-        guard let profileId = appState.activeProfile?.id,
-              let rootId = TodaysJournalNote.cachedJournalRootId(profileId: profileId)
-        else {
+        guard let profileId = appState.activeProfile?.id else {
+            journal = nil
+            return
+        }
+        let scopedRootId = await JournalScope.scopedRootId(appState: appState)
+        guard let rootId = scopedRootId ?? TodaysJournalNote.cachedJournalRootId(profileId: profileId) else {
             journal = nil
             return
         }
         guard journal?.noteId != rootId else { return }
-        let title = (try? PersistenceManager.shared.fetchCachedNote(id: rootId, serverProfileId: profileId))?.title ?? ""
+        let title = (try? PersistenceManager.shared.fetchCachedNote(id: rootId, serverProfileId: profileId))?.readableTitle ?? ""
         journal = NoteReference(noteId: rootId, title: title)
     }
 }
@@ -106,7 +110,7 @@ struct TodayJournalTabView: View {
                     .navigationTitle(MainTab.todaysJournal.title)
             }
         }
-        .task(id: appState.activeProfile?.id) { await resolve(force: true) }
+        .task(id: "\(appState.activeProfile?.id ?? "")|\(appState.hoistedNoteId ?? "")") { await resolve(force: true) }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             Task { await resolve(force: false) }
         }
@@ -128,8 +132,9 @@ struct TodayJournalTabView: View {
         }
         failure = nil
         let persistence = PersistenceManager.shared
-        if let noteId = persistence.cachedNoteIds(withLabel: "dateNote", value: day, serverProfileId: profileId).first {
-            let title = (try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId))?.title ?? ""
+        let scopedRootId = JournalScope.cachedScopedRootId(hoistedNoteId: appState.hoistedNoteId, profileId: profileId)
+        if let noteId = JournalScope.cachedDayNoteId(day: day, scopedRootId: scopedRootId, profileId: profileId) {
+            let title = (try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId))?.readableTitle ?? ""
             note = NoteNavItem(noteId: noteId, title: title)
             resolvedDay = day
             return

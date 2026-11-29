@@ -38,6 +38,30 @@ enum AddNoteDefault: Codable, Equatable {
         }
     }
 
+    /// Settings → Navigation Tabs → Add Note → Respect Hoisted Note (on by default). Off, the Add Note tab ignores
+    /// the Default Location while a note is hoisted and asks each time (its picker starts at the hoisted note).
+    static let respectsHoistedNoteKey = "trinote.addNoteDefaultRespectsHoistedNote"
+
+    /// The Default Location to use now, or nil to ask: none is set, or a note is hoisted and the user wants to be
+    /// asked then.
+    static func effective(
+        _ stored: AddNoteDefault?,
+        isHoisted: Bool,
+        respectsHoistedNote: Bool
+    ) -> AddNoteDefault? {
+        guard let stored else { return nil }
+        if isHoisted, !respectsHoistedNote { return nil }
+        return stored
+    }
+
+    /// The place to keep: a protected note's title is only kept encrypted in the note cache, so this keeps the
+    /// placeholder (the title shows from the cache where it's needed).
+    @MainActor
+    func storable(profileId: String) -> AddNoteDefault {
+        guard case .note(let id, let title) = self else { return self }
+        return .note(id: id, title: PersistenceManager.shared.storableTitle(title, noteId: id, serverProfileId: profileId))
+    }
+
     // MARK: - Storage (UserDefaults, per server profile)
 
     private static func key(profileId: String) -> String {

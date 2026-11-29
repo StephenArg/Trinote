@@ -203,7 +203,7 @@ struct CacheExcludedRootNotesView: View {
         )) ?? []
         var rows: [RootNoteRow] = []
         for (_, note) in pairs where !Self.hiddenNoteIds.contains(note.noteId) {
-            rows.append(RootNoteRow(noteId: note.noteId, title: note.title))
+            rows.append(RootNoteRow(noteId: note.noteId, title: note.readableTitle))
         }
         rows.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         rootNoteRows = rows

@@ -355,10 +355,10 @@ struct NoteTabsBar: View {
         guard let profileId = appState.activeProfile?.id else { return tab.title }
         if let cached = try? PersistenceManager.shared.fetchCachedNote(id: tab.noteId, serverProfileId: profileId) {
             let stored: String
-            if cached.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if cached.readableTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 stored = tab.title
             } else {
-                stored = cached.title
+                stored = cached.readableTitle
             }
             return NoteItem.maskedStoredTitle(
                 stored,

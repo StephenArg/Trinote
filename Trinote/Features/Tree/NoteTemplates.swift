@@ -160,25 +160,33 @@ enum NoteTemplates {
 
     /// `#template` notes outside the hidden subtree (the built-in ones are the note types), by title. Asks the server
     /// when online, so a template just made in Trilium shows; offline, or when the server can't answer, uses the
-    /// synced notes.
+    /// synced notes. While a note is hoisted, only templates inside it are offered, `#workspaceTemplate` ones too, as
+    /// Trilium offers them when hoisted.
     static func load(appState: AppState) async -> [UserNoteTemplate] {
         guard let profileId = appState.activeProfile?.id else { return [] }
+        let hoistedNoteId = appState.hoistedNoteId
         var templates: [UserNoteTemplate]?
-        if let client = appState.client, appState.isOnline {
+        if let client = appState.client, appState.isOnline, hoistedNoteId?.isOfflineLocalNoteId != true {
             do {
-                templates = try await serverTemplates(client: client)
+                templates = try await serverTemplates(client: client, hoistedNoteId: hoistedNoteId)
             } catch {
                 Log.api.warning("Template lookup failed, using synced templates: \(error)")
             }
         }
         var seen = Set<String>()
-        return (templates ?? cachedTemplates(profileId: profileId))
+        return (templates ?? cachedTemplates(profileId: profileId, hoistedNoteId: hoistedNoteId))
             .filter { seen.insert($0.noteId).inserted }
             .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
-    private static func serverTemplates(client: any TriliumClientProtocol) async throws -> [UserNoteTemplate] {
-        let ids = try await client.searchNoteIds(query: "#template", ancestorNoteId: nil).filter { !$0.hasPrefix("_") }
+    /// Trilium's template search (`/api/search-templates`): `#template`, plus `#workspaceTemplate` within a hoisted note.
+    static func templateQuery(hoisted: Bool) -> String {
+        hoisted ? "#template OR #workspaceTemplate" : "#template"
+    }
+
+    private static func serverTemplates(client: any TriliumClientProtocol, hoistedNoteId: String?) async throws -> [UserNoteTemplate] {
+        let ids = try await client.searchNoteIds(query: templateQuery(hoisted: hoistedNoteId != nil), ancestorNoteId: hoistedNoteId)
+            .filter { !$0.hasPrefix("_") }
         guard !ids.isEmpty else { return [] }
         let tree = try await client.batchTreeLoad(noteIds: ids)
         let wanted = Set(ids)
@@ -187,13 +195,22 @@ enum NoteTemplates {
             .map { UserNoteTemplate(noteId: $0.noteId, title: $0.title, type: $0.type, mime: $0.mime) }
     }
 
-    private static func cachedTemplates(profileId: String) -> [UserNoteTemplate] {
-        let persistence = PersistenceManager.shared
-        return persistence.cachedNoteIds(withLabel: "template", serverProfileId: profileId)
+    static func cachedTemplates(
+        profileId: String,
+        hoistedNoteId: String?,
+        persistence: PersistenceManager = .shared
+    ) -> [UserNoteTemplate] {
+        var ids = persistence.cachedNoteIds(withLabel: "template", serverProfileId: profileId)
+        if let hoistedNoteId {
+            let subtree = persistence.cachedSubtreeNoteIds(rootNoteId: hoistedNoteId, serverProfileId: profileId)
+            ids = (ids + persistence.cachedNoteIds(withLabel: "workspaceTemplate", serverProfileId: profileId))
+                .filter { subtree.contains($0) }
+        }
+        return ids
             .filter { !$0.hasPrefix("_") }
             .compactMap { id in
                 guard let note = try? persistence.fetchCachedNote(id: id, serverProfileId: profileId) else { return nil }
-                return UserNoteTemplate(noteId: id, title: note.title, type: note.noteType, mime: note.mime)
+                return UserNoteTemplate(noteId: id, title: note.readableTitle, type: note.noteType, mime: note.mime)
             }
     }
 
@@ -220,7 +237,7 @@ enum NoteTemplates {
         )
         return targets.map { targetId in
             let cached = try? persistence.fetchCachedNote(id: targetId, serverProfileId: profileId)
-            let title = cached?.title.isEmpty == false ? cached!.title : targetId
+            let title = cached?.readableTitle.isEmpty == false ? cached!.readableTitle : targetId
             return TemplateDestination(noteId: targetId, title: title)
         }
     }

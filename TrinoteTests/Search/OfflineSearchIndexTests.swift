@@ -92,6 +92,18 @@ final class OfflineSearchIndexTests: XCTestCase {
         XCTAssertEqual(hits.first?.snippet, "Started gardening in May")
     }
 
+    /// A hoisted note's search: only notes inside it.
+    func testSearchKeepsToTheGivenNotes() async throws {
+        try addNote("n1", title: "Trip plan", body: "<p>beach</p>")
+        try addNote("n2", title: "Trip budget", body: "<p>money</p>")
+        await index.refresh(profileId: profileId)
+
+        let all = try await ids("trip")
+        let inside = try await index.search(LocalSearchQuery("trip"), profileId: profileId, limit: 50, withinNoteIds: ["n2"]).hits
+        XCTAssertEqual(Set(all), ["n1", "n2"])
+        XCTAssertEqual(inside.map(\.noteId), ["n2"])
+    }
+
     func testIgnoresCaseAndAccents() async throws {
         try addNote("n1", title: "Meeting", body: "<p>Meet at the Café</p>")
         try addNote("n2", title: "Plain", body: "<p>naive resume</p>")

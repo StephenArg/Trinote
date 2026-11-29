@@ -345,7 +345,7 @@ final class NoteDetailViewModel {
             return String(data: data, encoding: .utf8)
         }
         guard let profileId = serverProfileId,
-              let data = (try? persistence.fetchCachedNotes(ids: [targetId], serverProfileId: profileId))?[targetId]?.content else { return nil }
+              let data = (try? persistence.fetchCachedNotes(ids: [targetId], serverProfileId: profileId))?[targetId]?.readableContent else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
@@ -446,7 +446,7 @@ final class NoteDetailViewModel {
             if !sessionActive, cached.isProtected {
                 return NoteItem.protectedTitlePlaceholder
             }
-            let raw = cached.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let raw = cached.readableTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             return raw.isEmpty ? refId : raw
         }
         guard let client else { return refId }
@@ -477,7 +477,7 @@ final class NoteDetailViewModel {
             if !appState.protectedSessionActive, cached.isProtected {
                 displayTitle = NoteItem.protectedTitlePlaceholder
             } else {
-                displayTitle = cached.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? currentId : cached.title
+                displayTitle = cached.readableTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? currentId : cached.readableTitle
             }
             guard let parentNoteId = cached.parentNoteIds.first, !parentNoteId.isEmpty else { break }
             let branchId = cached.parentBranchIds.first
@@ -599,6 +599,9 @@ final class NoteDetailViewModel {
     /// Loads content from cache instantly, then checks the server timestamp.
     /// Only downloads content if the server's `utcDateModified` is newer than
     /// the cached version. Images are inlined from the local cache.
+    /// Set while a note reloads after the server's protected session was opened again, so it isn't retried twice.
+    @ObservationIgnored private var reloadingAfterServerSessionReopened = false
+
     func loadContent() async {
         let nid = self.noteId
         fileNoteOfficePreview = .idle
@@ -677,7 +680,7 @@ final class NoteDetailViewModel {
             serverUtc: self.serverUtcDateModified,
             cachedUtc: cachedDate,
             serverBlobId: self.serverBlobId,
-            cachedContent: cachedNote?.content,
+            cachedContent: cachedNote?.readableContent,
             contentFetchedAt: cachedNote?.contentFetchedAt,
             hasUsableBody: hasUsableBody,
             shouldFetchDespiteFreshMeta: shouldFetchBlobDespiteFreshMeta,
@@ -717,6 +720,12 @@ final class NoteDetailViewModel {
             self.serverVerified = true
 
             if note.isProtected {
+                // The server's session is open (opened here earlier, or from another device: Trilium has one per
+                // server). Without the password the phone has no key, so protected notes are read, not stored.
+                self.appState.serverProtectedSessionOpen = true
+                if !self.appState.protectedSessionActive, let profileId = self.serverProfileId {
+                    ProtectedNotesKey.shared.markUnlockedThroughServer(profileId: profileId)
+                }
                 self.appState.protectedSessionActive = true
                 self.appState.recordProtectedNoteActivity()
                 self.needsProtectedSession = false
@@ -745,6 +754,13 @@ final class NoteDetailViewModel {
 
             if note.isProtected {
                 if Self.protectedSessionLikelyEnded(error) {
+                    // Unlocked with the password here: the server's session opens again and the note reloads once.
+                    if !reloadingAfterServerSessionReopened, await appState.reopenServerProtectedSessionAfterItEnded() {
+                        reloadingAfterServerSessionReopened = true
+                        defer { reloadingAfterServerSessionReopened = false }
+                        await loadContent()
+                        return
+                    }
                     self.appState.protectedSessionActive = false
                     self.needsProtectedSession = true
                     await resyncNoteTitlesWithProtectedSession()
@@ -1027,7 +1043,7 @@ final class NoteDetailViewModel {
             return nil
         }
         if let cached = try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId),
-           let data = cached.content, !data.isEmpty,
+           let data = cached.readableContent, !data.isEmpty,
            let str = String(data: data, encoding: .utf8) {
             return IncludeNoteResolver.normalizedMermaidSource(str)
         }
@@ -1059,7 +1075,7 @@ final class NoteDetailViewModel {
         guard let profileId = serverProfileId, !profileId.isEmpty else { return nil }
         if let cached = try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId) {
             let type = NoteType(rawValue: cached.noteType) ?? .text
-            let trimmed = cached.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = cached.readableTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             let title = trimmed.isEmpty ? noteId : trimmed
             return (type, title)
         }
@@ -1646,7 +1662,7 @@ final class NoteDetailViewModel {
         let hasUsableBody = hasUsableDisplayedBodyContent()
         let bodyConfirmedEmpty = TriliumNoteBodyPolicy.isBodyConfirmedEmpty(
             serverBlobId: metaResponse?.blobId ?? serverBlobId,
-            cachedContent: cachedNote?.content,
+            cachedContent: cachedNote?.readableContent,
             contentFetchedAt: cachedNote?.contentFetchedAt
         )
 
@@ -1684,7 +1700,8 @@ final class NoteDetailViewModel {
                 return
             }
             Log.api.error("Note detail refresh: getNoteContent failed — will apply meta only; content may stay stale or empty")
-            if let meta = metaResponse, meta.isProtected, Self.protectedSessionLikelyEnded(error) {
+            if let meta = metaResponse, meta.isProtected, Self.protectedSessionLikelyEnded(error),
+               await !appState.reopenServerProtectedSessionAfterItEnded() {
                 self.appState.protectedSessionActive = false
                 self.needsProtectedSession = true
                 skipApplyingStaleMetaNote = true
@@ -2033,12 +2050,14 @@ final class NoteDetailViewModel {
         guard let profileId = self.serverProfileId else { return }
         let nid = self.noteId
         let canonicalForDraft = self.rawContentString ?? self.contentString
-        if let draft = try? self.persistence.loadDraft(noteId: nid, serverProfileId: profileId) {
-            if draft.content != canonicalForDraft {
+        // A protected note's draft is encrypted and opens only while protected notes are unlocked.
+        if let draft = try? self.persistence.loadDraft(noteId: nid, serverProfileId: profileId),
+           let draftText = draft.readableContent {
+            if draftText != canonicalForDraft {
                 self.hasDraft = true
-                self.editableContent = draft.content
+                self.editableContent = draftText
                 self.draftMayLackEmbeddedContent = self.note?.type == .text
-                    && Self.draftLacksEmbeddedContent(draft: draft.content, saved: canonicalForDraft ?? "")
+                    && Self.draftLacksEmbeddedContent(draft: draftText, saved: canonicalForDraft ?? "")
             } else {
                 try? self.persistence.deleteDraft(noteId: nid, serverProfileId: profileId)
                 self.hasDraft = false
@@ -2710,24 +2729,22 @@ final class NoteDetailViewModel {
         }
     }
 
+    /// Unlocks protected notes with the document password: through the server when it answers, and on the phone (so
+    /// the protected notes stored here open offline too).
     func unlockProtectedNote(documentPassword: String) async {
-        guard let client, let note, note.isProtected else { return }
-        let trimmed = documentPassword.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            protectedUnlockError = "Enter the document password used for protected notes in Trilium."
-            return
-        }
+        guard let note, note.isProtected else { return }
         isUnlockingProtected = true
         protectedUnlockError = nil
         defer { isUnlockingProtected = false }
         do {
-            try await client.enterProtectedSession(password: trimmed)
-            appState.protectedSessionActive = true
+            try await appState.unlockProtectedNotes(password: documentPassword)
             needsProtectedSession = false
             await loadContent()
-            if let profileId = serverProfileId {
+            if let client, isOnline, let profileId = serverProfileId {
                 await appState.syncManager.prefetchProtectedNoteBodies(client: client, profileId: profileId)
             }
+        } catch let failure as AppState.ProtectedUnlockFailure {
+            protectedUnlockError = failure.errorDescription
         } catch {
             protectedUnlockError = APIError.from(error).localizedDescription
         }
@@ -2813,7 +2830,7 @@ final class NoteDetailViewModel {
 
         guard let profileId = serverProfileId else { return }
         if let cached = try? persistence.fetchCachedNote(id: nid, serverProfileId: profileId) {
-            cached.title = trimmed
+            cached.setReadableTitle(trimmed)
             try? persistence.commitBatch()
         }
         if var n = self.note {
@@ -3026,7 +3043,7 @@ final class NoteDetailViewModel {
             self.note = n
         }
         let title = self.note?.title
-            ?? (try? persistence.fetchCachedNote(id: nid, serverProfileId: profileId)?.title)
+            ?? (try? persistence.fetchCachedNote(id: nid, serverProfileId: profileId)?.readableTitle)
             ?? ""
         try? persistence.upsertPendingNotePatch(
             noteId: nid,
@@ -3301,7 +3318,7 @@ final class NoteDetailViewModel {
     func cachedNoteTitle(_ noteId: String) -> String? {
         guard let profileId = serverProfileId,
               let cached = try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId) else { return nil }
-        return cached.isProtected && !appState.protectedSessionActive ? NoteItem.protectedTitlePlaceholder : cached.title
+        return cached.isProtected && !appState.protectedSessionActive ? NoteItem.protectedTitlePlaceholder : cached.readableTitle
     }
 
     /// The note's type as the server knows it (`book` for collections, `code` for Markdown).
@@ -3404,7 +3421,7 @@ final class NoteDetailViewModel {
     /// Trilium's hidden system notes included) or for those system notes themselves (ids starting with `_`).
     var canChangeSubtreeProtection: Bool {
         guard let note else { return false }
-        return note.noteId != TriliumTreeConstants.rootNoteId && !note.noteId.hasPrefix("_")
+        return SubtreeProtection.canChange(noteId: note.noteId)
     }
 
     /// Desktop's tree menu "Protect subtree" / "Unprotect subtree": the server (un)protects this note and every note
@@ -3413,48 +3430,28 @@ final class NoteDetailViewModel {
     @discardableResult
     func setSubtreeProtection(_ protect: Bool, documentPassword: String?) async -> Bool {
         guard note != nil, canChangeSubtreeProtection, !isEditing, !isSaving, !isChangingProtection else { return false }
-        guard let client, isOnline, let profileId = serverProfileId else {
-            saveError = String(
-                localized: "Connect to your server to protect or unprotect notes.",
-                comment: "Protect or unprotect subtree while offline"
-            )
-            showSaveError = true
-            return false
-        }
+        let profileId = serverProfileId
         subtreeProtectionInProgress = protect
         defer { subtreeProtectionInProgress = nil }
         do {
-            if !appState.protectedSessionActive {
-                let password = (documentPassword ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !password.isEmpty else {
-                    saveError = String(
-                        localized: "Enter the document password used for protected notes in Trilium.",
-                        comment: "Protect or unprotect subtree without the document password"
-                    )
-                    showSaveError = true
-                    return false
-                }
-                try await client.enterProtectedSession(password: password)
-                appState.protectedSessionActive = true
-            }
-            try await client.setNoteProtection(noteId: noteId, protect: protect, includingSubtree: true)
+            try await SubtreeProtection.apply(
+                noteId: noteId,
+                protect: protect,
+                documentPassword: documentPassword,
+                appState: appState
+            )
         } catch {
-            saveError = APIError.from(error).localizedDescription
+            saveError = SubtreeProtection.message(for: error)
             showSaveError = true
             return false
         }
-        appState.recordProtectedNoteActivity()
         needsProtectedSession = false
         // Signed in to another server meanwhile: its cache isn't this note's.
-        guard serverProfileId == profileId else { return true }
+        guard let profileId, serverProfileId == profileId, let client else { return true }
         if let response = try? await client.getNote(noteId) {
             await applyServerNoteUpdate(response, profileId: profileId)
         }
-        // The rest of the subtree: sync brings each note's new protected flag (keeping the readable titles the cache
-        // has), then titles still showing as protected are fetched while the session is open.
-        await appState.runIncrementalSync(maxWaitSeconds: 30)
-        await appState.refreshProtectedNoteTitles()
-        NotificationCenter.default.post(name: .trinoteTreeShouldRefresh, object: nil)
+        await SubtreeProtection.refreshAfterChange(appState: appState)
         return true
     }
 
@@ -3673,6 +3670,7 @@ final class NoteDetailViewModel {
         if let client, isOnline {
             do {
                 try await client.deleteNote(nid, eraseNotes: eraseNotes)
+                appState.unhoistIfDeleting([nid])
                 if let profileId = serverProfileId {
                     endEditingForDeletedNote(profileId: profileId)
                     GhostNoteTracker.shared.add(nid, serverProfileId: profileId)
@@ -3692,6 +3690,7 @@ final class NoteDetailViewModel {
 
         guard let profileId = serverProfileId else { return false }
         do {
+            appState.unhoistIfDeleting([nid])
             try persistence.enqueueOfflineNoteDeletion(noteId: nid, serverProfileId: profileId, eraseNotes: eraseNotes)
             endEditingForDeletedNote(profileId: profileId)
             appState.backgroundSyncPendingChanges()
@@ -4421,7 +4420,7 @@ final class NoteDetailViewModel {
         ).count) ?? cached.childBranchIds.count
         return ChildNoteSummary(
             noteId: cached.noteId,
-            title: cached.title,
+            title: cached.readableTitle,
             isProtected: cached.isProtected,
             type: NoteType(rawValue: cached.noteType) ?? .text,
             iconClass: iconClass,
@@ -4468,7 +4467,7 @@ final class NoteDetailViewModel {
                 guard let cached = notes[id] else { return nil }
                 return ChildNoteSummary(
                     noteId: id,
-                    title: cached.title,
+                    title: cached.readableTitle,
                     isProtected: cached.isProtected,
                     type: NoteType(rawValue: cached.noteType) ?? .text,
                     iconClass: attributes[id]?.first { $0.type == "label" && $0.name == "iconClass" }?.value,
@@ -4720,7 +4719,7 @@ final class NoteDetailViewModel {
             func label(_ name: String) -> String? {
                 attrs.first { $0.type == .label && $0.name == name }?.value
             }
-            let trimmedTitle = cached.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedTitle = cached.readableTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             let title = trimmedTitle.isEmpty ? childId : trimmedTitle
             let color = attrs.first(where: { $0.type == .label && $0.name.caseInsensitiveCompare("color") == .orderedSame })?.value
             if let position = label(space.locationLabel), let (lat, lng) = space.parseLocation(position) {
@@ -4739,7 +4738,7 @@ final class NoteDetailViewModel {
             }
             // On an image a GPX note is a marker like any other: only a world map draws the file.
             if !space.isImage, cached.mime == GeoMapDisplaySettings.gpxMIME,
-               let body = cached.content,
+               let body = cached.readableContent,
                let xml = String(data: body, encoding: .utf8) {
                 let iconClass = GeoMapMarkerIconClass.forNote(
                     type: cached.parsedType ?? .file,
@@ -4902,7 +4901,10 @@ final class NoteDetailViewModel {
             title: title,
             noteType: "file",
             mime: GeoMapDisplaySettings.gpxMIME,
-            body: data
+            body: data,
+            isProtected: serverProfileId.map {
+                persistence.isNewNoteProtected(parentNoteId: parentNoteId, serverProfileId: $0)
+            } ?? false
         )
         if let profileId = serverProfileId {
             try? persistence.cacheNoteIfAllowed(from: response.note, serverProfileId: profileId, policy: cacheExclusion)
@@ -4930,7 +4932,7 @@ final class NoteDetailViewModel {
     func geoMapChildHTML(for noteId: String) async -> String? {
         if let profileId = serverProfileId,
            let cached = try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId),
-           let data = cached.content,
+           let data = cached.readableContent,
            let html = String(data: data, encoding: .utf8), !html.isEmpty {
             return html
         }
@@ -5055,8 +5057,8 @@ final class NoteDetailViewModel {
         var titles: [String: String] = [:]
         for targetId in Set(cards.flatMap { $0.relations.values }) {
             if let cached = try? persistence.fetchCachedNote(id: targetId, serverProfileId: profileId),
-               !cached.title.isEmpty {
-                titles[targetId] = cached.title
+               !cached.readableTitle.isEmpty {
+                titles[targetId] = cached.readableTitle
             }
         }
         return titles
@@ -5078,8 +5080,8 @@ final class NoteDetailViewModel {
             let targetId = titled[index].value
             if let profileId = serverProfileId,
                let cached = try? persistence.fetchCachedNote(id: targetId, serverProfileId: profileId),
-               !cached.title.isEmpty {
-                titled[index].title = cached.title
+               !cached.readableTitle.isEmpty {
+                titled[index].title = cached.readableTitle
             } else if let client, isOnline, let target = try? await client.getNote(targetId) {
                 titled[index].title = target.title
             }
@@ -5117,7 +5119,7 @@ final class NoteDetailViewModel {
             else { continue }
             let branch = try? persistence.fetchCachedBranch(noteId: childId, parentNoteId: candidate.parentNoteId, serverProfileId: profileId)
             let branchId = branch?.branchId ?? ""
-            let trimmedTitle = cached.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedTitle = cached.readableTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             let icon = persistence.tabRowIconContext(
                 noteId: childId,
                 fallbackNoteType: cached.noteType,
@@ -5732,8 +5734,8 @@ final class NoteDetailViewModel {
             })?.value
             kinds[childId] = Self.presentationSlideKind(type: cached.parsedType, attributes: attrs)
             let branch = try? persistence.fetchCachedBranch(noteId: childId, parentNoteId: noteId, serverProfileId: profileId)
-            let html = cached.content.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            let trimmedTitle = cached.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let html = cached.readableContent.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            let trimmedTitle = cached.readableTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             horizontal.append((
                 noteId: childId,
                 branchId: branch?.branchId ?? "",
@@ -5762,8 +5764,8 @@ final class NoteDetailViewModel {
                 })?.value
                 kinds[grandId] = Self.presentationSlideKind(type: gCached.parsedType, attributes: gAttrs)
                 let gBranch = try? persistence.fetchCachedBranch(noteId: grandId, parentNoteId: childId, serverProfileId: profileId)
-                let gHtml = gCached.content.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                let gTitle = gCached.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                let gHtml = gCached.readableContent.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                let gTitle = gCached.readableTitle.trimmingCharacters(in: .whitespacesAndNewlines)
                 vertical.append((
                     noteId: grandId,
                     branchId: gBranch?.branchId ?? "",
@@ -6099,7 +6101,7 @@ final class NoteDetailViewModel {
         }
         return NoteItem(
             noteId: cached.noteId,
-            title: cached.title,
+            title: cached.readableTitle,
             type: NoteType(rawValue: cached.noteType) ?? .text,
             mime: cached.mime,
             isProtected: cached.isProtected,
@@ -6236,7 +6238,7 @@ final class NoteDetailViewModel {
             return
         }
         if let cached = try? self.persistence.fetchCachedNote(id: nid, serverProfileId: profileId),
-           let data = cached.content {
+           let data = cached.readableContent {
             if cached.isProtected, !appState.protectedSessionActive {
                 return
             }

@@ -383,7 +383,9 @@ final class FullSyncTests: XCTestCase {
         XCTAssertEqual(try persistence.fetchCachedNote(id: "img", serverProfileId: profileId)?.contentBlobId, "blob-img-2")
     }
 
-    func testAPulledProtectedNoteKeepsItsReadableTitleAndIsReported() async throws {
+    /// A protected note's synced row carries its title encrypted with Trilium's data key: the phone keeps it in that
+    /// form (it opens with the key while unlocked) and reports the note.
+    func testAPulledProtectedNoteKeepsTriliumsEncryptedTitleAndIsReported() async throws {
         await client.setServerHistory(maxEntityChangeId: 42)
         await client.addPulledNoteChange(id: 42, note: noteRow("b", title: "B"))
         try await runFullSync()
@@ -406,7 +408,9 @@ final class FullSyncTests: XCTestCase {
         await client.addPulledNoteChange(id: 43, note: row)
         try await runIncrementalSync()
 
-        XCTAssertEqual(try persistence.fetchCachedNote(id: "b", serverProfileId: profileId)?.title, "Secret plans")
+        let synced = try XCTUnwrap(persistence.fetchCachedNote(id: "b", serverProfileId: profileId))
+        XCTAssertEqual(synced.title, "U2FsdGVkX1+encrypted==")
+        XCTAssertEqual(synced.readableTitle, NoteItem.protectedTitlePlaceholder, "locked")
         XCTAssertEqual(reported, ["b"])
     }
 }

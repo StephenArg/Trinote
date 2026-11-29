@@ -8,6 +8,7 @@ struct MainTabsSettingsView: View {
     @AppStorage(MainTabPreferences.customIconsKey) private var customIconsRaw: String = ""
     @State private var iconPickerTab: MainTab?
     @State private var addNoteDefault: AddNoteDefault?
+    @AppStorage(AddNoteDefault.respectsHoistedNoteKey) private var addNoteDefaultRespectsHoistedNote = true
     @State private var addNoteKindDefault: AddNoteKindDefault?
     @State private var pinnedNote: NoteReference?
     @State private var showAddNoteParentPicker = false
@@ -174,6 +175,20 @@ struct MainTabsSettingsView: View {
                     noteChoicesChanged()
                 }
             )
+            // Only matters with a Default Location: asking every time already asks while hoisted.
+            if addNoteDefault != nil {
+                Toggle(isOn: $addNoteDefaultRespectsHoistedNote) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(String(localized: "Respect Hoisted Note", comment: "Navigation tabs: use the Add Note Default Location while a note is hoisted"))
+                        Text(String(
+                            localized: "Off: while a note is hoisted, Add Note asks where to put the new note.",
+                            comment: "Navigation tabs: explains turning Respect Hoisted Note off"
+                        ))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+            }
             choiceRow(
                 String(localized: "Note Type", comment: "Navigation tabs: the Add Note tab's default kind"),
                 value: addNoteKindDefault?.displayTitle,
@@ -219,7 +234,7 @@ struct MainTabsSettingsView: View {
 
     private func setAddNoteDefault(_ destination: AddNoteDefault) {
         guard let profileId = appState.activeProfile?.id else { return }
-        destination.save(profileId: profileId)
+        destination.storable(profileId: profileId).save(profileId: profileId)
         addNoteDefault = destination
         showAddNoteParentPicker = false
         noteChoicesChanged()
@@ -263,7 +278,13 @@ struct MainTabsSettingsView: View {
         ) { noteId, title in
             guard let profileId = appState.activeProfile?.id else { return }
             let note = NoteReference(noteId: noteId, title: title)
-            PinnedNoteTab.save(note, profileId: profileId)
+            PinnedNoteTab.save(
+                NoteReference(
+                    noteId: note.noteId,
+                    title: PersistenceManager.shared.storableTitle(note.title, noteId: note.noteId, serverProfileId: profileId)
+                ),
+                profileId: profileId
+            )
             pinnedNote = note
             noteChoicesChanged()
         }

@@ -8,10 +8,11 @@ struct MainTabView: View {
     @AppStorage(MainTabPreferences.customIconsKey) private var customIconsRaw: String = ""
     /// The tabs in the bar. Normally `configuredTabs`; a tab removed while it is selected stays until the user
     /// switches away (see `reconcileDisplayedTabs`).
-    @State private var displayedTabs: [MainTab] = MainTabPreferences.defaultTabs
+    @State private var displayedTabs: [MainTab] = MainTabView.launchTabs
     /// Per-profile choices behind the Pinned Note and Add Note tabs; reloaded when Settings changes them.
     @State private var pinnedNote: NoteReference?
     @State private var addNoteDefault: AddNoteDefault?
+    @AppStorage(AddNoteDefault.respectsHoistedNoteKey) private var addNoteDefaultRespectsHoistedNote = true
     @State private var addNoteKindDefault: AddNoteKindDefault?
     // The Add Note tab.
     @State private var addNoteStep: AddNoteStep?
@@ -38,6 +39,16 @@ struct MainTabView: View {
     private var navigationStackInstanceId: String {
         let pid = appState.activeProfile?.id ?? "__trinote_no_profile__"
         return "\(pid)-\(appState.tabNavigationResetGeneration)"
+    }
+
+    /// Tabs the iPhone bar shows before the rest go under More.
+    private static let tabBarItemLimit = 5
+
+    /// The saved tabs as the bar starts with them, before the server says whether it offers AI. Starting in the
+    /// saved order (not the defaults, then a reorder) keeps SwiftUI's TabView from leaving a tab blank.
+    private static var launchTabs: [MainTab] {
+        MainTabPreferences.tabs(fromStored: UserDefaults.standard.string(forKey: MainTabPreferences.shownTabsKey))
+            .filter { $0 != .aiChat }
     }
 
     /// The saved tabs, less AI Chat while the server offers no AI.
@@ -69,6 +80,10 @@ struct MainTabView: View {
                     .tag(tab)
             }
         }
+        // SwiftUI's TabView loses track of tabs when the bar gains or loses its More tab (more than five tabs on
+        // iPhone): a tab that moves across keeps an empty placeholder screen, which showed as a black Search tab.
+        // Building the tab view afresh at that point keeps every tab attached.
+        .id(displayedTabs.count > Self.tabBarItemLimit)
         .modifier(MainShellModifiers(onShareImportActivated: { selectedTab = .notes }))
         .onChange(of: configuredTabs, initial: true) { _, _ in reconcileDisplayedTabs() }
         .onChange(of: selectedTab) { previous, current in
@@ -220,7 +235,11 @@ struct MainTabView: View {
         guard !isCreatingNote else { return }
         rememberAddNoteParent = false
         rememberAddNoteKind = false
-        if let addNoteDefault {
+        if let addNoteDefault = AddNoteDefault.effective(
+            addNoteDefault,
+            isHoisted: appState.hoistedNote != nil,
+            respectsHoistedNote: addNoteDefaultRespectsHoistedNote
+        ) {
             continueAddNote(destination: addNoteDefault, rememberParent: false)
         } else {
             addNoteStep = .pickParent
@@ -253,7 +272,7 @@ struct MainTabView: View {
                 let note = try await AddNoteCreation.create(parentNoteId: parentNoteId, title: title, kind: kind, appState: appState)
                 if let profileId = appState.activeProfile?.id {
                     if rememberParent {
-                        destination.save(profileId: profileId)
+                        destination.storable(profileId: profileId).save(profileId: profileId)
                         addNoteDefault = destination
                     }
                     if rememberKind {

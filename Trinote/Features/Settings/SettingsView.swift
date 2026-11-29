@@ -32,6 +32,7 @@ struct SettingsView: View {
     @AppStorage(NoteEditorSaving.backButtonSavesKey) private var noteEditorBackButtonSaves = false
     @AppStorage("showNoteTabsBar") private var showNoteTabsBar: Bool = false
     @AppStorage(TreeView.showCollapseAllButtonKey) private var showCollapseAllButton = true
+    @AppStorage(TreeView.showWorkspaceButtonKey) private var showWorkspaceButton = true
     @AppStorage(TreeView.showRowAddButtonKey) private var showRowAddButton = true
     @AppStorage(TreeDisplayDensity.storageKey) private var treeDisplayDensity: TreeDisplayDensity = .relaxed
     @AppStorage(NoteContentWidth.storageKey) private var noteMaxContentWidth: Int = 0
@@ -289,6 +290,11 @@ struct SettingsView: View {
             Toggle(
                 String(localized: "Show Collapse All Button", comment: "Settings: the button beside + on the Notes screen that closes every open branch"),
                 isOn: $showCollapseAllButton
+            )
+
+            Toggle(
+                String(localized: "Show Workspace Button", comment: "Settings: the workspace switcher beside Collapse All on the Notes screen, shown when the server has #workspace notes"),
+                isOn: $showWorkspaceButton
             )
 
             Toggle(

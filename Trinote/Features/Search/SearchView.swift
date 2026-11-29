@@ -9,6 +9,49 @@ private struct SearchNoteDestination: Hashable {
     var findMatchIndex1Based: Int?
 }
 
+/// While a note is hoisted: search inside it (the default) or every note. Re-runs a search that has a query.
+struct HoistSearchScopePicker: View {
+    @Environment(AppState.self) private var appState
+    let viewModel: SearchViewModel
+    /// A picker sheet passes its tree's All Notes choice, so its tree and search agree.
+    var showsAllNotes: Binding<Bool>? = nil
+
+    var body: some View {
+        if let hoisted = appState.hoistedNote {
+            Picker(
+                String(localized: "Search In", comment: "Search scope while a note is hoisted"),
+                selection: Binding(
+                    get: { showsAllNotes?.wrappedValue ?? viewModel.searchesAllNotes },
+                    set: { allNotes in
+                        showsAllNotes?.wrappedValue = allNotes
+                        viewModel.searchesAllNotes = allNotes
+                        if !viewModel.query.trimmingCharacters(in: .whitespaces).isEmpty { viewModel.searchNow() }
+                    }
+                )
+            ) {
+                Text(hoisted.title.isEmpty
+                    ? String(localized: "Hoisted Note", comment: "Search scope: the hoisted note when its title isn't known")
+                    : hoisted.title)
+                    .tag(false)
+                Text(String(localized: "All Notes", comment: "Tree header: leave the hoisted note and show every note"))
+                    .tag(true)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal)
+            .padding(.bottom, 8)
+            .onAppear {
+                if let showsAllNotes { viewModel.searchesAllNotes = showsAllNotes.wrappedValue }
+            }
+            .onChange(of: appState.hoistedNoteId) { _, _ in
+                // A new hoist starts inside the new note.
+                showsAllNotes?.wrappedValue = false
+                viewModel.searchesAllNotes = false
+                if !viewModel.query.trimmingCharacters(in: .whitespaces).isEmpty { viewModel.searchNow() }
+            }
+        }
+    }
+}
+
 struct SearchView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.colorScheme) private var colorScheme
@@ -76,6 +119,7 @@ struct SearchView: View {
     private func searchContent(_ vm: SearchViewModel) -> some View {
         VStack(spacing: 0) {
             searchBar(vm)
+            HoistSearchScopePicker(viewModel: vm)
             if let problem = vm.queryProblem, !vm.query.isEmpty {
                 Label {
                     Text(problem)

@@ -90,7 +90,7 @@ final class NoteAttributesModel {
         if cached.isProtected && !appState.protectedSessionActive {
             return NoteItem.protectedTitlePlaceholder
         }
-        return cached.title
+        return cached.readableTitle
     }
 
     /// Remembers a relation target picked in the note picker, so its row shows the title straight away.

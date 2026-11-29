@@ -96,7 +96,8 @@ actor SyncStore {
         return try cache.fetchCachedNotes(ids: noteIds, serverProfileId: profileId).mapValues { row in
             FullSyncCachedNoteState(
                 blobId: row.blobId,
-                title: row.title,
+                // A protected title the phone can't read compares as the server's locked placeholder.
+                title: row.isProtected && !row.hasReadableTitle ? CachedNote.serverLockedTitle : row.readableTitle,
                 type: row.noteType,
                 mime: row.mime,
                 isProtected: row.isProtected,
@@ -308,6 +309,7 @@ actor SyncStore {
         let branchIndex = Self.indexEntities(pull.branches, idKey: "branchId")
         let attrIndex = Self.indexEntities(pull.attributes, idKey: "attributeId")
         let blobIndex = Self.indexEntities(pull.blobs, idKey: "blobId")
+        let optionIndex = Self.indexEntities(pull.options, idKey: "name")
         let taskStateSignal = TaskStateSyncSignal(knownNoteIds: TaskStateStore.rememberedNoteIds(profileId: profileId))
 
         for ec in pull.entityChanges {
@@ -344,6 +346,11 @@ actor SyncStore {
             case "blobs":
                 if let row = blobIndex[ec.entityId] {
                     try applyBlobRow(row, context: context, notesToRefreshUtc: &result.notesToRefreshContent)
+                }
+            case "options":
+                // Trilium's protected-notes password options (synced); the others aren't needed here.
+                if ProtectedNotesKeyMaterial.optionNames.contains(ec.entityId), let row = optionIndex[ec.entityId] {
+                    ProtectedNotesKeyMaterial.update(option: ec.entityId, value: row["value"] as? String, profileId: profileId)
                 }
             case "note_reordering":
                 if let positions = pull.noteReorderings[ec.entityId] {
@@ -462,19 +469,16 @@ actor SyncStore {
 
         let utc = d["utcDateModified"] as? String ?? ""
         let isProtected = FlexJSON.bool(d["isProtected"])
-        // A protected note's sync row carries its title encrypted: keep the title the cache has (readable once it
-        // was fetched in a protected session) rather than replace it with ciphertext.
-        var title = d["title"] as? String ?? ""
+        // A protected note's sync row carries its title encrypted with Trilium's data key, the form the phone stores
+        // it in too: it's kept as it comes (below), not passed on as a readable title.
+        let rowTitle = d["title"] as? String ?? ""
         if isProtected {
             protectedNoteIds.insert(noteId)
-            if let existing, existing.isProtected, !existing.title.isEmpty {
-                title = existing.title
-            }
         }
         let response = NoteResponse(
             noteId: noteId,
             isProtected: isProtected,
-            title: title,
+            title: isProtected ? "" : rowTitle,
             type: d["type"] as? String ?? "text",
             mime: d["mime"] as? String ?? "text/html",
             blobId: d["blobId"] as? String,
@@ -490,6 +494,9 @@ actor SyncStore {
             attributes: []
         )
         try cache.cacheNoteBatch(from: response, serverProfileId: profileId)
+        if isProtected, !rowTitle.isEmpty, let row = try? cache.fetchCachedNote(id: noteId, serverProfileId: profileId) {
+            row.title = rowTitle
+        }
         notesToRefreshUtc[noteId] = utc.isEmpty ? (notesToRefreshUtc[noteId] ?? "") : utc
         return false
     }
@@ -581,12 +588,14 @@ actor SyncStore {
                 context.media.allowsBody(type: $0.noteType, blobId: blobId, skippedBlobId: $0.contentSkippedBlobId)
             } ?? true
             if mediaAllowed, !context.exclusion.isNoteExcludedFromCache(noteId: noteId, parentNoteIds: note?.parentNoteIds ?? []) {
+                // The blob as the server stores it: a protected note's arrives encrypted and stays so.
                 try? cache.cacheNoteContent(
                     noteId,
                     content: data,
                     serverProfileId: profileId,
                     utcDateModified: nil,
-                    contentBlobId: blobId
+                    contentBlobId: blobId,
+                    serverStoredForm: true
                 )
             }
         }

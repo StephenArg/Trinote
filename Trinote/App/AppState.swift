@@ -12,9 +12,18 @@ final class AppState {
 
     var activeProfile: ServerProfile? {
         didSet {
-            if activeProfile?.id != oldValue?.id { taskStates.activate(profileId: activeProfile?.id) }
+            if activeProfile?.id != oldValue?.id {
+                taskStates.activate(profileId: activeProfile?.id)
+                // Readable copies of protected notes kept by earlier versions go (once); they come back encrypted.
+                if let profileId = activeProfile?.id {
+                    persistence.removeReadableProtectedCopiesIfNeeded(serverProfileId: profileId)
+                }
+                hoistedNote = activeProfile.flatMap { HoistedNoteStore.load(profileId: $0.id) }
+            }
         }
     }
+    /// The note the tree is hoisted to on this server (`HoistedNote.swift`); nil shows All Notes.
+    var hoistedNote: NoteReference?
     var client: (any TriliumClientProtocol)?
     var isAuthenticated = false {
         didSet {
@@ -49,6 +58,17 @@ final class AppState {
     /// `endServerProtectedSessionAndPersistCookies()`) and when the server ends it.
     var protectedSessionActive = false {
         didSet {
+            // New notes under protected notes follow it (`PersistenceManager.isNewNoteProtected`).
+            persistence.protectedSessionActive = protectedSessionActive
+            if !protectedSessionActive {
+                // Locked: the data key and the password leave memory (and the Keychain copy kept for a relaunch), so
+                // nothing protected on the phone reads.
+                ProtectedNotesKey.shared.forget()
+                serverProtectedSessionOpen = false
+                if let profileId = protectedSessionProfileId ?? activeProfile?.id {
+                    ProtectedNotesSessionKey.remove(profileId: profileId)
+                }
+            }
             guard protectedSessionActive != oldValue else { return }
             if protectedSessionActive {
                 protectedSessionDidStart()
@@ -64,6 +84,10 @@ final class AppState {
             }
         }
     }
+
+    /// Whether the server's protected session is open too. Unlocked offline, protected notes read from the phone while
+    /// the server's session stays closed until `reopenServerProtectedSessionIfNeeded` opens it.
+    var serverProtectedSessionOpen = false
 
     /// The server the protected session was opened on (it is per server).
     @ObservationIgnored private var protectedSessionProfileId: String?
@@ -513,6 +537,13 @@ final class AppState {
             policy: ProtectedSessionLockPolicy.current
         ), await serverHasProtectedSession() == true, activeProfile?.id == profileId {
             resumedProtectedSessionLastActivity = lastActivity
+            serverProtectedSessionOpen = true
+            // The data key kept for this window reads the protected notes on the phone again.
+            if let key = ProtectedNotesSessionKey.load(profileId: profileId) {
+                ProtectedNotesKey.shared.unlock(dataKey: key, password: nil, profileId: profileId)
+            } else {
+                ProtectedNotesKey.shared.markUnlockedThroughServer(profileId: profileId)
+            }
             protectedSessionActive = true
             await persistSessionCookies(reason: "protected session resumed")
             Log.auth.info("Protected notes stay unlocked after relaunch: the server's timeout hasn't passed")
@@ -687,6 +718,8 @@ final class AppState {
             offlineFlushWaiters.removeAll()
             for w in waiters { w.resume() }
         }
+        // Protected changes need the server's protected session: reopen it after an offline unlock.
+        await reopenServerProtectedSessionIfNeeded()
         await flushPendingNoteCreationsIfPossible(assumeSessionIsReady: assumeSessionIsReady)
         await flushPendingNoteBodyUploadsIfPossible(assumeSessionIsReady: true)
         await flushPendingAttachmentImportsIfPossible(assumeSessionIsReady: true)
@@ -720,7 +753,7 @@ final class AppState {
     }
 
     /// Whether anything made on this device is still waiting to reach the server.
-    private func hasPendingLocalChanges(serverProfileId pid: String) -> Bool {
+    func hasPendingLocalChanges(serverProfileId pid: String) -> Bool {
         let hasCreations = (try? persistence.fetchPendingNoteCreations(serverProfileId: pid))?.isEmpty == false
         let hasPatches = (try? persistence.fetchPendingNotePatches(serverProfileId: pid))?.isEmpty == false
         let hasDeletions = (try? persistence.fetchPendingNoteDeletions(serverProfileId: pid))?.isEmpty == false
@@ -803,11 +836,17 @@ final class AppState {
             let localNoteId = row.localNoteId
             let localBranchId = row.localBranchId
             let parentNoteId = row.parentNoteId
-            let rowTitle = row.title
+            // A protected note's queued title and body are encrypted: they open only while protected notes are
+            // unlocked, so the queue waits (in order) until then.
+            guard let rowTitle = row.readableTitle, let rowInitialContent = row.readableInitialContent else {
+                Log.sync.info("Pending note creation waits for protected notes to be unlocked")
+                break
+            }
             let titleFromTemplate = row.titleFromTemplate
+            let rowIsProtected = row.isProtected
             let noteType = row.noteType
             let rowMime = row.mime
-            let initialContent = row.initialContent
+            let initialContent = rowInitialContent
             let attrsJSON = row.initialAttributesJSON
             let resolvedParent = idMap[parentNoteId] ?? parentNoteId
 
@@ -850,7 +889,10 @@ final class AppState {
                 content: contentToSend,
                 notePosition: nil,
                 prefix: nil,
-                isProtected: nil,
+                // Made under a protected note while unlocked. Locked by now, the server couldn't encrypt it (it would
+                // refuse the request and leave the note stuck in the queue), so it goes up unprotected, as Trilium
+                // makes notes while protected notes are locked.
+                isProtected: rowIsProtected && protectedSessionActive ? true : nil,
                 noteId: nil,
                 branchId: nil,
                 templateNoteId: resolvedTemplateNoteId
@@ -894,6 +936,10 @@ final class AppState {
                     serverProfileId: profileId
                 )
                 offlineNoteIdReplacements[localNoteId] = newId
+                HoistedNoteStore.remapOfflineId(from: localNoteId, to: newId, profileId: profileId)
+                if hoistedNote?.noteId == localNoteId, let hoisted = hoistedNote {
+                    hoistedNote = NoteReference(noteId: newId, title: hoisted.title)
+                }
                 NotificationCenter.default.post(
                     name: .trinoteOfflineNoteIdReplaced,
                     object: nil,
@@ -1004,7 +1050,10 @@ final class AppState {
         do {
             // Values, read now: another flush can delete these rows while this one waits on the network (the
             // WebSocket handler runs deletions outside the serializer), and a deleted model's attributes can't be read.
-            pending = try persistence.fetchPendingNotePatches(serverProfileId: profileId).map { ($0.noteId, $0.title, $0.mime) }
+            // A protected note's queued title opens only while protected notes are unlocked; until then it waits.
+            pending = try persistence.fetchPendingNotePatches(serverProfileId: profileId).compactMap { row in
+                row.readableTitle.map { (row.noteId, $0, row.mime) }
+            }
         } catch {
             Log.sync.warning("Failed to read pending note patches: \(error)")
             return
@@ -1031,7 +1080,7 @@ final class AppState {
                     )
                 )
                 if let cached = try? persistence.fetchCachedNote(id: row.noteId, serverProfileId: profileId) {
-                    cached.title = updated.title
+                    cached.setReadableTitle(updated.title)
                     cached.mime = updated.mime
                 }
                 try persistence.deletePendingNotePatch(noteId: row.noteId, serverProfileId: profileId)
@@ -1049,7 +1098,7 @@ final class AppState {
                     // up every row after it.
                     try? persistence.deletePendingNotePatch(noteId: rowNoteId, serverProfileId: profileId)
                     if let cached = try? persistence.fetchCachedNote(id: rowNoteId, serverProfileId: profileId) {
-                        cached.title = fresh.title
+                        cached.setReadableTitle(fresh.title)
                         cached.mime = fresh.mime
                     }
                     refusedChangesNoteTitles.append(fresh.title)
@@ -1179,8 +1228,12 @@ final class AppState {
         do {
             // Values, read now: another flush can delete these rows while this one waits on the network (the
             // WebSocket handler runs deletions outside the serializer), and a deleted model's attributes can't be read.
+            // A protected note's queued edit is encrypted: it opens only while protected notes are unlocked, and waits
+            // until then.
             pending = try persistence.fetchPendingNoteBodyUploads(serverProfileId: profileId)
-                .map { ($0.noteId, $0.body, $0.mime, $0.queuedAt, $0.baseUtcDateModified) }
+                .compactMap { row in
+                    row.readableBody.map { (row.noteId, $0, row.mime, row.queuedAt, row.baseUtcDateModified) }
+                }
         } catch {
             Log.sync.warning("Failed to read pending body uploads: \(error)")
             return
@@ -1201,6 +1254,7 @@ final class AppState {
             // A note made offline keeps its temporary id until its creation reaches the server, which renames this
             // row; until then every request for it fails, so it waits without holding up the rows after it.
             if rowNoteId.isOfflineLocalNoteId { continue }
+            let rowBody = row.body
             /// Trilium says the note doesn't exist (not just that the request failed).
             var noteMissingOnServer = false
             do {
@@ -1242,7 +1296,7 @@ final class AppState {
                     }
                     if isRealConflict, !fresh.isProtected,
                        let serverBody = try? await client.getNoteContent(row.noteId),
-                       PendingNoteBodyUpload.serverAlreadyHas(serverBody, queued: row.body) {
+                       PendingNoteBodyUpload.serverAlreadyHas(serverBody, queued: rowBody) {
                         // An earlier upload of this body landed, but the app was suspended or killed before it
                         // heard back, so the row stayed (and the record of our own upload went with the app).
                         // The server already has these edits: nothing to copy.
@@ -1266,7 +1320,7 @@ final class AppState {
                     }
                     if isRealConflict {
                         if fresh.isProtected {
-                            try await client.updateNoteContent(row.noteId, content: row.body, contentType: row.mime)
+                            try await client.updateNoteContent(row.noteId, content: rowBody, contentType: row.mime)
                             Log.sync.warning(
                                 "Offline body conflict for protected note \(row.noteId): applied overwrite (duplicate not supported)."
                             )
@@ -1285,7 +1339,8 @@ final class AppState {
                                 title: newTitle,
                                 noteType: fresh.type,
                                 mime: fresh.mime,
-                                body: row.body
+                                body: rowBody,
+                                isProtected: persistence.isNewNoteProtected(parentNoteId: parentId, serverProfileId: profileId)
                             )
                             try? persistence.cacheNoteIfAllowed(from: response.note, serverProfileId: profileId, policy: cacheExclusion)
                             try? persistence.cacheBranchIfAllowed(
@@ -1304,19 +1359,19 @@ final class AppState {
                         continue
                     }
                 }
-                if let filename = fileBodyUploadName(noteId: rowNoteId, server: fresh, mime: row.mime, body: row.body, profileId: profileId) {
+                if let filename = fileBodyUploadName(noteId: rowNoteId, server: fresh, mime: row.mime, body: rowBody, profileId: profileId) {
                     // An image or file note's bytes go up as Trilium's own upload sends them. The generic path reads
                     // some binary types as text (Office documents: their MIME names "xml") and would empty them, and it
                     // names every upload `content.<ext>`, which Trilium then keeps as the note's `#originalFileName`.
                     try await client.uploadNoteFileContent(
                         noteId: row.noteId,
-                        data: row.body,
+                        data: rowBody,
                         filename: filename,
                         contentType: row.mime,
                         savesRevision: true
                     )
                 } else {
-                    try await client.updateNoteContent(row.noteId, content: row.body, contentType: row.mime)
+                    try await client.updateNoteContent(row.noteId, content: rowBody, contentType: row.mime)
                 }
                 // Fetch the server's new utcDateModified after our upload so that
                 // (a) the cache is current for future pending rows, and
@@ -1328,7 +1383,7 @@ final class AppState {
                     let parentNoteIds = (try? persistence.fetchCachedNote(id: row.noteId, serverProfileId: profileId))?.parentNoteIds ?? []
                     try? persistence.cacheNoteContentIfAllowed(
                         row.noteId,
-                        content: row.body,
+                        content: rowBody,
                         parentNoteIds: parentNoteIds,
                         serverProfileId: profileId,
                         utcDateModified: newServerMod,
@@ -1370,7 +1425,7 @@ final class AppState {
         for label in [serverLabel, cachedLabel] {
             if let name = label?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { return name }
         }
-        return OfficeMimeTypes.filename(fromTitle: server?.title ?? cached?.title ?? "", mime: mime)
+        return OfficeMimeTypes.filename(fromTitle: server?.title ?? cached?.readableTitle ?? "", mime: mime)
     }
 
     /// Uploads attachments queued from local note transfer after the owning note has a server id.
@@ -2133,6 +2188,7 @@ final class AppState {
         try? await keychain.deleteCloudflareAccessCredentials(forServer: profile.id)
         OfflineCacheSettings.remove(profileId: profile.id)
         ServerReachabilityMemory.forget(profileId: profile.id)
+        HoistedNoteStore.remove(profileId: profile.id)
         ProtectedSessionTimeout.forgetServerValue(profileId: profile.id)
         TaskStateStore.forget(profileId: profile.id)
         do {

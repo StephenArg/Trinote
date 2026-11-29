@@ -20,10 +20,12 @@ enum TodaysJournalNote {
     /// Found as Trilium's "Open Today's Journal Note" finds it. Online the server finds or makes it
     /// (`getOrCreateDayNote`), so the journal's title patterns, templates and week notes apply. Offline, a cached note
     /// with today's `#dateNote` is used, or one is made under the cached journal the way the calendar view makes day notes.
+    /// While a note with its own journal is hoisted, that journal is used (`JournalScope`).
     static func find(appState: AppState, now: Date = Date()) async throws -> NoteNavItem {
         let day = localISODay(now)
+        let scopedRootId = await JournalScope.scopedRootId(appState: appState)
         if let client = appState.client, appState.isOnline {
-            let note = try await client.getOrCreateDayNote(onISODay: day)
+            let note = try await client.getOrCreateDayNote(onISODay: day, calendarRootId: scopedRootId)
             // The server may have just made the day, month and year notes: bring them into the tree.
             Task { await appState.runIncrementalSync(maxWaitSeconds: 0, downloadChangedBodies: false) }
             return NoteNavItem(noteId: note.noteId, title: note.title)
@@ -32,12 +34,12 @@ enum TodaysJournalNote {
         guard let profileId = appState.activeProfile?.id else { throw APIError.noToken }
         let persistence = PersistenceManager.shared
         func cachedTitle(_ noteId: String) -> String {
-            (try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId))?.title ?? ""
+            (try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId))?.readableTitle ?? ""
         }
-        if let noteId = persistence.cachedNoteIds(withLabel: "dateNote", value: day, serverProfileId: profileId).first {
+        if let noteId = JournalScope.cachedDayNoteId(day: day, scopedRootId: scopedRootId, profileId: profileId) {
             return NoteNavItem(noteId: noteId, title: cachedTitle(noteId))
         }
-        guard let rootId = cachedJournalRootId(profileId: profileId) else {
+        guard let rootId = scopedRootId ?? cachedJournalRootId(profileId: profileId) else {
             throw Failure.offlineWithoutJournal
         }
         // Day notes then sit under week notes, which the offline path doesn't make.

@@ -332,7 +332,7 @@ enum CrossInstanceNoteCopyService {
         }
         let item = NoteItem(
             noteId: cached.noteId,
-            title: cached.title,
+            title: cached.readableTitle,
             type: NoteType(rawValue: cached.noteType) ?? .text,
             mime: cached.mime,
             isProtected: cached.isProtected,
@@ -345,7 +345,7 @@ enum CrossInstanceNoteCopyService {
             attributes: attributes
         )
         return NoteMeta(
-            title: cached.title,
+            title: cached.readableTitle,
             noteType: cached.noteType,
             mime: cached.mime,
             isProtected: cached.isProtected,
@@ -371,7 +371,7 @@ enum CrossInstanceNoteCopyService {
             }
         }
         if let cached = try? persistence.fetchCachedNote(id: noteId, serverProfileId: sourceProfileId),
-           let content = cached.content {
+           let content = cached.readableContent {
             return content
         }
         throw CopyError.contentUnavailable
