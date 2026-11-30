@@ -195,14 +195,23 @@ struct AttachmentPreviewItem: Identifiable {
     let fileURL: URL?
     let shareData: Data
     let kind: Kind
+    /// The PDF page (from 0) the viewer opens at: the page a file note's inline pager was on.
+    var startPageIndex = 0
 
     var canShare: Bool { fileURL != nil }
 
-    static func make(title: String, mime: String, data: Data) -> AttachmentPreviewItem? {
+    static func make(title: String, mime: String, data: Data, startPageIndex: Int = 0) -> AttachmentPreviewItem? {
         guard !data.isEmpty else { return nil }
         guard let fileURL = try? AttachmentPreviewFileStore.write(data: data, filename: title) else { return nil }
         let kind = previewKind(mime: mime, data: data)
-        return AttachmentPreviewItem(title: title, mime: mime, fileURL: fileURL, shareData: data, kind: kind)
+        return AttachmentPreviewItem(
+            title: title,
+            mime: mime,
+            fileURL: fileURL,
+            shareData: data,
+            kind: kind,
+            startPageIndex: max(startPageIndex, 0)
+        )
     }
 
     static func makeOfficeHTML(title: String, mime: String, html: String, data: Data) -> AttachmentPreviewItem? {
@@ -281,7 +290,7 @@ struct AttachmentPreviewView: View {
                 }
             case .pdf:
                 previewChrome {
-                    PDFAttachmentPreview(data: item.shareData)
+                    PDFAttachmentPreview(data: item.shareData, startPageIndex: item.startPageIndex)
                 }
             case .quickLook:
                 if let fileURL = item.fileURL {
@@ -359,19 +368,39 @@ struct AttachmentPreviewView: View {
 
 private struct PDFAttachmentPreview: UIViewRepresentable {
     let data: Data
+    var startPageIndex = 0
 
-    func makeUIView(context: Context) -> PDFView {
-        let pdfView = PDFView()
+    func makeUIView(context: Context) -> StartPagePDFView {
+        let pdfView = StartPagePDFView()
         pdfView.autoScales = true
         pdfView.displayMode = .singlePageContinuous
         pdfView.displayDirection = .vertical
         pdfView.document = PDFDocument(data: data)
+        pdfView.pendingStartPage = startPageIndex > 0 ? startPageIndex : nil
         return pdfView
     }
 
-    func updateUIView(_ pdfView: PDFView, context: Context) {
+    func updateUIView(_ pdfView: StartPagePDFView, context: Context) {
         if pdfView.document == nil {
             pdfView.document = PDFDocument(data: data)
+        }
+    }
+}
+
+/// A PDF view that opens at a given page. `go(to:)` does nothing before the view has a size (the full-screen cover
+/// lays it out after it is made), so the page waits for the first layout with a width.
+final class StartPagePDFView: PDFView {
+    var pendingStartPage: Int?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let index = pendingStartPage, bounds.width > 0, bounds.height > 0 else { return }
+        pendingStartPage = nil
+        // After PDFKit has scaled the pages for this size, so the page lands at the top.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let document = self.document, document.pageCount > 0,
+                  let page = document.page(at: min(index, document.pageCount - 1)) else { return }
+            self.go(to: page)
         }
     }
 }

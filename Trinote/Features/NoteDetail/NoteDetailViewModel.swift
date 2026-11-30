@@ -4113,10 +4113,11 @@ final class NoteDetailViewModel {
         }
     }
 
-    func prepareFileNoteBodyPreviewItem() -> AttachmentPreviewItem? {
+    /// `startPageIndex`: the PDF page the full-screen viewer opens at.
+    func prepareFileNoteBodyPreviewItem(startPageIndex: Int = 0) -> AttachmentPreviewItem? {
         guard let note, let data = content, !data.isEmpty else { return nil }
         let filename = OfficeMimeTypes.filename(fromTitle: note.title, mime: note.mime)
-        return AttachmentPreviewItem.make(title: filename, mime: note.mime, data: data)
+        return AttachmentPreviewItem.make(title: filename, mime: note.mime, data: data, startPageIndex: startPageIndex)
     }
 
     /// The server's reading of an `.xlsx` file note as spreadsheet JSON (Trilium v0.108+), or `nil` when it isn't one,

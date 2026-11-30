@@ -221,8 +221,11 @@ struct FileNoteView: View {
                         .font(.caption)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
+                        // Gives way to the buttons by shrinking, not by wrapping.
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                 }
-                Spacer()
+                Spacer(minLength: 0)
                 if !pdfOutline.isEmpty {
                     Button {
                         showFileOutline = true
@@ -235,19 +238,25 @@ struct FileNoteView: View {
                     .controlSize(.small)
                 }
                 Button {
-                    previewItem = viewModel.prepareFileNoteBodyPreviewItem()
+                    // Opens on the page the pager is showing.
+                    previewItem = viewModel.prepareFileNoteBodyPreviewItem(startPageIndex: pdfPageIndex)
                 } label: {
                     Label(String(localized: "Full Screen", comment: "Open PDF file note full screen"), systemImage: "arrow.up.left.and.arrow.down.right")
+                        .lineLimit(1)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                // As wide as the title on one line: squeezed by the page label, it wrapped onto two.
+                .fixedSize()
                 Button {
                     shareFileNote()
                 } label: {
                     Label(String(localized: "Share", comment: "Share file note"), systemImage: "square.and.arrow.up")
+                        .lineLimit(1)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .fixedSize()
             }
             .padding(.horizontal)
         }
