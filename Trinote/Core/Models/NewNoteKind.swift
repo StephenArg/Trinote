@@ -87,6 +87,7 @@ enum NewNoteKind: Hashable, Sendable {
         case .code: return String(localized: "Code", comment: "Note type")
         case .markdown: return String(localized: "Markdown", comment: "Note type: code note with Markdown MIME")
         case .canvas: return String(localized: "Canvas", comment: "Note type")
+        case .handwriting: return TriliumHandwriting.displayName
         case .mermaid: return String(localized: "Mermaid", comment: "Note type")
         case .mindMap: return String(localized: "Mind Map", comment: "Note type")
         case .spreadsheet: return String(localized: "Spreadsheet", comment: "Note type")

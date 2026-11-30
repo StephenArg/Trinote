@@ -221,6 +221,34 @@ enum CollectionNoteWebStyles {
     .trinote-collection .note-content-preview .note-book-content.type-text .rendered-content { padding: 8px 24px; }
     .trinote-collection .note-content-preview:has(.rendered-content:empty) { display: none; }
     .trinote-collection .nested-note-list-item.archived > h5 { opacity: .6; }
+    /* Labels and relations as badges (Trilium v0.108). The strip takes what the title leaves and clips the rest; on
+       a narrow screen it moves under the title, so the title keeps the whole line. */
+    .trinote-collection .nested-note-list-item > h5:has(> .note-list-attributes) > .note-book-title { flex: 0 1 auto; }
+    .trinote-collection .note-list-attributes {
+      display: flex; flex: 1 1 0; justify-content: flex-end; gap: 4px; min-width: 0; overflow: hidden; margin-inline-start: 1em;
+    }
+    .trinote-collection .attribute-badge {
+      display: flex; align-items: center; height: 1.9em; min-width: 0; flex-shrink: 1; overflow: hidden;
+      border: 1px solid rgba(128,128,128,0.35); border-radius: 6px; font-size: 0.75em; font-weight: normal; letter-spacing: .2pt;
+    }
+    .trinote-collection .attribute-badge:not(.has-value) { flex-shrink: 0; }
+    .trinote-collection .attribute-badge-key {
+      display: flex; align-items: center; min-width: 0; padding-inline: 6px 8px; background: rgba(128,128,128,0.15);
+    }
+    .trinote-collection .attribute-badge-key > .tn-icon { font-size: 1.2em; margin-inline-end: 4px; opacity: .6; flex-shrink: 0; }
+    .trinote-collection .attribute-badge-name,
+    .trinote-collection .attribute-badge-value > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .trinote-collection .attribute-badge-value {
+      display: flex; align-items: center; min-width: 0; padding-inline: 6px 8px; border-inline-start: 1px solid rgba(128,128,128,0.35);
+    }
+    @media (max-width: 991px) {
+      .trinote-collection .nested-note-list-item > h5:has(> .note-list-attributes) {
+        display: grid; grid-template-columns: auto auto minmax(0, 1fr);
+      }
+      .trinote-collection .note-list-attributes {
+        grid-row: 2; grid-column: 3; justify-content: flex-start; margin-inline-start: 0; margin-block-start: 4px;
+      }
+    }
     .trinote-collection .note-row-sub > .nested-note-list { border: 0; border-radius: 0; background: transparent; }
     .trinote-collection .note-row-sub > .nested-note-list > .nested-note-list-item { padding-inline: 0; }
 

@@ -637,6 +637,8 @@ struct HTMLNoteWebView: UIViewRepresentable {
         th:first-child, td:first-child { border-left: 1px solid var(--border); }
         th { background: var(--code-bg); font-weight: 600; }
         blockquote { border-left: 4px solid var(--border); margin: 8px 0; padding: 4px 16px; opacity: 0.85; }
+        /* Trilium's page break: an otherwise empty div, drawn as the dashed line it is in Trilium. */
+        div.page-break { clear: both; margin: 14px 0; border-top: 2px dashed var(--border); height: 0; }
         /* TriliumNext: <aside class="admonition note">; legacy Trinote: div[data-callout-type] */
         aside.admonition, .tiptap-callout, div[data-callout-type] {
           margin: 10px 0; border-radius: 10px; padding: 10px 12px 10px 14px; border: 1px solid;
@@ -922,6 +924,7 @@ struct HTMLNoteWebView: UIViewRepresentable {
            SVG via `MermaidRenderer` (same `mermaid-viewer.html` as `MermaidNoteView`), so no extra pad
            or invert is applied here. */
         section.trinote-include[data-note-type="canvas"] .trinote-include__inner--image,
+        section.trinote-include[data-note-type="handwriting"] .trinote-include__inner--image,
         section.trinote-include[data-note-type="mermaid"] .trinote-include__inner--image {
           padding: 0;
           border-radius: 8px;
@@ -951,12 +954,14 @@ struct HTMLNoteWebView: UIViewRepresentable {
         }
         @media (prefers-color-scheme: dark) {
           section.trinote-include[data-note-type="canvas"] .trinote-include__inner--image,
+          section.trinote-include[data-note-type="handwriting"] .trinote-include__inner--image,
           section.trinote-include[data-note-type="mermaid"] .trinote-include__inner--image {
             background: rgb(28, 28, 30);
             border-radius: 8px;
           }
           section.trinote-include[data-note-type="canvas"] .trinote-include__inner--image img,
           section.trinote-include[data-note-type="canvas"] .trinote-include__inner--image svg,
+          section.trinote-include[data-note-type="handwriting"] .trinote-include__inner--image img,
           section.trinote-include[data-note-type="mermaid"] .trinote-include__inner--image img,
           section.trinote-include[data-note-type="mermaid"] .trinote-include__inner--image svg {
             filter: invert(0.88) hue-rotate(180deg);
@@ -1152,6 +1157,7 @@ struct HTMLNoteWebView: UIViewRepresentable {
             var block = '';
             var bookmark = '';
             var page = 0;
+            var heading = '';
             if (queryPart) {
                 queryPart.split('&').forEach(function(pair) {
                     var eq = pair.indexOf('=');
@@ -1163,9 +1169,10 @@ struct HTMLNoteWebView: UIViewRepresentable {
                     if (k === 'block') block = v;
                     if (k === 'bookmark') bookmark = v;
                     if (k === 'page') page = parseInt(v, 10) || 0;
+                    if (k === 'heading') heading = v;
                 });
             }
-            return { noteId: noteId, viewMode: viewMode, attachmentId: attachmentId, block: block, bookmark: bookmark, page: page };
+            return { noteId: noteId, viewMode: viewMode, attachmentId: attachmentId, block: block, bookmark: bookmark, page: page, heading: heading };
         }
         // Shows a link's target (opening any tab or collapsible around it) and flashes it. Returns where to scroll.
         var trinoteJumpTarget = null;
@@ -1243,9 +1250,9 @@ struct HTMLNoteWebView: UIViewRepresentable {
                 }
                 if (parsed.noteId) {
                     e.preventDefault();
-                    if (parsed.block || parsed.bookmark || parsed.page) {
+                    if (parsed.block || parsed.bookmark || parsed.page || parsed.heading) {
                         window.webkit.messageHandlers.noteJumpLink.postMessage({
-                            noteId: parsed.noteId, block: parsed.block, bookmark: parsed.bookmark, page: parsed.page
+                            noteId: parsed.noteId, block: parsed.block, bookmark: parsed.bookmark, page: parsed.page, heading: parsed.heading
                         });
                     } else {
                         window.webkit.messageHandlers.noteLink.postMessage(parsed.noteId);
@@ -2428,7 +2435,9 @@ struct HTMLNoteWebView: UIViewRepresentable {
                 if let onNoteJumpLinkTapped {
                     func text(_ key: String) -> String? { (body[key] as? String).flatMap { $0.isEmpty ? nil : $0 } }
                     let page = (body["page"] as? NSNumber)?.intValue
-                    onNoteJumpLinkTapped(noteId, NoteJumpTarget(block: text("block"), bookmark: text("bookmark"), page: page.flatMap { $0 >= 1 ? $0 : nil }))
+                    onNoteJumpLinkTapped(noteId, NoteJumpTarget(
+                        block: text("block"), bookmark: text("bookmark"), page: page.flatMap { $0 >= 1 ? $0 : nil }, heading: text("heading")
+                    ))
                 } else {
                     onNoteLinkTapped?(noteId)
                 }

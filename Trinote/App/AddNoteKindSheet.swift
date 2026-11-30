@@ -40,7 +40,8 @@ struct AddNoteKindSheet: View {
                         supportsKanban: TriliumServerCompatibility.supportsKanbanNotes(appState.serverAppInfo),
                         supportsPresentation: TriliumServerCompatibility.supportsPresentationNotes(appState.serverAppInfo),
                         supportsAIChat: appState.showsAIEntryPoints,
-                        supportsDashboard: TriliumServerCompatibility.supportsDashboardView(appState.serverAppInfo)
+                        supportsDashboard: TriliumServerCompatibility.supportsDashboardView(appState.serverAppInfo),
+                        supportsHandwriting: TriliumServerCompatibility.supportsHandwriting(appState.serverAppInfo)
                     )
                 }
 

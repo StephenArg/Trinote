@@ -162,8 +162,20 @@ extension NoteDetailViewModel {
             iconClass: icon,
             isArchived: resolver.value(of: "archived", noteId: item.noteId) != nil,
             hasChildren: hasChildren,
-            colorLabel: item.colorLabelValue
+            colorLabel: item.colorLabelValue,
+            badges: CollectionNoteModels.listBadges(
+                own: item.attributes,
+                inherited: collectionInheritableAttributes,
+                relationTitle: { [weak self] targetId in self?.cachedNoteTitle(targetId) }
+            )
         )
+    }
+
+    /// What the collection on screen hands down to its sub-notes: its own inheritable attributes and what it
+    /// inherits itself. A promoted definition among them decides which labels a list row shows as badges.
+    private var collectionInheritableAttributes: [AttributeItem] {
+        guard let note else { return [] }
+        return note.attributes.filter(\.isInheritable) + note.inheritedAttributes
     }
 
     /// A child known only from the sub-notes list (its metadata is neither cached nor fetched yet).

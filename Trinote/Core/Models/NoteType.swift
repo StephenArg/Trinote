@@ -24,6 +24,9 @@ enum NoteType: String, Codable, CaseIterable, Sendable {
     case code
     /// Client-only create option: a `code` note with Markdown MIME (`text/x-markdown`).
     case markdown
+    /// Client-only create option: a Trilium v0.108+ handwriting note, a `code` note of `TriliumHandwriting.mime`.
+    /// A note read from the server stays `code`; `NoteItem.isHandwriting` tells it apart.
+    case handwriting
     case file
     case image
     case search
@@ -60,6 +63,7 @@ enum NoteType: String, Codable, CaseIterable, Sendable {
         case .text: return "Text"
         case .code: return "Code"
         case .markdown: return "Markdown"
+        case .handwriting: return "Handwriting"
         case .file: return "File"
         case .image: return "Image"
         case .search: return "Search"
@@ -90,6 +94,7 @@ enum NoteType: String, Codable, CaseIterable, Sendable {
         case .text: return "note.text"
         case .code: return "chevron.left.forwardslash.chevron.right"
         case .markdown: return "doc.richtext"
+        case .handwriting: return "pencil.and.scribble"
         case .file: return "doc"
         case .image: return "photo"
         case .search: return "magnifyingglass"
@@ -164,6 +169,7 @@ enum NoteType: String, Codable, CaseIterable, Sendable {
         switch self {
         case .code: return "text/plain"
         case .markdown: return "text/x-markdown"
+        case .handwriting: return TriliumHandwriting.mime
         case .file: return "application/octet-stream"
         case .canvas, .mindMap, .spreadsheet, .llmChat: return "application/json"
         case .geoMap, .kanban, .presentation: return ""
@@ -192,11 +198,12 @@ enum NoteType: String, Codable, CaseIterable, Sendable {
     /// Trilium/API `type` field and SwiftData `noteType`.
     /// Calendar roots, geo maps, kanban boards, and presentations are stored as `book`
     /// (matching Trilium desktop Collection convention).
-    /// Markdown is stored as `code` with a Markdown MIME (Trilium v0.103+).
+    /// Markdown is stored as `code` with a Markdown MIME (Trilium v0.103+), handwriting as `code` with its own
+    /// (Trilium v0.108+).
     var triliumStorageType: String {
         switch self {
         case .calendar, .geoMap, .kanban, .presentation: return NoteType.book.rawValue
-        case .markdown: return NoteType.code.rawValue
+        case .markdown, .handwriting: return NoteType.code.rawValue
         default: return rawValue
         }
     }

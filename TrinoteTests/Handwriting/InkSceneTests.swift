@@ -1,0 +1,195 @@
+import UIKit
+import XCTest
+@testable import Trinote
+
+/// Drawing a handwriting note and writing on it.
+@MainActor
+final class InkSceneTests: XCTestCase {
+    private func document(_ objects: String, paper: String = "ruled", layout: String = "pages") -> InkDocument {
+        InkDocument(content: ##"{"version":2,"paper":"\##(paper)","layout":"\##(layout)","objects":[\##(objects)]}"##)
+    }
+
+    private static let line = ##"{"id":"a","w":4,"p":[1000,1000,128,1000,0,0,1000,0,0,1000,0,0]}"##
+
+    private func pixel(_ image: UIImage, x: Int, y: Int) -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
+        var data = [UInt8](repeating: 0, count: 4)
+        let context = CGContext(
+            data: &data, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        context.translateBy(x: -CGFloat(x), y: -(image.size.height - CGFloat(y) - 1))
+        context.draw(image.cgImage!, in: CGRect(origin: .zero, size: image.size))
+        return (data[0], data[1], data[2], data[3])
+    }
+
+    // MARK: What is shown
+
+    func testAPagedNoteShowsItsSheetsWithTheDeskAround() {
+        let scene = InkScene(document: document(Self.line), assets: InkAssetStore(), appearance: InkAppearance(isDark: false))
+        XCTAssertEqual(scene.pageCount, 2, "the page written on and an empty one after it")
+        let world = scene.worldRect()
+        XCTAssertEqual(world, CGRect(x: -24, y: -24, width: 794 + 48, height: 1123 * 2 + 24 + 48))
+        XCTAssertEqual(scene.shapes.count, 1)
+    }
+
+    func testACanvasWithoutBoundsShowsItsContentWithRoomAround() {
+        let scene = InkScene(document: document(Self.line, layout: "infinite"), assets: InkAssetStore(), appearance: InkAppearance(isDark: false))
+        let content = try? XCTUnwrap(scene.contentBounds)
+        XCTAssertEqual(content, CGRect(x: 96, y: 96, width: 308, height: 8), "the stroke's points grown by its size")
+        XCTAssertEqual(scene.worldRect(canvasMargin: 100), CGRect(x: -4, y: -4, width: 508, height: 208))
+        let empty = InkScene(document: document("", layout: "infinite"), assets: InkAssetStore(), appearance: InkAppearance(isDark: false))
+        XCTAssertNil(empty.contentBounds)
+        XCTAssertGreaterThan(empty.worldRect().width, 700, "an empty canvas still has somewhere to write")
+    }
+
+    func testThePiecesOfACutHighlighterAreOneShape() {
+        let pieces = ##"{"id":"h","t":"h","c":"#e5e64d","w":20,"s":1,"g":"h","p":[0,0,128,500,0,0]},{"id":"h-1","t":"h","c":"#e5e64d","w":20,"s":1,"g":"h","p":[900,0,128,500,0,0]},{"id":"p","w":3,"g":"h","p":[0,500,128,500,0,0]}"##
+        let scene = InkScene(document: document(pieces), assets: InkAssetStore(), appearance: InkAppearance(isDark: false))
+        XCTAssertEqual(scene.shapes.count, 2, "the two highlighter pieces together, and the pen stroke, which a group doesn't join")
+        XCTAssertTrue(scene.shapes[0].isHighlighter)
+        XCTAssertTrue(scene.shapes[0].path.contains(CGPoint(x: 25, y: 0), using: .winding))
+        XCTAssertTrue(scene.shapes[0].path.contains(CGPoint(x: 115, y: 0), using: .winding))
+    }
+
+    func testInkIsDrawnOnThePaperInTheThemesColours() throws {
+        let scene = InkScene(document: document(Self.line, paper: "blank"), assets: InkAssetStore(), appearance: InkAppearance(isDark: false))
+        let image = try XCTUnwrap(scene.image(of: CGRect(x: 0, y: 0, width: 500, height: 200), scale: 1))
+        let ink = pixel(image, x: 250, y: 100)
+        XCTAssertLessThan(ink.r, 40, "the theme's ink on a light paper is black")
+        let paper = pixel(image, x: 250, y: 50)
+        XCTAssertGreaterThan(paper.r, 240)
+
+        let dark = InkScene(document: document(Self.line, paper: "blank"), assets: InkAssetStore(), appearance: InkAppearance(isDark: true))
+        let darkImage = try XCTUnwrap(dark.image(of: CGRect(x: 0, y: 0, width: 500, height: 200), scale: 1))
+        XCTAssertGreaterThan(pixel(darkImage, x: 250, y: 100).r, 180, "and light on a dark one")
+        XCTAssertLessThan(pixel(darkImage, x: 250, y: 50).r, 60)
+    }
+
+    func testRuledPaperHasRulesUnderItsHeaderOnly() throws {
+        let scene = InkScene(document: document(""), assets: InkAssetStore(), appearance: InkAppearance(isDark: false))
+        let image = try XCTUnwrap(scene.image(of: CGRect(x: 0, y: 0, width: 200, height: 200), scale: 1))
+        // The first rule is 106.67 down, the next 32 further.
+        XCTAssertLessThan(pixel(image, x: 100, y: 107).r, 250)
+        XCTAssertLessThan(pixel(image, x: 100, y: 139).r, 250)
+        XCTAssertEqual(pixel(image, x: 100, y: 60).r, 255, "nothing in the header")
+        XCTAssertEqual(pixel(image, x: 100, y: 120).r, 255, "nor between two rules")
+    }
+
+    // MARK: The saved picture
+
+    func testThePictureOfAPagedNoteIsItsFirstSheetWithoutThePaper() throws {
+        let scene = InkScene(document: document(Self.line, paper: "grid"), assets: InkAssetStore(), appearance: InkAppearance(isDark: false))
+        let svg = scene.thumbnailSVG()
+        XCTAssertTrue(svg.hasPrefix(##"<svg xmlns="http://www.w3.org/2000/svg" width="600" height="849" viewBox="0 0 600 849"><style>@media (prefers-color-scheme: dark) { svg { filter: invert(93%) hue-rotate(180deg); } }</style><image href="data:image/png;base64,"##), String(svg.prefix(260)))
+        XCTAssertTrue(svg.hasSuffix(##"" width="600" height="849"/></svg>"##))
+        let base64 = try XCTUnwrap(svg.components(separatedBy: "base64,").last?.components(separatedBy: "\"").first)
+        let image = try XCTUnwrap(UIImage(data: try XCTUnwrap(Data(base64Encoded: base64))))
+        // 600 / 794 of the note: the line from (100, 100) to (400, 100) lies around y = 76.
+        XCTAssertGreaterThan(pixel(image, x: 150, y: 76).a, 200, "the ink")
+        XCTAssertEqual(pixel(image, x: 150, y: 30).a, 0, "no paper: the picture is see-through where nothing is written")
+    }
+
+    func testAnEmptyCanvasHasAnEmptyPicture() {
+        let scene = InkScene(document: document("", layout: "infinite"), assets: InkAssetStore(), appearance: InkAppearance(isDark: false))
+        XCTAssertEqual(scene.thumbnailSVG(), ##"<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0"></svg>"##)
+        XCTAssertTrue(HandwritingNoteView.isEmptyPicture(Data(scene.thumbnailSVG().utf8)))
+    }
+
+    // MARK: Text boxes
+
+    func testFormulasInTextBoxesReadAsText() {
+        let html = ##"<p>Height <span class="math-tex">\(VO = \text{8 cm}\)</span> and <span class="math-tex">\(a \cdot b \leq 2\)</span>.</p>"##
+        XCTAssertEqual(InkAssetStore.readableFormulas(in: html), "<p>Height <i>VO = 8 cm</i> and <i>a · b ≤ 2</i>.</p>")
+        XCTAssertEqual(InkAssetStore.readableFormulas(in: "<p>plain</p>"), "<p>plain</p>")
+        let text = InkAssetStore.attributedText(html: html, fontSize: 12, color: InkAppearance(isDark: false).text)
+        XCTAssertEqual(text.string, "Height VO = 8 cm and a · b ≤ 2.")
+    }
+
+    // MARK: Writing
+
+    func testWritingErasingAndUndoing() throws {
+        let model = InkEditorModel(document: document(Self.line), assets: InkAssetStore())
+        var redraws = 0
+        model.onChange = { _ in redraws += 1 }
+        XCTAssertFalse(model.hasChanges)
+
+        model.tool = .highlighter
+        model.addStroke(points: [10, 300, 0.5, 60, 300, 0.5, 110, 300, 0.5], hasRealPressure: false)
+        model.tool = .pen
+        model.penColor = "#e64d4d"
+        model.penSize = 6
+        model.addStroke(points: [10, 400, 0.2, 60, 400, 0.9], hasRealPressure: true)
+        XCTAssertEqual(model.document.strokes.count, 3)
+        XCTAssertTrue(model.hasChanges)
+        XCTAssertTrue(model.canUndo)
+
+        let written = model.document.strokes
+        XCTAssertTrue(written[1].isHighlighter)
+        XCTAssertEqual(written[1].size, 20, "the highlighter draws five times as wide")
+        XCTAssertEqual(written[1].color, "#e5e64d")
+        XCTAssertTrue(written[1].simulatePressure, "a finger's stroke gets its width from its speed")
+        XCTAssertEqual(written[2].color, "#e64d4d")
+        XCTAssertEqual(written[2].size, 6)
+        XCTAssertFalse(written[2].simulatePressure)
+        let saved = model.document.serialized()
+        XCTAssertTrue(saved.contains(##""t":"h","c":"#e5e64d","w":20,"s":1,"p":[100,3000,128,500,0,0,500,0,0]"##), saved)
+        XCTAssertTrue(saved.contains(##""c":"#e64d4d","w":6,"p":[100,4000,51,500,0,179]"##), saved)
+        XCTAssertTrue(saved.contains(Self.line), "what was there is written back as it was")
+
+        // One drag of the eraser across the first two strokes is one step to undo.
+        model.beginErasing()
+        model.erase(from: CGPoint(x: 200, y: 90), to: CGPoint(x: 200, y: 110), radius: 8)
+        model.erase(from: CGPoint(x: 50, y: 290), to: CGPoint(x: 50, y: 310), radius: 8)
+        model.endErasing()
+        XCTAssertEqual(model.document.strokes.map(\.color), ["#e64d4d"])
+
+        model.undo()
+        XCTAssertEqual(model.document.strokes.map(\.id), written.map(\.id), "back where they were, in their order")
+        XCTAssertEqual(model.document.serialized(), saved)
+        model.undo()
+        XCTAssertEqual(model.document.strokes.count, 2)
+        model.redo()
+        XCTAssertEqual(model.document.serialized(), saved, "redone as it was first written")
+        model.redo()
+        XCTAssertEqual(model.document.strokes.map(\.color), ["#e64d4d"])
+        XCTAssertFalse(model.canRedo)
+        XCTAssertGreaterThan(redraws, 5)
+    }
+
+    func testANewPageAppearsWhenTheLastOneIsWrittenOn() {
+        let model = InkEditorModel(document: document(""), assets: InkAssetStore())
+        XCTAssertEqual(model.document.pageCount, 1)
+        model.addStroke(points: [100, 100, 0.5, 200, 100, 0.5], hasRealPressure: false)
+        XCTAssertEqual(model.document.pageCount, 2)
+        model.addStroke(points: [100, 1300, 0.5, 200, 1300, 0.5], hasRealPressure: false)
+        XCTAssertEqual(model.document.pageCount, 3)
+        XCTAssertGreaterThan(model.scene(appearance: InkAppearance(isDark: false)).worldRect().height, 3 * 1123)
+    }
+
+    // MARK: Pictures
+
+    func testAnSVGPictureIsDrawnIntoAnImage() async throws {
+        let svg = Data(##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#ff0000"/></svg>"##.utf8)
+        XCTAssertTrue(InkSVGRasterizer.looksLikeSVG(svg))
+        XCTAssertFalse(InkSVGRasterizer.looksLikeSVG(Data([0x89, 0x50, 0x4E, 0x47])))
+        let rasterized = await InkSVGRasterizer.rasterize(svg, maxSide: 2048)
+        let image = try XCTUnwrap(rasterized)
+        XCTAssertEqual(Double(image.width) / Double(image.height), 2, accuracy: 0.05)
+        let middle = pixel(UIImage(cgImage: image), x: image.width / 2, y: image.height / 2)
+        XCTAssertGreaterThan(middle.r, 200)
+        XCTAssertLessThan(middle.g, 60)
+    }
+
+    func testPicturesAreDarkenedAsTriliumDoes() throws {
+        let white = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        }
+        let dark = try XCTUnwrap(InkAssetStore.darkened(try XCTUnwrap(white.cgImage)))
+        let pixel = pixel(UIImage(cgImage: dark), x: 1, y: 1)
+        // White inverted by 93 % is 7 % grey (about 18 of 255); turning the hue leaves a grey as it is.
+        XCTAssertEqual(Int(pixel.r), 18, accuracy: 3)
+        XCTAssertEqual(Int(pixel.g), 18, accuracy: 3)
+        XCTAssertEqual(Int(pixel.b), 18, accuracy: 3)
+    }
+}

@@ -13,14 +13,14 @@ enum NoteTypeChange {
 
     /// The menu, in desktop's order. AI Chat is offered only while Trilium's AI features are on, as on desktop.
     enum Entry: String, CaseIterable, Identifiable, Sendable {
-        case text, spreadsheet, collection, canvas, mermaid, mindMap, relationMap, llmChat, render, webView, code, markdown
+        case text, spreadsheet, collection, canvas, handwriting, mermaid, mindMap, relationMap, llmChat, render, webView, code, markdown
 
         var id: String { rawValue }
 
         var serverType: String {
             switch self {
             case .collection: return "book"
-            case .markdown: return "code"
+            case .markdown, .handwriting: return "code"
             default: return rawValue
             }
         }
@@ -34,6 +34,7 @@ enum NoteTypeChange {
             case .collection, .render, .webView: return ""
             case .code: return "text/plain"
             case .markdown: return "text/x-markdown"
+            case .handwriting: return TriliumHandwriting.mime
             }
         }
 
@@ -45,6 +46,7 @@ enum NoteTypeChange {
             case .spreadsheet: return String(localized: "Spreadsheet", comment: "Note type")
             case .collection: return String(localized: "Collection", comment: "Note type: Trilium collection container")
             case .canvas: return String(localized: "Canvas", comment: "Note type")
+            case .handwriting: return TriliumHandwriting.displayName
             case .mermaid: return String(localized: "Mermaid", comment: "Note type")
             case .mindMap: return String(localized: "Mind Map", comment: "Note type")
             case .relationMap: return String(localized: "Relation Map", comment: "Note type")
@@ -62,7 +64,8 @@ enum NoteTypeChange {
             case .text: return "bx bx-note"
             case .spreadsheet: return "bx bx-table"
             case .collection: return "bx bx-book"
-            case .canvas: return "bx bx-pen"
+            case .canvas: return "bx bx-chalkboard"
+            case .handwriting: return TriliumHandwriting.iconClass
             case .mermaid: return "bx bx-selection"
             case .mindMap: return "bx bx-sitemap"
             case .relationMap: return "bx bx-shape-polygon"
@@ -81,6 +84,7 @@ enum NoteTypeChange {
             case .spreadsheet: return .spreadsheet
             case .collection: return .collection
             case .canvas: return .canvas
+            case .handwriting: return .handwriting
             case .mermaid: return .mermaid
             case .mindMap: return .mindMap
             case .relationMap: return .relationMap
@@ -92,8 +96,8 @@ enum NoteTypeChange {
             }
         }
 
-        /// Desktop marks spreadsheets as a beta feature.
-        var isBeta: Bool { self == .spreadsheet }
+        /// Desktop marks spreadsheets and handwriting as beta features.
+        var isBeta: Bool { self == .spreadsheet || self == .handwriting }
 
         /// Types Trilium shows but this app doesn't (they open with "Open in Web Browser").
         var isShownInApp: Bool {
@@ -109,14 +113,17 @@ enum NoteTypeChange {
         Entry.allCases.filter { entry in
             switch entry {
             case .spreadsheet: return TriliumServerCompatibility.supportsSpreadsheetNotes(serverInfo)
+            case .handwriting: return TriliumServerCompatibility.supportsHandwriting(serverInfo)
             case .llmChat: return aiEnabled && TriliumServerCompatibility.supportsLlmChat(serverInfo)
             default: return true
             }
         }
     }
 
-    /// The entry a note's current type corresponds to, if any.
+    /// The entry a note's current type corresponds to, if any. A handwriting note is `code` by type, but isn't a
+    /// Code note.
     static func currentEntry(serverType: String, mime: String) -> Entry? {
+        if TriliumHandwriting.isHandwriting(serverType: serverType, mime: mime) { return .handwriting }
         switch serverType {
         case "code": return CodeNoteLanguage.isMarkdownMime(mime) ? .markdown : .code
         case "book": return .collection
@@ -126,8 +133,8 @@ enum NoteTypeChange {
 
     /// Desktop disables its type menu for these: reserved types (made by Trilium itself) and static ones
     /// (whose content is their definition). `shortcut` is a launcher kind this app knows by name.
-    static func canChange(serverType: String) -> Bool {
-        !["file", "image", "launcher", "doc", "contentWidget", "search", "noteMap", "shortcut"].contains(serverType)
+    static func canChange(serverType: String, mime: String? = nil) -> Bool {
+        return !["file", "image", "launcher", "doc", "contentWidget", "search", "noteMap", "shortcut"].contains(serverType)
     }
 
     // MARK: Collection views
@@ -216,10 +223,21 @@ enum NoteTypeChange {
 
     // MARK: Asking first
 
-    /// Desktop asks when the type (not just the mime) changes and the note has content. A publicly shared note
-    /// always asks, because visitors will see the change. `content` is `nil` when it couldn't be read, which asks too.
-    static func requiresConfirmation(fromServerType: String, to target: Target, content: String?, isShared: Bool) -> Bool {
-        guard fromServerType != target.serverType else { return false }
+    /// Whether the note becomes another kind of note: another type, or a code note into or out of handwriting
+    /// (Trilium's `NoteTypeSwitcher`: "its ink shows as JSON in any other one"). Another language is not.
+    static func changesKind(fromServerType: String, fromMime: String?, to target: Target) -> Bool {
+        fromServerType != target.serverType
+            || TriliumHandwriting.isHandwriting(serverType: fromServerType, mime: fromMime)
+                != TriliumHandwriting.isHandwriting(serverType: target.serverType, mime: target.mime)
+    }
+
+    /// Desktop asks when the kind of note (not just a language) changes and the note has content. A publicly shared
+    /// note always asks, because visitors will see the change. `content` is `nil` when it couldn't be read, which
+    /// asks too.
+    static func requiresConfirmation(
+        fromServerType: String, fromMime: String? = nil, to target: Target, content: String?, isShared: Bool
+    ) -> Bool {
+        guard changesKind(fromServerType: fromServerType, fromMime: fromMime, to: target) else { return false }
         guard let content else { return true }
         return isShared || !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -236,10 +254,18 @@ enum NoteTypeChange {
         case hidden
         /// The new type can't read the content and starts empty; the first save replaces it.
         case replacedOnEdit
+        /// Handwriting shows as the JSON of its strokes.
+        case inkShownAsData
     }
 
-    static func contentOutcome(fromServerType: String, content: String, to target: Target) -> ContentOutcome {
+    static func contentOutcome(fromServerType: String, fromMime: String? = nil, content: String, to target: Target) -> ContentOutcome {
         let fromFormattedText = ["text", "book", "render", "webView"].contains(fromServerType)
+        if TriliumHandwriting.isHandwriting(serverType: target.serverType, mime: target.mime) {
+            return TriliumHandwriting.isUsableJSON(content) ? .kept : .replacedOnEdit
+        }
+        if TriliumHandwriting.isHandwriting(serverType: fromServerType, mime: fromMime) {
+            return ["book", "render", "webView"].contains(target.serverType) ? .hidden : .inkShownAsData
+        }
         switch target.serverType {
         case "text":
             return fromFormattedText ? .kept : .reformatted
@@ -263,19 +289,20 @@ enum NoteTypeChange {
     /// The question to ask before changing, or `nil` when desktop wouldn't ask.
     static func confirmation(
         fromServerType: String,
+        fromMime: String? = nil,
         to target: Target,
         targetTitle: String,
         content: String?,
         isShared: Bool
     ) -> Confirmation? {
-        guard requiresConfirmation(fromServerType: fromServerType, to: target, content: content, isShared: isShared) else {
+        guard requiresConfirmation(fromServerType: fromServerType, fromMime: fromMime, to: target, content: content, isShared: isShared) else {
             return nil
         }
         var sentences: [String] = []
         var outcome: ContentOutcome?
         if let content {
             if !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                let result = contentOutcome(fromServerType: fromServerType, content: content, to: target)
+                let result = contentOutcome(fromServerType: fromServerType, fromMime: fromMime, content: content, to: target)
                 outcome = result
                 sentences.append(message(for: result, targetTitle: targetTitle))
             }
@@ -331,6 +358,11 @@ enum NoteTypeChange {
                     comment: "Change note type: content outcome; %@ is the new type"
                 ),
                 targetTitle
+            )
+        case .inkShownAsData:
+            return String(
+                localized: "The handwriting will show as the data of its strokes. Change the type back to Handwriting to see it again.",
+                comment: "Change note type: content outcome for a handwriting note"
             )
         case .replacedOnEdit:
             return String(

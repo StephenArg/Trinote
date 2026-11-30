@@ -109,7 +109,7 @@ final class NoteIconClassResolverTests: XCTestCase {
     }
 
     func testDrawingAndDiagramFiles() {
-        XCTAssertEqual(icon(labels: [:], fileMime: "application/vnd.excalidraw+json", isText: false), "bx bx-pen")
+        XCTAssertEqual(icon(labels: [:], fileMime: "application/vnd.excalidraw+json", isText: false), "bx bx-chalkboard")
         XCTAssertEqual(icon(labels: [:], fileMime: "text/vnd.mermaid", isText: false), "bx bx-selection")
         XCTAssertNil(icon(labels: [:], fileMime: "application/pdf", isText: false))
     }

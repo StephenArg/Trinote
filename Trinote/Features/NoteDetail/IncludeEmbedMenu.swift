@@ -211,7 +211,7 @@ enum IncludeEmbedMenuPresenter {
     private static let delegate = PopoverDelegate()
 
     /// Tells when it's gone, however it went (a choice, a tap outside).
-    private final class MenuHostingController: UIHostingController<IncludeEmbedMenuView> {
+    private final class MenuHostingController: UIHostingController<AnyView> {
         var onDisappear: (() -> Void)?
 
         override func viewDidDisappear(_ animated: Bool) {
@@ -229,22 +229,39 @@ enum IncludeEmbedMenuPresenter {
         onDismiss: (() -> Void)? = nil,
         onAction: @escaping (IncludeEmbedMenuAction) -> Void
     ) {
+        presentMenu(
+            from: sourceView,
+            rect: rect,
+            size: CGSize(width: IncludeEmbedMenuView.width, height: IncludeEmbedMenuView.preferredHeight(for: model)),
+            onDismiss: onDismiss
+        ) { dismissThen, setHeight in
+            IncludeEmbedMenuView(
+                model: model,
+                onAction: { action in dismissThen { onAction(action) } },
+                onHeightChange: setHeight
+            )
+        }
+    }
+
+    /// Shows a menu in a popover at `rect` of `sourceView`. `content` gets a way to close the popover and then run
+    /// something, and a way to report the menu's measured height, which becomes the popover's.
+    static func presentMenu<Menu: View>(
+        from sourceView: UIView,
+        rect: CGRect,
+        size: CGSize,
+        onDismiss: (() -> Void)? = nil,
+        @ViewBuilder content: (_ dismissThen: @escaping (@escaping () -> Void) -> Void, _ setHeight: @escaping (CGFloat) -> Void) -> Menu
+    ) {
         weak var hosting: MenuHostingController?
-        let menu = IncludeEmbedMenuView(
-            model: model,
-            onAction: { action in hosting?.dismiss(animated: true) { onAction(action) } },
-            onHeightChange: { height in
-                hosting?.preferredContentSize = CGSize(width: IncludeEmbedMenuView.width, height: height)
-            }
+        let menu = content(
+            { then in hosting?.dismiss(animated: true) { then() } },
+            { height in hosting?.preferredContentSize = CGSize(width: size.width, height: height) }
         )
-        let controller = MenuHostingController(rootView: menu)
+        let controller = MenuHostingController(rootView: AnyView(menu))
         controller.onDisappear = onDismiss
         hosting = controller
         controller.modalPresentationStyle = .popover
-        controller.preferredContentSize = CGSize(
-            width: IncludeEmbedMenuView.width,
-            height: IncludeEmbedMenuView.preferredHeight(for: model)
-        )
+        controller.preferredContentSize = size
         if let popover = controller.popoverPresentationController {
             popover.sourceView = sourceView
             popover.sourceRect = rect.insetBy(dx: -4, dy: -4)

@@ -811,6 +811,95 @@ final class TriliumClientTests: XCTestCase {
         XCTAssertEqual(sent["content"] as? String, "<p>New</p>")
     }
 
+    func testLinkTargetsAreListedAndGivenAReference() async throws {
+        var requests: [(method: String?, url: String, body: Data?)] = []
+        MockURLProtocol.requestHandler = { [appInfoJSON] request in
+            let path = request.url!.path
+            func ok(_ json: String) -> (HTTPURLResponse, Data) {
+                (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(json.utf8))
+            }
+            if path.hasSuffix("/bootstrap") { return ok(#"{"csrfToken":"x","device":"desktop"}"#) }
+            if path.contains("/api/app-info") { return ok(appInfoJSON) }
+            requests.append((request.httpMethod, request.url!.absoluteString, self.requestBody(request)))
+            if request.httpMethod == "POST" { return ok(#"{"params":{"block":"eaJkN47U8kI4"}}"#) }
+            return ok(#"{"targets":[{"kind":"heading","title":"Setup","level":2},{"kind":"heading","title":"Use","level":2,"params":{"block":"b2"}},{"kind":"anchor","title":"top","params":{"bookmark":"top"}}],"blobId":"blob1"}"#)
+        }
+        let client = makeClient(persistedCookies: oidcSessionCookieData())
+        try await client.restoreSession()
+
+        let listed = try await client.getNoteReferences("n1")
+        XCTAssertEqual(listed.targets.map(\.title), ["Setup", "Use", "top"])
+        XCTAssertNil(listed.targets[0].params)
+        XCTAssertEqual(listed.targets[1].params, ["block": "b2"])
+        XCTAssertEqual(listed.blobId, "blob1")
+
+        let params = try await client.createNoteReference(noteId: "n1", kind: "heading", title: "Setup", index: 0, blobId: "blob1")
+        XCTAssertEqual(params, ["block": "eaJkN47U8kI4"])
+
+        XCTAssertEqual(requests.map(\.method), ["GET", "POST"])
+        XCTAssertTrue(requests.allSatisfy { $0.url.hasSuffix("/api/notes/n1/references") }, "\(requests.map(\.url))")
+        let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(requests.last?.body)) as? [String: Any])
+        XCTAssertEqual(sent["kind"] as? String, "heading")
+        XCTAssertEqual(sent["title"] as? String, "Setup")
+        XCTAssertEqual(sent["index"] as? Int, 0)
+        XCTAssertEqual(sent["blobId"] as? String, "blob1")
+    }
+
+    func testAnExcelFileNoteIsReadAsAWorkbook() async throws {
+        var urls: [String] = []
+        let workbook = #"{"version":1,"workbook":{"sheetOrder":["sheet-1"],"styles":{},"sheets":{"sheet-1":{"id":"sheet-1","name":"Data","cellData":{"0":{"0":{"v":"Total","t":1},"1":{"v":42,"t":2}}}}}}}"#
+        MockURLProtocol.requestHandler = { [appInfoJSON] request in
+            let path = request.url!.path
+            func ok(_ json: String) -> (HTTPURLResponse, Data) {
+                (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(json.utf8))
+            }
+            if path.hasSuffix("/bootstrap") { return ok(#"{"csrfToken":"x","device":"desktop"}"#) }
+            if path.contains("/api/app-info") { return ok(appInfoJSON) }
+            urls.append(request.url!.absoluteString)
+            return ok(workbook)
+        }
+        let client = makeClient(persistedCookies: oidcSessionCookieData())
+        try await client.restoreSession()
+
+        let json = try await client.getNoteSpreadsheetWorkbook("x1")
+        XCTAssertTrue(urls.last?.hasSuffix("/api/notes/x1/spreadsheet-workbook") == true, "\(urls)")
+        // What comes back is what the spreadsheet grid draws.
+        let parsed = try XCTUnwrap(UniverWorkbookPreview.parse(data: Data(json.utf8)))
+        XCTAssertEqual(parsed.sheets.first?.name, "Data")
+        XCTAssertTrue(OfficeMimeTypes.isXlsx("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet; charset=binary"))
+        XCTAssertFalse(OfficeMimeTypes.isXlsx("application/vnd.oasis.opendocument.spreadsheet"))
+    }
+
+    func testACanvasIsConvertedAndAPDFAnnotatedByHand() async throws {
+        var requests: [(method: String?, url: String, body: Data?)] = []
+        MockURLProtocol.requestHandler = { [appInfoJSON] request in
+            let path = request.url!.path
+            func ok(_ json: String) -> (HTTPURLResponse, Data) {
+                (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(json.utf8))
+            }
+            if path.hasSuffix("/bootstrap") { return ok(#"{"csrfToken":"x","device":"desktop"}"#) }
+            if path.contains("/api/app-info") { return ok(appInfoJSON) }
+            requests.append((request.httpMethod, request.url!.absoluteString, self.requestBody(request)))
+            if path.hasSuffix("/convert-to-handwriting") { return ok(#"{"skippedElements":3}"#) }
+            return ok(#"{"noteId":"hw1","created":true}"#)
+        }
+        let client = makeClient(persistedCookies: oidcSessionCookieData())
+        try await client.restoreSession()
+
+        let skipped = try await client.convertNoteToHandwriting("c1")
+        XCTAssertEqual(skipped, 3)
+        let fromNote = try await client.annotatePDF(noteId: "p1", attachmentId: nil, sheets: [[816, 1056], [1056, 816]])
+        XCTAssertEqual(fromNote, AnnotatePDFResponse(noteId: "hw1", created: true))
+        _ = try await client.annotatePDF(noteId: nil, attachmentId: "a1", sheets: [[794, 1123]])
+
+        XCTAssertEqual(requests.map(\.method), ["POST", "POST", "POST"])
+        XCTAssertTrue(requests[0].url.hasSuffix("/api/notes/c1/convert-to-handwriting"), requests[0].url)
+        XCTAssertTrue(requests[1].url.hasSuffix("/api/notes/p1/annotate-pdf"), requests[1].url)
+        XCTAssertTrue(requests[2].url.hasSuffix("/api/attachments/a1/annotate-pdf"), requests[2].url)
+        let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(requests[1].body)) as? [String: Any])
+        XCTAssertEqual(sent["sheets"] as? [[Double]], [[816, 1056], [1056, 816]])
+    }
+
     // MARK: - Clone
 
     func testCloneNoteReportsTriliumsAnswer() async throws {

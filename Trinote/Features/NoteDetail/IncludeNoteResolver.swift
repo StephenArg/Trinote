@@ -172,7 +172,8 @@ struct IncludeNoteResolver {
         }
 
         let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nid : item.title
-        let typeStr = item.type.rawValue
+        // The card's type picks its styling: a handwriting note's picture is darkened like a canvas's.
+        let typeStr = item.isHandwriting ? "handwriting" : item.type.rawValue
         if boxSize == "compact" {
             return Self.wrapCard(noteId: nid, boxSize: boxSize, noteType: typeStr, title: title, bodyHTML: "", embed: embed)
         }
@@ -190,7 +191,7 @@ struct IncludeNoteResolver {
         case .unavailable, .tooLarge:
             bodyHTML = Self.escapeHTML(Self.couldNotLoadMessage(for: item.type))
         case .noPreview:
-            bodyHTML = Self.fallbackPreviewHTML(type: item.type)
+            bodyHTML = Self.fallbackPreviewHTML(typeName: item.uiNoteTypeDisplayName)
         }
         return Self.wrapCard(noteId: nid, boxSize: boxSize, noteType: typeStr, title: title, bodyHTML: bodyHTML, embed: embed)
     }
@@ -364,7 +365,15 @@ struct IncludeNoteResolver {
                 return .html(kind: "image", html: "<div class=\"trinote-include__inner trinote-include__inner--image\">\(imgTag)</div>")
             }
             return .unavailable
-        case .code, .markdown:
+        case .code, .markdown, .handwriting:
+            // A handwriting note is a code note by type: its preview is the picture Trilium keeps of it, as for a
+            // canvas, never its JSON of pen strokes.
+            if item.isHandwriting {
+                if let imgTag = await notePicturePreviewTag(noteId: nid, title: TriliumNotePicture.handwritingTitle) {
+                    return .html(kind: "canvas", html: "<div class=\"trinote-include__inner trinote-include__inner--image\">\(imgTag)</div>")
+                }
+                return .noPreview
+            }
             switch await loadRawBodyResult(noteId: nid, options: options) {
             case .tooLarge: return .tooLarge
             case .unavailable: return .unavailable
@@ -527,9 +536,9 @@ struct IncludeNoteResolver {
         return html
     }
 
-    private static func fallbackPreviewHTML(type: NoteType) -> String {
+    private static func fallbackPreviewHTML(typeName: String) -> String {
         let msg = String(localized: "Tap to open this note type in full view.", comment: "Include note advanced type preview")
-        return "<div class=\"trinote-include__inner trinote-include__inner--fallback\"><p>\(escapeHTML(msg))</p><p class=\"trinote-include__typelabel\">\(escapeHTML(type.displayName))</p></div>"
+        return "<div class=\"trinote-include__inner trinote-include__inner--fallback\"><p>\(escapeHTML(msg))</p><p class=\"trinote-include__typelabel\">\(escapeHTML(typeName))</p></div>"
     }
 
     /// Trilium may store mermaid as raw diagram text or wrapped in simple HTML (`<p>…</p>`).
@@ -596,7 +605,14 @@ struct IncludeNoteResolver {
 
     /// Canvas read-only view prefers `canvas-export.svg`; same for include previews.
     private func canvasExportSVGPreviewTag(noteId: String) async -> String? {
-        guard let attachmentId = await canvasExportSVGAttachmentId(noteId: noteId) else { return nil }
+        await notePicturePreviewTag(noteId: noteId, title: TriliumNotePicture.canvasTitle)
+    }
+
+    /// An `<img>` of the picture Trilium keeps of a note, the attachment named `title`.
+    private func notePicturePreviewTag(noteId: String, title: String) async -> String? {
+        guard isOnline, let client,
+              let attachmentId = await TriliumInlineImageCaching.notePictureAttachmentId(noteId: noteId, title: title, client: client)
+        else { return nil }
         let clientForLoad: (any TriliumClientProtocol)? = isOnline ? client : nil
         let parentNoteIds = (try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId))?.parentNoteIds ?? []
         // Seed the cache so the scheme handler has bytes as soon as the card paints.
@@ -611,11 +627,6 @@ struct IncludeNoteResolver {
         )
         let src = TriliumImageScheme.url(routeType: "attachments", entityId: attachmentId)
         return "<img class=\"trinote-include__img\" src=\"\(src)\" alt=\"\" />"
-    }
-
-    private func canvasExportSVGAttachmentId(noteId: String) async -> String? {
-        guard isOnline, let client else { return nil }
-        return await TriliumInlineImageCaching.canvasExportSVGAttachmentId(noteId: noteId, client: client)
     }
 
     /// When online, ensure SwiftData has metadata and body for a referenced note (mirrors read-only `load` + `loadContent` cache fill).

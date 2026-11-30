@@ -346,14 +346,20 @@ enum TriliumInlineImageCaching {
     }
 
     static func canvasExportSVGAttachmentId(noteId: String, client: any TriliumClientProtocol) async -> String? {
+        await notePictureAttachmentId(noteId: noteId, title: TriliumNotePicture.canvasTitle, client: client)
+    }
+
+    /// The attachment holding the picture Trilium keeps of a note, found by its title (`canvas-export.svg`,
+    /// `handwriting-export.svg`: Trilium's `NOTE_TYPE_IMAGE_ATTACHMENTS`).
+    static func notePictureAttachmentId(noteId: String, title: String, client: any TriliumClientProtocol) async -> String? {
         do {
             let list = try await client.getNoteAttachments(noteId)
-            if let hit = list.first(where: { $0.title == "canvas-export.svg" && $0.mime == "image/svg+xml" }) {
+            if let hit = list.first(where: { $0.title == title && $0.mime == "image/svg+xml" }) {
                 return hit.attachmentId
             }
-            return list.first { $0.title == "canvas-export.svg" }?.attachmentId
+            return list.first { $0.title == title }?.attachmentId
         } catch {
-            Log.api.debug("canvas-export.svg lookup failed for \(noteId): \(error)")
+            Log.api.debug("\(title) lookup failed for \(noteId): \(error)")
             return nil
         }
     }
@@ -511,8 +517,9 @@ enum TriliumInlineImageCaching {
                 return noteBody
             }
 
-            if isCanvasLinkedNote(entityId: entityId, serverProfileId: serverProfileId, persistence: persistence),
-               let attachmentId = await canvasExportSVGAttachmentId(noteId: entityId, client: client) {
+            // An image link to a canvas or a handwriting note shows the picture Trilium keeps of it.
+            if let pictureTitle = linkedNotePictureTitle(entityId: entityId, serverProfileId: serverProfileId, persistence: persistence),
+               let attachmentId = await notePictureAttachmentId(noteId: entityId, title: pictureTitle, client: client) {
                 let svgData = try await client.getAttachmentContent(attachmentId)
                 persistPlausibleImage(
                     entityId: attachmentId,
@@ -534,14 +541,19 @@ enum TriliumInlineImageCaching {
         }
     }
 
-    private static func isCanvasLinkedNote(
+    /// The title of the picture attachment of a linked canvas or handwriting note, or `nil` for any other note.
+    private static func linkedNotePictureTitle(
         entityId: String,
         serverProfileId: String,
         persistence: PersistenceManager
-    ) -> Bool {
+    ) -> String? {
         guard let cached = try? persistence.fetchCachedNote(id: entityId, serverProfileId: serverProfileId) else {
-            return false
+            return nil
         }
-        return cached.noteType == NoteType.canvas.rawValue
+        if cached.noteType == NoteType.canvas.rawValue { return TriliumNotePicture.canvasTitle }
+        if TriliumHandwriting.isHandwriting(serverType: cached.noteType, mime: cached.mime) {
+            return TriliumNotePicture.handwritingTitle
+        }
+        return nil
     }
 }

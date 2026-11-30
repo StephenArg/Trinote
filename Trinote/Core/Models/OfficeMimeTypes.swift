@@ -20,6 +20,26 @@ enum OfficeMimeTypes {
         "application/x-epub+zip"
     ]
 
+    /// Excel's `.xlsx`, the one workbook format Trilium v0.108+ opens as a spreadsheet (`XLSX_MIME`).
+    static let xlsxMIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+    static func isXlsx(_ mime: String?) -> Bool {
+        normalizedMIME(mime) == xlsxMIME
+    }
+
+    /// Word, OpenDocument Text and EPUB: the documents Trilium v0.108+ reads a table of contents from and whose
+    /// previews carry a mark on every heading (`findTocFormatName`; a PDF has one too, read from the PDF itself here).
+    static func hasDocumentOutline(_ mime: String?) -> Bool {
+        switch normalizedMIME(mime) {
+        case "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+             "application/vnd.oasis.opendocument.text",
+             "application/epub+zip", "application/x-epub+zip":
+            return true
+        default:
+            return false
+        }
+    }
+
     /// True for DOCX/XLSX/PPTX, ODT/ODS/ODP, RTF, and EPUB. Legacy `.doc`/`.xls`/`.ppt` are not included.
     static func isOfficeMimeType(_ mime: String?) -> Bool {
         guard let normalized = normalizedMIME(mime) else { return false }

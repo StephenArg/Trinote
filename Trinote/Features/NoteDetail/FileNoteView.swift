@@ -15,6 +15,13 @@ struct FileNoteView: View {
     /// Parsed body of a PDF file note; nil for other files or a PDF that can't be shown inline.
     @State private var pdfDocument: PDFDocument?
     @State private var pdfPageIndex = 0
+    /// A page a link asked for. The pager turns to it once; `pdfPageIndex` alone only follows the pager.
+    @State private var pdfPageRequest: PDFPageRequest?
+    /// The PDF's own outline, read once per document; empty when it has none.
+    @State private var pdfOutline: [FileOutlineEntry] = []
+    @State private var showFileOutline = false
+    /// A heading or bookmark of a document preview to go to: from a link, or from the outline.
+    @State private var officeJumpRequest: OfficeJumpRequest?
     @State private var drawingHeight: CGFloat = 300
     @State private var pdfWidth: CGFloat = 0
     /// Visible height of the note `ScrollView`, so a tall page never fills more than the screen.
@@ -78,18 +85,38 @@ struct FileNoteView: View {
         .task(id: viewModel.officePreviewLoadToken) {
             guard isOfficeFile else { return }
             await viewModel.loadFileNoteOfficePreviewIfNeeded()
+            await viewModel.loadFileNoteOutlineIfNeeded()
         }
         .onChange(of: viewModel.content, initial: true) { _, data in
             pdfDocument = Self.inlinePDFDocument(mime: note.mime, data: data)
+            pdfOutline = pdfDocument.map(FileOutline.entries(of:)) ?? []
             pdfPageIndex = 0
-            // A link to a page of this PDF (Trilium v0.107).
-            if let document = pdfDocument, let page = viewModel.consumePendingNoteJump()?.page, page <= document.pageCount {
+            // A link to a page of this PDF (Trilium v0.107), or to a heading or an annotation on it (v0.108, which
+            // name their page as well); or to a heading or bookmark of a Word, OpenDocument or EPUB file (v0.108),
+            // which the preview goes to once it is drawn.
+            let jump = viewModel.consumePendingNoteJump()
+            if let document = pdfDocument, let page = jump?.page, page <= document.pageCount {
                 pdfPageIndex = page - 1
+                pdfPageRequest = PDFPageRequest(index: page - 1)
+            }
+            if isOfficeFile, let jump, jump.heading != nil || jump.bookmark != nil {
+                officeJumpRequest = OfficeJumpRequest(heading: jump.heading, bookmark: jump.bookmark)
             }
         }
         .fullScreenCover(item: $previewItem) { item in
             AttachmentPreviewView(item: item) {
                 previewItem = nil
+            }
+        }
+        .sheet(isPresented: $showFileOutline) {
+            FileOutlineSheet(entries: pdfDocument != nil ? pdfOutline : viewModel.fileNoteOutline) { entry in
+                switch entry.destination {
+                case .page(let page):
+                    pdfPageIndex = page - 1
+                    pdfPageRequest = PDFPageRequest(index: page - 1)
+                case .heading(let id):
+                    officeJumpRequest = OfficeJumpRequest(heading: id)
+                }
             }
         }
         // The shared copy is a temporary file: removed once the share sheet closes, so a protected file note's
@@ -113,6 +140,16 @@ struct FileNoteView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             HStack(spacing: 12) {
+                // The document's table of contents, once the preview that carries its headings is showing.
+                if !viewModel.fileNoteOutline.isEmpty, case .ready = viewModel.fileNoteOfficePreview {
+                    Button {
+                        showFileOutline = true
+                    } label: {
+                        Label(String(localized: "Outline", comment: "Link to Block: the headings of a PDF or Markdown note"), systemImage: "list.bullet.indent")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
                 if viewModel.content != nil {
                     Button {
                         shareFileNote()
@@ -135,7 +172,10 @@ struct FileNoteView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 32)
         case .ready(let html):
-            OfficeHTMLPreviewView(html: html)
+            OfficeHTMLPreviewView(html: html, jumpRequest: officeJumpRequest)
+        case .workbook(let json):
+            // An Excel file is read-only here: the grid alone, without the spreadsheet note's "Tap Edit" header.
+            SpreadsheetNoteView(json: json, showsEditHint: false)
         case .failed:
             VStack(spacing: 12) {
                 Text(String(localized: "This document could not be previewed. You can still open or share the original file.", comment: "Office file note preview failed"))
@@ -168,7 +208,7 @@ struct FileNoteView: View {
 
     private func pdfSection(_ document: PDFDocument) -> some View {
         VStack(spacing: 8) {
-            PDFPagedView(document: document, pageIndex: $pdfPageIndex)
+            PDFPagedView(document: document, pageIndex: $pdfPageIndex, pageRequest: pdfPageRequest)
                 .frame(maxWidth: .infinity)
                 .frame(height: pdfHeight(for: document))
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pdfWidth = $0 }
@@ -183,6 +223,17 @@ struct FileNoteView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                if !pdfOutline.isEmpty {
+                    Button {
+                        showFileOutline = true
+                    } label: {
+                        Label(String(localized: "Outline", comment: "Link to Block: the headings of a PDF or Markdown note"), systemImage: "list.bullet.indent")
+                    }
+                    // The icon alone: with Full Screen and Share beside it, a third title doesn't fit a phone.
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
                 Button {
                     previewItem = viewModel.prepareFileNoteBodyPreviewItem()
                 } label: {
@@ -290,9 +341,19 @@ struct FileNoteView: View {
 
 /// Inline PDF for file notes: one page at a time, swiped sideways, so it never fights the note's
 /// vertical `ScrollView`. Continuous reading is the Full Screen viewer (`AttachmentPreviewView`).
-private struct PDFPagedView: UIViewRepresentable {
+/// A page the inline PDF should turn to. Each request is its own, so asking for the same page twice turns twice.
+struct PDFPageRequest: Equatable {
+    let id = UUID()
+    /// 0-based.
+    let index: Int
+}
+
+struct PDFPagedView: UIViewRepresentable {
     let document: PDFDocument
     @Binding var pageIndex: Int
+    /// Turned to once. `pageIndex` only reports the page showing: driving the pager from it would turn a swipe back
+    /// whenever the view updates before the swipe's page is reported.
+    var pageRequest: PDFPageRequest? = nil
 
     func makeUIView(context: Context) -> FitToPagePDFView {
         let view = FitToPagePDFView()
@@ -312,6 +373,22 @@ private struct PDFPagedView: UIViewRepresentable {
             view.document = document
             view.fitPageToBounds()
         }
+        if let pageRequest, context.coordinator.handledRequestId != pageRequest.id {
+            context.coordinator.handledRequestId = pageRequest.id
+            Self.show(pageAt: pageRequest.index, in: view)
+            // The page view controller isn't always ready for a turn in the pass that set its document.
+            DispatchQueue.main.async { [weak view] in
+                if let view { Self.show(pageAt: pageRequest.index, in: view) }
+            }
+        }
+    }
+
+    /// Turns `view` to the page at `index` (0-based) when its document has one and it isn't showing already.
+    static func show(pageAt index: Int, in view: PDFView) {
+        guard let document = view.document, index >= 0, index < document.pageCount,
+              let page = document.page(at: index), view.currentPage !== page
+        else { return }
+        view.go(to: page)
     }
 
     func makeCoordinator() -> Coordinator {
@@ -321,6 +398,7 @@ private struct PDFPagedView: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject {
         var pageIndex: Binding<Int>
+        var handledRequestId: UUID?
 
         init(pageIndex: Binding<Int>) {
             self.pageIndex = pageIndex
@@ -349,7 +427,7 @@ private struct PDFPagedView: UIViewRepresentable {
 
 /// PDFKit's page view controller ignores `autoScales`, leaving pages small; clamping the minimum zoom
 /// to the fitted scale on every size change makes each page fill the view. Pinch-zoom still works above it.
-private final class FitToPagePDFView: PDFView {
+final class FitToPagePDFView: PDFView {
     private var fittedSize: CGSize = .zero
 
     override func layoutSubviews() {
@@ -526,6 +604,13 @@ struct AttachmentRow: View {
             } label: {
                 Label(String(localized: "Convert to note", comment: "Convert attachment to note"), systemImage: "doc.badge.plus")
             }
+            if viewModel.canAnnotateByHand(attachment), viewModel.isOnline {
+                Button {
+                    Task { await annotateByHand() }
+                } label: {
+                    Label(String(localized: "Annotate by Hand", comment: "Note overflow menu: write on a PDF's pages in a handwriting note"), systemImage: "pencil.and.outline")
+                }
+            }
             Button(role: .destructive) {
                 showDeleteConfirm = true
             } label: {
@@ -616,6 +701,14 @@ struct AttachmentRow: View {
         guard !trimmed.isEmpty else { return }
         let newTitle = AttachmentFilename.join(basename: trimmed, ext: lockedExtension)
         Task { await viewModel.renameAttachmentTitle(attachmentId: attachment.attachmentId, title: newTitle) }
+    }
+
+    private func annotateByHand() async {
+        isLoading = true
+        defer { isLoading = false }
+        if let annotation = await viewModel.annotatePDFByHand(attachment: attachment) {
+            onOpenNote(annotation, "")
+        }
     }
 
     private func convertToNote() async {

@@ -183,7 +183,7 @@ actor OfflineSearchIndex {
                     continue
                 }
                 // A body with no text (or not UTF-8) is still recorded, so it isn't read again until it changes.
-                let text = NotePlainText.searchableText(noteType: row.noteType, data: data).map(NotePlainText.fold) ?? ""
+                let text = NotePlainText.searchableText(noteType: row.noteType, mime: row.mime, data: data).map(NotePlainText.fold) ?? ""
                 let stamp = fetchedAt.timeIntervalSinceReferenceDate
                 let id: Int64
                 if let existingId {
@@ -329,7 +329,7 @@ actor OfflineSearchIndex {
 
     private static func snippet(for term: String, in row: CachedNote) -> String? {
         guard !row.isProtected, let data = row.readableContent,
-              let text = NotePlainText.searchableText(noteType: row.noteType, data: data)
+              let text = NotePlainText.searchableText(noteType: row.noteType, mime: row.mime, data: data)
         else { return nil }
         return SearchNoteMatchExtractor.firstMatchPreview(inPlainText: text, term: term)
     }

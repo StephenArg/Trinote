@@ -157,6 +157,9 @@ struct NoteDetailView: View {
     @State private var showMoveParentPicker = false
     @State private var showAppearancePicker = false
     @State private var showNoteTypePicker = false
+    @State private var showConvertToHandwritingConfirm = false
+    /// How many elements the canvas just converted to handwriting left out, when any were.
+    @State private var handwritingConversionSkipped: Int?
     /// Protect (true) or Unprotect (false) Subtree waiting for confirmation in its alert.
     @State private var pendingSubtreeProtection: Bool?
     /// The document password typed in that alert while the protected session is closed.
@@ -278,6 +281,15 @@ struct NoteDetailView: View {
     /// The same question over the iPhone spreadsheet editor, which is a full-screen cover.
     @State private var showSpreadsheetCancelEditingConfirm = false
     @State private var showIncludeNotePicker = false
+    /// The attachments section's "Made by Trilium" group is open.
+    @State private var showAttachmentsMadeByTrilium = false
+    /// The Include picker's "Only Part of the Note" switch: the picked note's headings and paragraphs come next, and
+    /// the one picked is embedded as an excerpt. Off each time the picker opens.
+    @State private var includesOnlyPartOfNote = false
+    /// The note the Include picker chose while that switch was on; its block picker opens once the picker is gone.
+    @State private var pendingExcerptNote: (noteId: String, title: String)?
+    /// The note the block picker opens on, if it was chosen already.
+    @State private var blockReferenceStartNote: (noteId: String, title: String)?
     @State private var blockReferenceKind: BlockReferenceSheet.Kind?
     @State private var showMediaURLPrompt = false
     @State private var mediaURLDraft = ""
@@ -805,6 +817,14 @@ struct NoteDetailView: View {
         return (try? JSONDecoder().decode([NoteBlock].self, from: Data(json.utf8))) ?? []
     }
 
+    /// The open note's named anchors as the editor has them now.
+    @MainActor
+    private static func editorAnchorNames(webView: WKWebView?) async -> [String] {
+        guard let webView,
+              let json = (try? await webView.evaluateJavaScript("window.editorBridge.anchorNamesJSON()")) as? String else { return [] }
+        return (try? JSONDecoder().decode([String].self, from: Data(json.utf8))) ?? []
+    }
+
     @MainActor
     private static func assignEditorBlockId(webView: WKWebView?, block: NoteBlock) async -> String? {
         guard let webView,
@@ -815,18 +835,18 @@ struct NoteDetailView: View {
 
     private static func insertBlockReference(_ pick: BlockReferenceSheet.Pick, webView: WKWebView?) {
         guard let webView else { return }
-        let noteId = javaScriptTemplateLiteralContent(pick.noteId)
-        let blockId = javaScriptTemplateLiteralContent(pick.blockId)
-        let script: String
         switch pick.kind {
         case .link:
-            let label = javaScriptTemplateLiteralContent("\(pick.noteTitle) - \(pick.excerpt)")
-            script = "window.editorBridge.insertBlockLink(`\(noteId)`, `\(blockId)`, `\(label)`);"
+            // A block, an anchor or a PDF page: the link carries whichever parameter points at it.
+            callEditorBridge(webView: webView, "insertPlaceLink", arguments: [
+                pick.noteId, pick.linkParams, "\(pick.noteTitle) - \(pick.excerpt)",
+            ])
         case .excerpt:
+            let noteId = javaScriptTemplateLiteralContent(pick.noteId)
+            let blockId = javaScriptTemplateLiteralContent(pick.blockId)
             let title = javaScriptTemplateLiteralContent(pick.noteTitle)
-            script = "window.editorBridge.insertBlockExcerpt(`\(noteId)`, `\(blockId)`, `\(title)`);"
+            webView.evaluateJavaScript("window.editorBridge.insertBlockExcerpt(`\(noteId)`, `\(blockId)`, `\(title)`);", completionHandler: nil)
         }
-        webView.evaluateJavaScript(script, completionHandler: nil)
     }
 
     private static func insertMediaEmbed(webView: WKWebView?, url: String) {
@@ -842,6 +862,21 @@ struct NoteDetailView: View {
         let boxEsc = javaScriptTemplateLiteralContent(boxSize)
         let script = "window.editorBridge.insertIncludeNote(`\(idEsc)`, `\(boxEsc)`, `\(titleEsc)`);"
         webView.evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    /// The menu of an aside's ⋯ button: where the box sits, its background colour, or taking it out.
+    private func showAsideMenu(pos: Int, position: String, color: String, rect: CGRect) {
+        guard let webView = editorWebView else { return }
+        AsideMenuPresenter.present(position: position, color: color, from: webView, rect: rect) { action in
+            switch action {
+            case .position(let value):
+                Self.callEditorBridge(webView: webView, "setAsidePosition", arguments: [pos, value])
+            case .color(let value):
+                Self.callEditorBridge(webView: webView, "setAsideColor", arguments: [pos, value])
+            case .remove:
+                Self.callEditorBridge(webView: webView, "removeAside", arguments: [pos])
+            }
+        }
     }
 
     /// Inserts a Trilium inline icon at the editor's frozen caret, with that glyph's CSS (the editor only styles the icons
@@ -1781,7 +1816,8 @@ struct NoteDetailView: View {
 
     /// Lands on the place a link was pointing at once this note can show it.
     private func consumePendingNoteJumpIfNeeded() {
-        guard let vm = viewModel, let note = vm.note, note.type == .text,
+        // A Markdown note's preview carries the ids of Trilium's block markers, so a link lands there too.
+        guard let vm = viewModel, let note = vm.note, note.type == .text || note.isMarkdown,
               !vm.isEditing, !vm.needsProtectedSession, !vm.isLoadingContent, vm.contentString != nil,
               let target = vm.consumePendingNoteJump()
         else { return }
@@ -2427,6 +2463,15 @@ struct NoteDetailView: View {
                 NoteTypePickerSheet(viewModel: vm)
                     .environment(appState)
             }
+            .modifier(HandwritingConversionAlerts(
+                isConfirming: $showConvertToHandwritingConfirm,
+                skipped: $handwritingConversionSkipped,
+                onConvert: {
+                    Task {
+                        if let skipped = await vm.convertToHandwriting(), skipped > 0 { handwritingConversionSkipped = skipped }
+                    }
+                }
+            ))
             .sheet(isPresented: $showNoteAIChat) {
                 if let note = vm.note {
                     NoteAIChatSheet(viewModel: vm, note: note) { noteId in
@@ -2966,6 +3011,17 @@ struct NoteDetailView: View {
             guard let source = vm.contentString else { return AnyView(EmptyView()) }
             return AnyView(MermaidNoteView(source: source))
         case .code, .markdown:
+            // A handwriting note is a code note by type; its JSON of pen strokes is never shown as code.
+            if note.isHandwriting {
+                return AnyView(HandwritingNoteView(
+                    note: note,
+                    json: vm.contentString,
+                    attachments: vm.attachments,
+                    attachmentsLoaded: vm.attachmentsLoaded,
+                    client: vm.client,
+                    viewModel: vm
+                ))
+            }
             guard let code = vm.contentString else { return AnyView(EmptyView()) }
             return AnyView(CodeNoteView(
                 content: code,
@@ -3445,8 +3501,12 @@ struct NoteDetailView: View {
                 onEditorBridgeRequest: { req in
                     switch req {
                     case .pickIncludeNote:
+                        includesOnlyPartOfNote = false
                         showIncludeNotePicker = true
+                    case .asideMenu(let pos, let position, let color, let rect):
+                        showAsideMenu(pos: pos, position: position, color: color, rect: rect)
                     case .pickBlockReference(let excerpt):
+                        blockReferenceStartNote = nil
                         blockReferenceKind = excerpt ? .excerpt : .link
                     case .pickMediaURL:
                         mediaURLDraft = ""
@@ -3527,6 +3587,7 @@ struct NoteDetailView: View {
                 hidesSaveButton: !showsEditorSaveButton(vm),
                 linkPreviews: vm.linkPreviewSupport,
                 contentBlocks: TriliumServerCompatibility.supportsContentBlocks(appState.serverAppInfo),
+                asides: TriliumServerCompatibility.supportsAsides(appState.serverAppInfo),
                 taskStates: TaskStateWebConfig.forNote(store: appState.taskStates, isMarkdown: false),
                 landscapeTyping: isLandscapeTyping,
                 onHoldsKeyboardChanged: { holds in
@@ -3607,7 +3668,13 @@ struct NoteDetailView: View {
                 Self.insertInlineIconInEditor(webView: editorWebView, iconClass: iconClass)
             }
         }
-        .sheet(isPresented: $showIncludeNotePicker) {
+        .sheet(isPresented: $showIncludeNotePicker, onDismiss: {
+            // A sheet can't open while another is closing: the block picker comes once the note picker is gone.
+            guard let note = pendingExcerptNote else { return }
+            pendingExcerptNote = nil
+            blockReferenceStartNote = note
+            blockReferenceKind = .excerpt
+        }) {
             NotePickerSheet(
                 excludeNoteId: activeNoteId,
                 navigationTitleOverride: String(
@@ -3616,9 +3683,24 @@ struct NoteDetailView: View {
                 ),
                 hidesEmbeddedTreeToolbar: true,
                 hidesEmbeddedTreeRootHeader: true,
-                hidesEmbeddedTreeTabsBar: true
+                hidesEmbeddedTreeTabsBar: true,
+                // Excerpts are a Trilium v0.107 embed: an older server would keep the whole note.
+                optionToggle: TriliumServerCompatibility.supportsContentBlocks(appState.serverAppInfo)
+                    ? NotePickerSheet.OptionToggle(
+                        title: String(localized: "Only Part of the Note", comment: "Include note picker: embed one heading or paragraph of the note"),
+                        footnote: String(
+                            localized: "After you choose the note, pick the heading or paragraph to show. Only that part appears here, and it stays up to date with the note.",
+                            comment: "Include note picker: what Only Part of the Note does"
+                        ),
+                        isOn: $includesOnlyPartOfNote
+                    )
+                    : nil
             ) { pickedId, pickedTitle in
-                Self.insertIncludeNoteInEditor(webView: editorWebView, noteId: pickedId, title: pickedTitle, boxSize: "medium")
+                if includesOnlyPartOfNote {
+                    pendingExcerptNote = (pickedId, pickedTitle)
+                } else {
+                    Self.insertIncludeNoteInEditor(webView: editorWebView, noteId: pickedId, title: pickedTitle, boxSize: "medium")
+                }
             }
             .environment(appState)
         }
@@ -3629,7 +3711,9 @@ struct NoteDetailView: View {
                 currentNoteTitle: vm.note?.title ?? "",
                 viewModel: vm,
                 readEditorBlocks: { await Self.editorBlockOutline(webView: editorWebView) },
+                readEditorAnchors: { await Self.editorAnchorNames(webView: editorWebView) },
                 assignEditorBlockId: { await Self.assignEditorBlockId(webView: editorWebView, block: $0) },
+                startNote: blockReferenceStartNote,
                 onPick: { Self.insertBlockReference($0, webView: editorWebView) }
             )
             .environment(appState)
@@ -5179,7 +5263,7 @@ struct NoteDetailView: View {
                 Text(String(localized: "Attachments", comment: "Note detail section"))
                     .font(.headline)
                 Spacer()
-                if !vm.attachments.userVisible.isEmpty {
+                if !vm.visibleAttachments.isEmpty {
                     Button {
                         showDeleteAllAttachmentsConfirm = true
                     } label: {
@@ -5198,17 +5282,46 @@ struct NoteDetailView: View {
             .padding(.horizontal)
             .padding(.top, 8)
 
-            if vm.attachments.userVisible.isEmpty {
+            if vm.visibleAttachments.isEmpty {
                 Text(String(localized: "No attachments", comment: "Attachments empty"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal)
             } else {
-                ForEach(vm.attachments.userVisible) { attachment in
+                ForEach(vm.visibleAttachments) { attachment in
                     AttachmentRow(attachment: attachment, viewModel: vm) { noteId, _ in
                         openLinkedNote(noteId)
                     }
                 }
+            }
+
+            // What Trilium made for itself, folded away as in Trilium's own list.
+            let madeByTrilium = vm.attachmentsMadeByTrilium
+            if !madeByTrilium.isEmpty {
+                DisclosureGroup(isExpanded: $showAttachmentsMadeByTrilium) {
+                    Text(String(
+                        localized: "Trilium keeps these for the note itself: pictures of link previews, view settings, the note's own preview. Remove All leaves them.",
+                        comment: "Attachments: what the Made by Trilium group holds"
+                    ))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 4)
+                    ForEach(madeByTrilium) { attachment in
+                        AttachmentRow(attachment: attachment, viewModel: vm) { noteId, _ in
+                            openLinkedNote(noteId)
+                        }
+                        .padding(.horizontal, -16)
+                    }
+                } label: {
+                    Text(String(
+                        format: String(localized: "Made by Trilium (%lld)", comment: "Attachments: the folded group of attachments Trilium made for itself; the number is how many"),
+                        madeByTrilium.count
+                    ))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal)
             }
         }
         .alert(
@@ -5225,7 +5338,7 @@ struct NoteDetailView: View {
         } message: {
             Text(
                 String(
-                    localized: "Delete all \(vm.attachments.userVisible.count) attachments from this note? This cannot be undone.",
+                    localized: "Delete all \(vm.visibleAttachments.count) attachments from this note? This cannot be undone.",
                     comment: "Delete-all attachments confirm message; count is substituted"
                 )
             )
@@ -5651,6 +5764,36 @@ struct NoteDetailView: View {
             }
         }
 
+        if vm.canConvertToHandwriting, canEditOnServer(vm) {
+            Button {
+                dismissNoteOverflowThen { showConvertToHandwritingConfirm = true }
+            } label: {
+                noteOverflowLabel(
+                    String(localized: "Convert to Handwriting Note…", comment: "Note overflow menu: make a canvas a handwriting note"),
+                    systemImage: "pencil.and.scribble"
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(vm.isEditing || vm.isSaving)
+        }
+
+        if vm.canAnnotatePDFByHand, canEditOnServer(vm) {
+            Button {
+                dismissNoteOverflowThen {
+                    Task {
+                        if let annotation = await vm.annotatePDFByHand() { openLinkedNote(annotation) }
+                    }
+                }
+            } label: {
+                noteOverflowLabel(
+                    String(localized: "Annotate by Hand", comment: "Note overflow menu: write on a PDF's pages in a handwriting note"),
+                    systemImage: "pencil.and.outline"
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(vm.isSaving)
+        }
+
         if showsNoteAIChat(vm, note: note) {
             Button {
                 dismissNoteOverflowThen { showNoteAIChat = true }
@@ -5947,7 +6090,8 @@ struct NoteDetailView: View {
     /// Chat with AI is offered on text and code notes (Markdown included) while Trilium's AI is on, as the
     /// note tools can read and edit those.
     private func showsNoteAIChat(_ vm: NoteDetailViewModel, note: NoteItem) -> Bool {
-        [.text, .code, .markdown].contains(note.type) && appState.showsAIEntryPoints && !vm.needsProtectedSession
+        [.text, .code, .markdown].contains(note.type) && !note.isHandwriting
+            && appState.showsAIEntryPoints && !vm.needsProtectedSession
     }
 
     /// Row height of the note ⋯ menu; with every item showing, the iPhone sheet still leaves the top of the screen clear.
@@ -6149,6 +6293,8 @@ struct NewNoteTypePicker: View {
     var supportsAIChat: Bool = false
     /// Trilium 0.106+: the Dashboard collection view.
     var supportsDashboard: Bool = false
+    /// Trilium 0.108+: handwriting notes.
+    var supportsHandwriting: Bool = false
     /// When `false`, the picker stays on Text and cannot be changed (share-import flow).
     var isEnabled: Bool = true
 
@@ -6160,6 +6306,9 @@ struct NewNoteTypePicker: View {
                     typeRow(.code)
                     typeRow(.markdown)
                     typeRow(.canvas)
+                    if supportsHandwriting {
+                        typeRow(.handwriting)
+                    }
                     typeRow(.mermaid)
                     typeRow(.mindMap)
                     if supportsSpreadsheet {
@@ -6225,6 +6374,11 @@ struct NewNoteTypePicker: View {
                 selection = .text
             }
         }
+        .onChange(of: supportsHandwriting) { _, supported in
+            if !supported, selection == .type(.handwriting) {
+                selection = .text
+            }
+        }
         .onChange(of: isEnabled) { _, enabled in
             if !enabled {
                 selection = .text
@@ -6272,7 +6426,8 @@ struct CreateChildNoteSheet: View {
                         supportsKanban: supportsKanbanNoteType,
                         supportsPresentation: supportsPresentationNoteType,
                         supportsAIChat: appState.showsAIEntryPoints,
-                        supportsDashboard: TriliumServerCompatibility.supportsDashboardView(appState.serverAppInfo)
+                        supportsDashboard: TriliumServerCompatibility.supportsDashboardView(appState.serverAppInfo),
+                        supportsHandwriting: TriliumServerCompatibility.supportsHandwriting(appState.serverAppInfo)
                     )
                 }
 
@@ -6510,3 +6665,43 @@ struct PendingReadScrollOffset {
     var offset: ReadScrollOffset
 }
 
+
+/// Asks before a canvas becomes a handwriting note, and tells what a conversion left out (Trilium's
+/// `convert_to_handwriting_warning` and `convert_to_handwriting_skipped`).
+private struct HandwritingConversionAlerts: ViewModifier {
+    @Binding var isConfirming: Bool
+    @Binding var skipped: Int?
+    var onConvert: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .alert(
+                String(localized: "Convert to a Handwriting Note?", comment: "Convert canvas to handwriting: confirmation title"),
+                isPresented: $isConfirming
+            ) {
+                Button(String(localized: "Convert", comment: "Convert canvas to handwriting: confirm"), action: onConvert)
+                Button(String(localized: "Cancel", comment: "Dismiss sheet"), role: .cancel) {}
+            } message: {
+                Text(String(
+                    localized: "The freehand strokes, the text and the images of the canvas are kept, with their colors and sizes. Shapes, lines and arrows become pictures, which can be moved but no longer edited. Every other element is removed, and text and images lose their rotation.\n\nA revision of the note is saved first, so the canvas can be restored.",
+                    comment: "Convert canvas to handwriting: what happens"
+                ))
+            }
+            .alert(
+                String(localized: "Converted to a Handwriting Note", comment: "Convert canvas to handwriting: done, with elements left out"),
+                isPresented: Binding(get: { skipped != nil }, set: { if !$0 { skipped = nil } })
+            ) {
+                Button(String(localized: "OK", comment: "Dismiss"), role: .cancel) {}
+            } message: {
+                Text(skipped == 1
+                    ? String(
+                        localized: "1 element that a handwriting note can't hold was left out. The revision saved before the conversion keeps the canvas as it was.",
+                        comment: "Convert canvas to handwriting: one element was left out"
+                    )
+                    : String(
+                        localized: "\(skipped ?? 0) elements that a handwriting note can't hold were left out. The revision saved before the conversion keeps the canvas as it was.",
+                        comment: "Convert canvas to handwriting: how many elements were left out"
+                    ))
+            }
+    }
+}

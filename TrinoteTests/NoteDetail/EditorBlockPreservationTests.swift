@@ -417,4 +417,115 @@ final class EditorBlockPreservationTests: XCTestCase {
         XCTAssertTrue(shown.contains("trinote-img://server/file"), shown)
         XCTAssertEqual(NoteDetailViewModel.undecorateLinkedImagesFromEditor(in: shown), plain)
     }
+    // MARK: - Trilium v0.108
+
+    func testAsidesSurviveInEveryPosition() async throws {
+        for position in ["left", "right", "wrap-left", "wrap-right"] {
+            try await assertSurvives(#"<aside data-position="\#(position)" style="background-color:#555555;--tn-background:#555555;--aside-width:12em;"><p>Set apart</p><ul><li><p>one</p></li><li><p>two</p></li></ul></aside>"#)
+        }
+    }
+
+    func testACentredAsideWithoutAStyleSurvives() async throws {
+        try await assertSurvives("<aside><p>Plain</p></aside>")
+    }
+
+    func testAnAsideKeepsItsBlockIdAndStaysApartFromAnAdmonition() async throws {
+        let out = try await roundTrip(#"<p>x</p><aside data-position="wrap-right" data-trilium-block-id="as1"><p>aside</p></aside><aside class="admonition note"><p>note</p></aside>"#)
+        XCTAssertTrue(out.contains(#"<aside data-trilium-block-id="as1" data-position="wrap-right"><p>aside</p></aside>"#), out)
+        XCTAssertTrue(out.contains(#"<aside class="admonition note"><p>note</p></aside>"#), out)
+    }
+
+    func testCollapsedHeadingsStayCollapsed() async throws {
+        let out = try await roundTrip(#"<p>intro</p><h2 data-trilium-collapsed="true">Folded</h2><p>hidden in Trilium</p><h3 data-trilium-collapsed="true" data-trilium-block-id="h3a">Deeper</h3><p>more</p><h2>Open</h2>"#)
+        XCTAssertTrue(out.contains(#"<h2 data-trilium-collapsed="true">Folded</h2>"#), out)
+        XCTAssertTrue(out.contains(#"data-trilium-collapsed="true""#) && out.contains(#"data-trilium-block-id="h3a""#), out)
+        XCTAssertTrue(out.contains("<h2>Open</h2>"), out)
+        XCTAssertEqual(occurrences(of: "data-trilium-collapsed", in: out), 2, out)
+        let edited = try await typeThenRead()
+        XCTAssertEqual(occurrences(of: "data-trilium-collapsed", in: edited), 2, edited)
+        XCTAssertTrue(edited.contains("<p>hidden in Trilium</p>"), edited)
+    }
+
+    func testHeadingOneStaysAHeading() async throws {
+        let out = try await roundTrip("<h1>Top</h1><p>text</p>")
+        XCTAssertTrue(out.contains("<h1>Top</h1>"), out)
+    }
+
+    func testTypingInsideAnAsideKeepsItsBoxAndBackspaceRemovesAnEmptiedOne() async throws {
+        _ = try await roundTrip(#"<p>before</p><aside data-position="wrap-right" style="--aside-width:12em;"><p></p></aside><p>after</p>"#)
+        // "before" is 8 positions; the aside opens at 8 and its empty line is at 10.
+        let typed = try await runCommands("editor.commands.setTextSelection(10); editor.commands.insertContent('note');")
+        XCTAssertTrue(typed.contains(#"<aside data-position="wrap-right" style="--aside-width:12em;"><p>note</p></aside>"#), typed)
+
+        _ = try await roundTrip(#"<p>before</p><aside data-position="wrap-right"><p></p></aside><p>after</p>"#)
+        let removed = try await runCommands("editor.commands.setTextSelection(10); editor.commands.keyboardShortcut('Backspace');")
+        XCTAssertFalse(removed.contains("<aside"), removed)
+        XCTAssertTrue(removed.contains("<p>before</p>") && removed.contains("<p>after</p>"), removed)
+    }
+
+    func testInsertingAnAsidePutsItBeforeTheLineSoTheLineWrapsAroundIt() async throws {
+        _ = try await roundTrip("<p>first</p><p>second</p>")
+        // The caret in "second" (the line opens at 7).
+        let out = try await runCommands("editor.commands.setTextSelection(10); editorBridge.insertAside(); editor.commands.insertContent('note');")
+        XCTAssertEqual(out, #"<p>first</p><aside data-position="wrap-right" style="background-color:#555555;--tn-background:#555555;"><p>note</p></aside><p>second</p>"#)
+    }
+
+    func testAnAsideReplacesAnEmptyLine() async throws {
+        _ = try await roundTrip("<p>first</p><p></p>")
+        let out = try await runCommands("editor.commands.setTextSelection(8); editorBridge.insertAside(); editor.commands.insertContent('x');")
+        XCTAssertEqual(occurrences(of: "<aside", in: out), 1, out)
+        XCTAssertTrue(out.contains("<p>x</p></aside>"), out)
+        XCTAssertFalse(out.contains("<p></p>"), out)
+    }
+
+    func testTheAsideMenuSetsPositionAndColourAndKeepsTheWidth() async throws {
+        _ = try await roundTrip(#"<p>a</p><aside data-position="wrap-right" style="background-color:#555555;--tn-background:#555555;--aside-width:12em;"><p>box</p></aside>"#)
+        // "a" takes 3 positions, so the aside is at 3.
+        let moved = try await runCommands("editorBridge.setAsidePosition(3, 'left'); editorBridge.setAsideColor(3, '#e64d4d');")
+        XCTAssertTrue(moved.contains(#"<aside data-position="left" style="--aside-width:12em;background-color:#e64d4d;--tn-background:#e64d4d;">"#), moved)
+
+        let centred = try await runCommands("editorBridge.setAsidePosition(3, ''); editorBridge.setAsideColor(3, '');")
+        XCTAssertTrue(centred.contains(#"<aside style="--aside-width:12em;"><p>box</p></aside>"#), centred)
+
+        let removed = try await runCommands("editorBridge.removeAside(3);")
+        XCTAssertFalse(removed.contains("<aside"), removed)
+        XCTAssertTrue(removed.contains("<p>a</p>"), removed)
+    }
+
+    func testTheToolbarOffersAnAsideOnlyOnceTheServerHasThem() async throws {
+        let before = try await call("return asideToolbarBtn.style.display;") as? String
+        XCTAssertEqual(before, "none")
+        let after = try await call("editorBridge.setAsideSupport(true); return asideToolbarBtn.style.display;") as? String
+        XCTAssertEqual(after, "")
+        let lit = try await call("""
+            editorBridge.setContent('<p>x</p><aside data-position="wrap-right"><p>in</p></aside>');
+            editor.commands.setTextSelection(5);
+            return asideToolbarBtn._isActive();
+            """) as? Bool
+        XCTAssertEqual(lit, true, "lit while the caret is in an aside")
+    }
+
+    func testLinksToAnAnchorAPageAndARange() async throws {
+        _ = try await roundTrip("<p>x</p>")
+        let out = try await runCommands("""
+            editorBridge.insertPlaceLink('n1', { bookmark: 'my anchor' }, 'A - my anchor');
+            editorBridge.insertPlaceLink('n2', { page: '3' }, 'B - Page 3');
+            editorBridge.insertPlaceLink('n3', { block: 'b1:b2' }, 'C - range');
+            editorBridge.insertBlockLink('n4', 'b9', 'D - block');
+            """)
+        XCTAssertTrue(out.contains(##"<a class="reference-link" href="#root/n1?bookmark=my%20anchor">A - my anchor</a>"##), out)
+        XCTAssertTrue(out.contains(##"<a class="reference-link" href="#root/n2?page=3">B - Page 3</a>"##), out)
+        XCTAssertTrue(out.contains(##"<a class="reference-link" href="#root/n3?block=b1:b2">C - range</a>"##), out)
+        XCTAssertTrue(out.contains(##"<a class="reference-link" href="#root/n4?block=b9">D - block</a>"##), out)
+    }
+
+    func testTheEditorListsItsAnchors() async throws {
+        _ = try await roundTrip(#"<p><a id="zeta"></a>one <a id="alpha"></a>two <a id="zeta"></a></p>"#)
+        let json = try await call("return editorBridge.anchorNamesJSON();") as? String
+        XCTAssertEqual(json, #"["alpha","zeta"]"#)
+    }
+
+    func testPageBreakSurvives() async throws {
+        try await assertSurvives(#"<div class="page-break" style="page-break-after:always;"><span style="display:none;">&nbsp;</span></div>"#)
+    }
 }

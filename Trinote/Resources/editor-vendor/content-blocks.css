@@ -20,6 +20,48 @@
   .trilium-multicolumn-layout > .trilium-multicolumn-column { grid-column: 1 / -1; }
 }
 
+/* Trilium v0.108 aside blocks (`aside.css` in Trilium's ckeditor5 package): content set apart in a box, placed by
+   `data-position`, with its width in `--aside-width` and its colour in the inline style. An admonition is an
+   `<aside>` too and keeps its own styling. */
+aside:not(.admonition) {
+  --_aside-width: var(--aside-width, 22em);
+  clear: both;
+  margin: 0.5em auto;
+  border-radius: 8px;
+  padding: 0.5em 1em;
+  box-sizing: border-box;
+  max-width: 100%;
+  width: var(--aside-width, auto);
+  font-size: 0.85em;
+  break-inside: avoid;
+}
+aside:not(.admonition) > :first-child { margin-top: 0; }
+aside:not(.admonition) > :last-child { margin-bottom: 0; }
+aside:not(.admonition)[data-position="left"] { margin-left: 0; margin-right: auto; width: var(--_aside-width); }
+aside:not(.admonition)[data-position="right"] { margin-left: auto; margin-right: 0; width: var(--_aside-width); }
+aside:not(.admonition):is([data-position="wrap-left"], [data-position="wrap-right"]) {
+  --_aside-wrap-gap: clamp(0px, 100% - var(--_aside-width), 2em);
+  clear: none;
+  margin-top: 0.25em;
+  width: var(--_aside-width);
+}
+aside:not(.admonition)[data-position="wrap-left"] { float: left; margin-left: 0; margin-right: var(--_aside-wrap-gap); }
+aside:not(.admonition)[data-position="wrap-right"] { float: right; margin-right: 0; margin-left: var(--_aside-wrap-gap); }
+/* Headings, code and lists keep to the space beside a wrapped aside instead of running under it. */
+:is(h1, h2, h3, h4, h5, h6, pre):has(~ aside:not(.admonition)),
+aside:not(.admonition) ~ :is(h1, h2, h3, h4, h5, h6, pre),
+aside:not(.admonition)[data-position="wrap-left"] ~ :is(ul, ol) { display: flow-root; }
+/* On a phone there's no room beside it: the aside takes the full width, as in Trilium's mobile layout. */
+@media (max-width: 600px) {
+  aside:not(.admonition),
+  aside:not(.admonition)[data-position] {
+    float: none;
+    clear: both;
+    margin: 0.5em 0;
+    width: auto;
+  }
+}
+
 .trilium-tabs { margin: 1em 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
 .trinote-tabs-bar {
   display: flex;

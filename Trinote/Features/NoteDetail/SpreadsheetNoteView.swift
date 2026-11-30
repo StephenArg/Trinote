@@ -8,6 +8,9 @@ import SwiftUI
 struct SpreadsheetNoteView: View {
     let json: String?
     var imageBytes: TriliumImageSchemeHandler.ByteProvider?
+    /// The header that says Edit opens the full editor. Off for a workbook that can't be edited here, such as an
+    /// Excel file note.
+    var showsEditHint = true
 
     @State private var fullScreenImage: FullScreenImagePayload?
 
@@ -23,7 +26,7 @@ struct SpreadsheetNoteView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
+            if showsEditHint { header }
 
             if let workbook = parsed {
                 SpreadsheetGridPreview(workbook: workbook, imageBytes: imageBytes)

@@ -472,5 +472,91 @@ final class MarkdownToNoteHTMLTests: XCTestCase {
         XCTAssertTrue(html.hasPrefix(#"<blockquote data-source-line="0">"#), html)
         XCTAssertEqual(html.components(separatedBy: "data-source-line").count - 1, 1, html)
     }
-}
 
+    // MARK: - Trilium v0.108 block markers
+
+    private func note(_ markdown: String) -> String {
+        MarkdownToNoteHTML.convert(markdown, options: .markdownNote(taskStates: TaskStateCatalog.defaults))
+    }
+
+    func testAMarkerAtTheEndOfALineMarksItsBlock() {
+        let html = note("""
+        # Title <a data-trilium-block-id="h1abc"></a>
+
+        A paragraph
+        on two lines <a data-trilium-block-id="p1abc"></a>
+
+        - first
+        - second <a data-trilium-block-id="li2abc"></a>
+        """)
+        XCTAssertTrue(html.contains(#"<h1 data-source-line="0" data-trilium-block-id="h1abc">Title</h1>"#), html)
+        XCTAssertTrue(html.contains(#"<p data-source-line="2" data-trilium-block-id="p1abc">A paragraph on two lines</p>"#), html)
+        XCTAssertTrue(html.contains(#"<li data-source-line="6" data-trilium-block-id="li2abc">"#), html)
+        XCTAssertFalse(html.contains("&lt;a"), "no marker shows as text: \(html)")
+    }
+
+    func testAMarkerOnItsOwnLineMarksTheNextBlock() {
+        let html = note("""
+        Intro
+
+        <a data-trilium-block-id="code1"></a>
+        ```
+        let x = 1
+        ```
+        """)
+        XCTAssertTrue(html.contains(#"<pre data-source-line="3" data-trilium-block-id="code1">"#), html)
+        XCTAssertTrue(html.contains(#"<p data-source-line="0">Intro</p>"#), html)
+        XCTAssertFalse(html.contains("&lt;a"), html)
+    }
+
+    func testAMarkerInATablesFirstCellMarksTheTable() {
+        let html = note("""
+        | A <a data-trilium-block-id="t1"></a> | B |
+        |---|---|
+        | 1 | 2 |
+        """)
+        XCTAssertEqual(html.components(separatedBy: #"data-trilium-block-id="t1""#).count - 1, 1, html)
+        XCTAssertFalse(html.contains("&lt;a"), html)
+        XCTAssertTrue(html.contains("<th>A</th>") || html.contains(">A</th>"), html)
+    }
+
+    func testEveryMarkerSpellingIsRead() {
+        for marker in [
+            #"<a data-trilium-block-id="x1"></a>"#,
+            #"<a data-trilium-block-id='x1'></a>"#,
+            #"<a data-trilium-block-id="x1"/>"#,
+            #"<a data-trilium-block-id="x1">"#,
+            #"<A DATA-TRILIUM-BLOCK-ID="x1"></A>"#,
+            #"<a  data-trilium-block-id = "x1" ></a>"#,
+        ] {
+            let html = note("Text \(marker)")
+            XCTAssertEqual(html, #"<p data-source-line="0" data-trilium-block-id="x1">Text</p>"#, marker)
+        }
+    }
+
+    func testAMarkerInsideAFenceIsCode() {
+        let html = note("""
+        ```html
+        <a data-trilium-block-id="x1"></a>
+        ```
+        """)
+        XCTAssertTrue(html.contains("&lt;a data-trilium-block-id"), html)
+        XCTAssertFalse(html.contains(#" data-trilium-block-id="x1""#), html)
+    }
+
+    func testARangeIdAndAnEmptyIdMarkNothing() {
+        let html = note(#"One <a data-trilium-block-id="a:b"></a> two <a data-trilium-block-id=""></a>"#)
+        XCTAssertFalse(html.contains("data-trilium-block-id"), html)
+        XCTAssertFalse(html.contains("&lt;a"), html)
+    }
+
+    func testOnlyAMarkdownNotesPreviewReadsMarkers() {
+        let html = MarkdownToNoteHTML.convert(#"Text <a data-trilium-block-id="x1"></a>"#, options: .preview)
+        XCTAssertFalse(html.contains(#" data-trilium-block-id="x1">"#), html)
+    }
+
+    func testMarkersAreStrippedForSearch() {
+        XCTAssertEqual(MarkdownBlockMarkers.stripping("# Title <a data-trilium-block-id=\"h1\"></a>\ntext"), "# Title\ntext")
+        XCTAssertEqual(MarkdownBlockMarkers.stripping("no markers"), "no markers")
+    }
+}

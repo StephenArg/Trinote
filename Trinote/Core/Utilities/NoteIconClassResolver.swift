@@ -37,7 +37,7 @@ enum NoteIconClassResolver {
 
     /// Trilium's `CANVAS_ATTACHMENT_MIME` and `MERMAID_ATTACHMENT_MIME`.
     static let fileMimeIconClasses: [String: String] = [
-        "application/vnd.excalidraw+json": "bx bx-pen",
+        "application/vnd.excalidraw+json": "bx bx-chalkboard",
         "text/vnd.mermaid": "bx bx-selection"
     ]
 

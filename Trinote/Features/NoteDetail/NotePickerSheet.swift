@@ -16,7 +16,16 @@ struct NotePickerSheet: View {
     var hidesEmbeddedTreeRootHeader: Bool = false
     /// Hides the open-note tab bar on the embedded tree (link-note picker).
     var hidesEmbeddedTreeTabsBar: Bool = false
+    /// A switch shown above the list for a choice about how the picked note is used (the Include picker's
+    /// "Add as Aside"). `nil` shows none.
+    var optionToggle: OptionToggle? = nil
     let onPick: (_ noteId: String, _ title: String) -> Void
+
+    struct OptionToggle {
+        let title: String
+        let footnote: String?
+        let isOn: Binding<Bool>
+    }
 
     @AppStorage("notePickerMode") private var modeRaw: String = PickerMode.search.rawValue
     @State private var searchViewModel: SearchViewModel?
@@ -52,6 +61,20 @@ struct NotePickerSheet: View {
                 .padding(.horizontal, 14)
                 .padding(.top, 8)
                 .padding(.bottom, 4)
+
+                if let optionToggle {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Toggle(optionToggle.title, isOn: optionToggle.isOn)
+                        if let footnote = optionToggle.footnote {
+                            Text(footnote)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
+                }
 
                 Group {
                     switch PickerMode(rawValue: modeRaw) ?? .search {

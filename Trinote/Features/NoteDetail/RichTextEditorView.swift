@@ -23,6 +23,9 @@ enum RichTextEditorBridgeRequest: Equatable {
     case pickMediaURL
     /// A note excerpt's ⋮ button. `raw` is the stored embed, `rect` the button in the web view.
     case excerptMenu(pos: Int, noteId: String, title: String, raw: String, canEdit: Bool, isExcerpt: Bool, rect: CGRect)
+    /// An aside's ⋯ button. `position` is its `data-position` ('' for centred), `color` its background colour
+    /// ('' for none), `rect` the button in the web view.
+    case asideMenu(pos: Int, position: String, color: String, rect: CGRect)
     /// Its blocks couldn't be opened, after the user turned on Editable.
     case excerptLoadFailed
     /// A link to a note (or to blocks of it) is to become an embed again; answered with `convertNoteLinkToEmbed`.
@@ -96,6 +99,8 @@ struct RichTextEditorView: UIViewRepresentable {
     var linkPreviews: LinkPreviewSupport = .none
     /// The server stores columns, tabs, block links and excerpts, so the Insert menu is offered.
     var contentBlocks: Bool = false
+    /// The server stores aside blocks (Trilium v0.108+), so the Insert menu offers one.
+    var asides: Bool = false
     /// The to-do task states the editor draws and offers, and what a tap sets.
     var taskStates: TaskStateWebConfig = .plain
     /// iPhone sideways with the on-screen keyboard up: one toolbar row with a Hide Keyboard button at its end.
@@ -210,6 +215,7 @@ struct RichTextEditorView: UIViewRepresentable {
         coordinator.syncSaveButtonHidden(hidesSaveButton)
         coordinator.syncLinkPreviews(linkPreviews)
         coordinator.syncContentBlocks(contentBlocks)
+        coordinator.syncAsides(asides)
         coordinator.syncTaskStates(taskStates)
         coordinator.onHoldsKeyboardChanged = onHoldsKeyboardChanged
         coordinator.syncLandscapeTyping(landscapeTyping)
@@ -332,6 +338,8 @@ struct RichTextEditorView: UIViewRepresentable {
         private var linkPreviews = LinkPreviewSupport.none
         private var contentBlocks = false
         private var appliedContentBlocks: Bool?
+        private var asides = false
+        private var appliedAsides: Bool?
         private var appliedLinkPreviews: LinkPreviewSupport?
         private var taskStates = TaskStateWebConfig.plain
         private var appliedTaskStates: TaskStateWebConfig?
@@ -411,6 +419,20 @@ struct RichTextEditorView: UIViewRepresentable {
             }
         }
 
+        func syncAsides(_ available: Bool) {
+            asides = available
+            guard appliedAsides != available else { return }
+            setAsides(available)
+        }
+
+        private func setAsides(_ available: Bool) {
+            guard editorReady, let webView else { return }
+            appliedAsides = available
+            webView.evaluateJavaScript("window.editorBridge.setAsideSupport(\(available))") { _, error in
+                if let error { Log.api.error("setAsideSupport failed: \(error)") }
+            }
+        }
+
         func syncTaskStates(_ config: TaskStateWebConfig) {
             taskStates = config
             guard appliedTaskStates != config else { return }
@@ -478,6 +500,7 @@ struct RichTextEditorView: UIViewRepresentable {
                 setSaveButtonHidden(hidesSaveButton)
                 setLinkPreviews(linkPreviews)
                 setContentBlocks(contentBlocks)
+                setAsides(asides)
                 setTaskStates(taskStates)
                 // A share-import attachment or photo inserted on load is an edit, so it mustn't end up in the
                 // baseline; nor may edits restored into a reloaded page.
@@ -640,6 +663,16 @@ struct RichTextEditorView: UIViewRepresentable {
                         let rect = CGRect(x: number("x"), y: number("y"), width: number("width"), height: number("height"))
                         DispatchQueue.main.async {
                             callback?(.excerptMenu(pos: pos, noteId: nid, title: title, raw: raw, canEdit: canEdit, isExcerpt: isExcerpt, rect: rect))
+                        }
+                    }
+                case "asideMenu":
+                    if let pos = (dict["pos"] as? NSNumber)?.intValue {
+                        func number(_ key: String) -> CGFloat { CGFloat((dict[key] as? NSNumber)?.doubleValue ?? 0) }
+                        let position = dict["position"] as? String ?? ""
+                        let color = dict["color"] as? String ?? ""
+                        let rect = CGRect(x: number("x"), y: number("y"), width: number("width"), height: number("height"))
+                        DispatchQueue.main.async {
+                            callback?(.asideMenu(pos: pos, position: position, color: color, rect: rect))
                         }
                     }
                 case "excerptLoadFailed":

@@ -358,7 +358,7 @@ final class ContentEmbedRenderingTests: XCTestCase {
     private let pageWaiter = PageWaiter()
     private let sink = MessageSink()
 
-    private func readingPage(_ body: String) async throws -> WKWebView {
+    private func readingPage(_ body: String, width: CGFloat = 390) async throws -> WKWebView {
         let controller = WKUserContentController()
         for name in ["heightUpdate", "noteLink", "noteJumpLink", "attachmentLink", "debugLog", "taskStateSet", "taskStateMenu",
                      "checkboxReorder", "checkboxDragScroll", "checkboxDragState", "collapsibleReorder", "collapsibleToggle",
@@ -367,7 +367,7 @@ final class ContentEmbedRenderingTests: XCTestCase {
         }
         let config = WKWebViewConfiguration()
         config.userContentController = controller
-        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 800), configuration: config)
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: width, height: 800), configuration: config)
         webView.navigationDelegate = pageWaiter
         let html = HTMLNoteWebView.wrapHTML(body, theme: HTMLThemeColors(lightText: "#000000", darkText: "#ffffff", lightLink: "#0000ff", darkLink: "#8888ff"))
         await withCheckedContinuation { continuation in
@@ -437,6 +437,57 @@ final class ContentEmbedRenderingTests: XCTestCase {
         _ = try await page.callAsyncJavaScript("document.getElementById('l').click();", contentWorld: .page)
         try await Task.sleep(for: .milliseconds(150))
         XCTAssertEqual(sink.messages.first { $0.name == "noteLink" }?.body as? String, "n2")
+    }
+
+    // MARK: Trilium v0.108 blocks
+
+    private static let wrappedAside = #"<aside data-position="wrap-right" style="background-color:#555555;--tn-background:#555555;--aside-width:12em;"><p>Set apart</p></aside><p>Text that wraps around the aside when there is room for it beside the box.</p>"#
+
+    func testAWrappedAsideFloatsBesideTheTextWhenThereIsRoom() async throws {
+        let page = try await readingPage(Self.wrappedAside, width: 820)
+        let result = try await page.callAsyncJavaScript("""
+            const aside = document.querySelector('aside');
+            const style = getComputedStyle(aside);
+            return [style.float, Math.round(aside.getBoundingClientRect().width), Math.round(12 * parseFloat(style.fontSize))];
+            """, contentWorld: .page) as? [Any]
+        XCTAssertEqual(result?[0] as? String, "right")
+        XCTAssertEqual(result?[1] as? Int, result?[2] as? Int, "as wide as its --aside-width")
+    }
+
+    func testAnAsideTakesTheFullWidthOnAPhone() async throws {
+        let page = try await readingPage(Self.wrappedAside)
+        let result = try await page.callAsyncJavaScript("""
+            const aside = document.querySelector('aside');
+            return [getComputedStyle(aside).float, aside.getBoundingClientRect().width > 300];
+            """, contentWorld: .page) as? [Any]
+        XCTAssertEqual(result?[0] as? String, "none")
+        XCTAssertEqual(result?[1] as? Bool, true)
+    }
+
+    func testAnAdmonitionKeepsItsOwnBox() async throws {
+        let page = try await readingPage(#"<aside class="admonition note"><p>Note</p></aside>"# + Self.wrappedAside, width: 820)
+        let float = try await page.callAsyncJavaScript("return getComputedStyle(document.querySelector('aside.admonition')).float;", contentWorld: .page) as? String
+        XCTAssertEqual(float, "none")
+    }
+
+    func testAPageBreakIsADashedLine() async throws {
+        let page = try await readingPage(#"<p>a</p><div class="page-break" style="page-break-after:always;"><span style="display:none;">&nbsp;</span></div><p>b</p>"#)
+        let style = try await page.callAsyncJavaScript("return getComputedStyle(document.querySelector('.page-break')).borderTopStyle;", contentWorld: .page) as? String
+        XCTAssertEqual(style, "dashed")
+    }
+
+    func testAColouredLinkPreviewShowsItsColours() async throws {
+        let page = try await readingPage(#"<p>See <span class="link-mention" data-url="https://example.com/" data-title="Example" style="background-color:rgb(255,230,100);color:rgb(200,30,30);--tn-background:rgb(255,230,100);--tn-color:rgb(200,30,30);"></span></p>"#)
+        let result = try await page.callAsyncJavaScript("""
+            const chip = document.querySelector('.link-mention a.link-embed-mention');
+            if (!chip) return null;
+            const own = getComputedStyle(chip);
+            const outer = getComputedStyle(chip.closest('.link-mention'));
+            return [own.backgroundColor, own.color === outer.color, outer.backgroundColor !== 'rgba(0, 0, 0, 0)'];
+            """, contentWorld: .page) as? [Any]
+        XCTAssertEqual(result?[0] as? String, "rgba(0, 0, 0, 0)", "the chip shows through to the preview's colour")
+        XCTAssertEqual(result?[1] as? Bool, true, "the title takes the preview's font colour")
+        XCTAssertEqual(result?[2] as? Bool, true)
     }
 
     // MARK: Video and audio

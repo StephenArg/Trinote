@@ -107,6 +107,7 @@ enum ContentEmbedHTML {
             || body.containsASCII("trilium-tabs")
             || body.containsASCII("language-mermaid")
             || body.containsASCII("--tn-")
+            || body.containsASCII("<aside")
     }
 
     static let blockSliceScript = bundleText(resource: "block-slice", extension: "js")

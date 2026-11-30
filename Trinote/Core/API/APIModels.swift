@@ -91,14 +91,14 @@ struct LinkPreviewMetadata: Codable, Equatable, Sendable {
 /// understand which quirks (new note types, schema changes) might not be fully handled yet.
 enum TriliumServerCompatibility {
     /// Highest `MAX_MIGRATION_VERSION` (`dbVersion`) the iOS client was tested against.
-    /// 242 as of v0.107.0 (240 from v0.105.0 through v0.106.0).
+    /// 242 as of v0.107.0 and still in v0.108.0 (240 from v0.105.0 through v0.106.0).
     static let testedMaxDbVersion: Int = 242
 
-    /// Highest `SYNC_VERSION` the iOS client was tested against. 41 as of v0.107.0.
+    /// Highest `SYNC_VERSION` the iOS client was tested against. 41 as of v0.107.0 and still in v0.108.0.
     static let testedMaxSyncVersion: Int = 41
 
     /// Human label used in the Settings banner when displaying the tested ceiling.
-    static let testedMaxAppVersion = "v0.107.0"
+    static let testedMaxAppVersion = "v0.108.0"
 
     /// Trilium release that introduced the `spreadsheet` note type (Univer Sheets).
     static let spreadsheetMinAppVersion = "0.103.0"
@@ -280,6 +280,41 @@ enum TriliumServerCompatibility {
     /// servers would only drop them, so the editor doesn't offer them.
     static func supportsContentBlocks(_ info: AppInfoResponse?) -> Bool {
         usesV0107Routes(info)
+    }
+
+    /// Trilium release that brought aside blocks, block markers in Markdown notes and the routes that list the places
+    /// inside a note a link can point at. Its sync and database versions are v0.107's, so only the app version tells.
+    static let v0108MinAppVersion = "0.108.0"
+
+    /// `true` when the server stores aside blocks (Trilium v0.108+). An older Trilium has no such block, so the editor
+    /// doesn't offer to insert one.
+    static func supportsAsides(_ info: AppInfoResponse?) -> Bool {
+        guard let info else { return false }
+        return isAppVersion(info.appVersion, atLeast: v0108MinAppVersion)
+    }
+
+    /// `true` when the server has handwriting notes (Trilium v0.108+): they can be made, and a note's type changed to
+    /// one. An older Trilium shows one as code.
+    static func supportsHandwriting(_ info: AppInfoResponse?) -> Bool {
+        supportsAsides(info)
+    }
+
+    /// `true` when the server lists and makes link targets (`GET` and `POST /api/notes/:id/references`, Trilium
+    /// v0.108+), which is how a heading of a Markdown note gets a link.
+    static func supportsReferenceTargets(_ info: AppInfoResponse?) -> Bool {
+        supportsAsides(info)
+    }
+
+    /// `true` when the server reads an Excel file note into spreadsheet JSON
+    /// (`GET /api/notes/:id/spreadsheet-workbook`, Trilium v0.108+).
+    static func supportsFileWorkbooks(_ info: AppInfoResponse?) -> Bool {
+        supportsAsides(info)
+    }
+
+    /// `true` when the server keeps a table of contents of Word, OpenDocument, EPUB and PDF file notes and marks
+    /// each heading in the document's preview (`/api/notes/:id/toc`, Trilium v0.108+).
+    static func supportsFileOutlines(_ info: AppInfoResponse?) -> Bool {
+        supportsAsides(info)
     }
 
     /// `true` when duplicating a note can leave its sub-notes out (`POST /api/notes/:id/duplicate/:parent` with
@@ -1205,5 +1240,78 @@ enum FlexJSON {
         if let a = any as? [String] { return a }
         if let a = any as? [Any] { return a.compactMap { $0 as? String } }
         return nil
+    }
+}
+
+// MARK: - Link targets (Trilium v0.108+)
+
+/// A place inside a note that a link can point at, as `GET /api/notes/:noteId/references` lists it (Trilium's
+/// `ReferenceTarget`): a heading or an anchor of a text or Markdown note.
+struct NoteReferenceTarget: Decodable, Equatable, Sendable {
+    /// `heading` or `anchor`.
+    let kind: String
+    /// Plain text, never HTML.
+    let title: String
+    /// For a heading, its depth: 2 for an `<h2>`.
+    let level: Int?
+    /// The link parameters that point at it, such as `["block": "eaJkN47U8kI4"]`. Without them the target needs a
+    /// reference first (`POST /api/notes/:noteId/references`).
+    let params: [String: String]?
+}
+
+/// The answer of `GET /api/notes/:noteId/references`.
+struct NoteReferencesResponse: Decodable, Equatable, Sendable {
+    /// In the order the lists show them, the targets of each kind together.
+    let targets: [NoteReferenceTarget]
+    /// The blob the targets were read from; sent back when a reference is made, so a note that changed since is refused.
+    let blobId: String?
+}
+
+// MARK: - File tables of contents (Trilium v0.108+)
+
+/// A heading of a file note's table of contents, as `GET /api/notes/:noteId/toc` lists it (Trilium's
+/// `TocOutlineHeading`). A PDF's heading also has the `page` it is on.
+struct FileTocHeading: Decodable, Equatable, Sendable {
+    let id: String
+    let title: String
+    /// 1 for the top level.
+    let level: Int
+    /// PDFs only: the page the heading is on, counted from 1.
+    let page: Int?
+    /// The link parameters that point at the heading (`["heading": id]`, plus `page` for a PDF). Absent for a heading
+    /// no link can reach, such as an EPUB entry that doesn't show in the preview.
+    let params: [String: String]?
+}
+
+/// The answer of `GET /api/notes/:noteId/toc` and of `POST /api/notes/:noteId/toc/build` (Trilium's
+/// `CachedTocResponse`). `status` is `ready` (a table of contents of the file as it is), `stale` (of an earlier
+/// version), `missing` (none read yet), `unreadable`, `unavailable` or `none` (not a file with one).
+struct FileTocResponse: Decodable, Equatable, Sendable {
+    let status: String
+    let blobId: String?
+    let headings: [FileTocHeading]?
+
+    var isReady: Bool { status == "ready" }
+    /// The server can read one but hasn't, or has only an older one: `POST …/toc/build` makes it.
+    var needsBuilding: Bool { status == "missing" || status == "stale" }
+}
+
+
+/// Trilium v0.108's answer to annotating a PDF by hand: the handwriting note, and whether it was made just now.
+struct AnnotatePDFResponse: Decodable, Equatable, Sendable {
+    let noteId: String
+    let created: Bool
+
+    enum CodingKeys: String, CodingKey { case noteId, created }
+
+    init(noteId: String, created: Bool) {
+        self.noteId = noteId
+        self.created = created
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        noteId = try container.decode(String.self, forKey: .noteId)
+        created = try container.decodeIfPresent(Bool.self, forKey: .created) ?? false
     }
 }

@@ -53,4 +53,17 @@ final class TriliumHashLinkNavigationTests: XCTestCase {
         XCTAssertEqual(parsed.jumpTarget, NoteJumpTarget(page: 7))
         XCTAssertNil(TriliumHashLinkNavigation.parse(href: "#root/b?page=0")?.jumpTarget)
     }
+
+    /// Trilium v0.108: a heading of a Word, OpenDocument or EPUB file, or of a PDF's outline (which names its page too).
+    func testParsesAHeadingOfAFile() throws {
+        let document = try XCTUnwrap(TriliumHashLinkNavigation.parse(href: "#root/abc/doc1?heading=0g4rrql09r8vb1"))
+        XCTAssertEqual(document.noteId, "doc1")
+        XCTAssertEqual(document.jumpTarget, NoteJumpTarget(heading: "0g4rrql09r8vb1"))
+
+        let pdf = try XCTUnwrap(TriliumHashLinkNavigation.parse(href: "#root/pdf1?page=5&heading=1fap9340fezpbk.2v2c0d46QE"))
+        XCTAssertEqual(pdf.jumpTarget, NoteJumpTarget(page: 5, heading: "1fap9340fezpbk.2v2c0d46QE"))
+
+        let bookmark = try XCTUnwrap(TriliumHashLinkNavigation.parse(href: "#root/doc1?bookmark=Appendix"))
+        XCTAssertEqual(bookmark.jumpTarget, NoteJumpTarget(bookmark: "Appendix"))
+    }
 }

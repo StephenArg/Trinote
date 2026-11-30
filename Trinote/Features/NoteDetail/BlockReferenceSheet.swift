@@ -182,7 +182,9 @@ enum NoteBlockOutline {
     }
 }
 
-/// Picks a heading or paragraph to link to or embed: from the open note, or from another one.
+/// Picks a place to link to or a part to embed: from the open note, or from another one. A link can point at a
+/// heading or paragraph of a text note, a named anchor, a heading of a Markdown note or a page of a PDF; an excerpt
+/// embeds a heading or paragraph of a text note.
 struct BlockReferenceSheet: View {
     enum Kind: String, Identifiable {
         case link, excerpt
@@ -193,14 +195,19 @@ struct BlockReferenceSheet: View {
         let kind: Kind
         let noteId: String
         let noteTitle: String
-        let blockId: String
+        /// What the link adds to the note's path: `["block": id]`, `["bookmark": name]` or `["page": "3"]`.
+        let linkParams: [String: String]
+        /// The picked place in words, for the link's text.
         let excerpt: String
+
+        /// The block an excerpt embeds.
+        var blockId: String { linkParams["block"] ?? "" }
     }
 
     private struct OtherNote {
         let noteId: String
         let title: String
-        let html: String
+        let listing: NoteDetailViewModel.LinkTargetListing
     }
 
     let kind: Kind
@@ -209,14 +216,18 @@ struct BlockReferenceSheet: View {
     let viewModel: NoteDetailViewModel
     /// The open note's blocks, from the editor, so edits not saved yet count.
     let readEditorBlocks: () async -> [NoteBlock]
+    /// The open note's named anchors, from the editor.
+    var readEditorAnchors: () async -> [String] = { [] }
     /// Gives a block of the open note an id in the editor; `nil` if it can't have one.
     let assignEditorBlockId: (NoteBlock) async -> String?
+    /// A note already chosen (from the Include picker): its blocks show at once instead of the note picker.
+    var startNote: (noteId: String, title: String)? = nil
     let onPick: (Pick) -> Void
 
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
     @State private var other: OtherNote?
-    @State private var blocks: [NoteBlock] = []
+    @State private var targets: [NoteLinkTarget] = []
     @State private var isLoading = true
     @State private var isWorking = false
     @State private var showNotePicker = false
@@ -228,7 +239,12 @@ struct BlockReferenceSheet: View {
             : String(localized: "Note Excerpt", comment: "Editor: embed part of another note")
     }
 
-    private var topLevel: Int { blocks.compactMap(\.headingLevel).min() ?? 1 }
+    private var topLevel: Int { targets.compactMap(\.headingLevel).min() ?? 1 }
+
+    /// The parts of the list that have something in them, in order.
+    private var groups: [NoteLinkTarget.Group] {
+        NoteLinkTarget.Group.allCases.filter { group in targets.contains { $0.group == group } }
+    }
 
     var body: some View {
         NavigationStack {
@@ -248,12 +264,16 @@ struct BlockReferenceSheet: View {
         }
         .disabled(isWorking)
         .task {
-            if kind == .excerpt {
+            if let startNote {
+                await loadOther(noteId: startNote.noteId, title: startNote.title)
+            } else if kind == .excerpt {
                 // A note can't embed itself, so an excerpt starts by choosing the note.
                 isLoading = false
                 showNotePicker = true
             } else {
-                blocks = await readEditorBlocks()
+                let blocks = await readEditorBlocks()
+                let anchors = await readEditorAnchors()
+                targets = NoteLinkTargets.text(blocks: blocks, anchors: anchors)
                 isLoading = false
             }
         }
@@ -278,49 +298,85 @@ struct BlockReferenceSheet: View {
     private var content: some View {
         if isLoading {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if blocks.isEmpty {
+        } else if targets.isEmpty {
             ContentUnavailableView(
                 other?.title ?? (kind == .link ? currentNoteTitle : title),
                 systemImage: "text.alignleft",
-                description: Text(String(localized: "This note has no headings or paragraphs to link to.", comment: "Block picker: nothing to choose"))
+                description: Text(other?.listing.emptyMessage
+                    ?? String(localized: "This note has no headings or paragraphs to link to.", comment: "Block picker: nothing to choose"))
             )
         } else {
-            List(blocks) { block in
-                Button {
-                    Task { await pick(block) }
-                } label: {
-                    Text(block.text)
-                        .font(block.headingLevel != nil ? .subheadline.weight(.semibold) : .subheadline)
-                        .foregroundStyle(block.headingLevel != nil ? Color.primary : Color.secondary)
-                        .lineLimit(2)
-                        .padding(.leading, CGFloat(((block.headingLevel ?? (topLevel + 1)) - topLevel)) * 14)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
+            List {
+                let shown = groups
+                ForEach(shown, id: \.self) { group in
+                    Section {
+                        ForEach(targets.filter { $0.group == group }) { target in
+                            Button {
+                                Task { await pick(target) }
+                            } label: {
+                                row(target)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    } header: {
+                        // One part needs no heading: the sheet's title and the note's name say what it is.
+                        if shown.count > 1 { Text(group.title) }
+                    }
                 }
-                .buttonStyle(.plain)
             }
             .listStyle(.plain)
+        }
+    }
+
+    @ViewBuilder
+    private func row(_ target: NoteLinkTarget) -> some View {
+        let isHeading = target.headingLevel != nil
+        HStack(spacing: 8) {
+            switch target.group {
+            case .anchors:
+                Image(systemName: "bookmark")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            case .pages:
+                Image(systemName: "doc")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            case .blocks, .outline:
+                EmptyView()
+            }
+            Text(target.text)
+                .font(isHeading ? .subheadline.weight(.semibold) : .subheadline)
+                .foregroundStyle(isHeading || target.group != .blocks ? Color.primary : Color.secondary)
+                .lineLimit(2)
+        }
+        .padding(.leading, indent(of: target))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    /// Headings step in by their depth; a paragraph sits one step inside the shallowest heading.
+    private func indent(of target: NoteLinkTarget) -> CGFloat {
+        switch target.group {
+        case .blocks: return CGFloat((target.headingLevel ?? (topLevel + 1)) - topLevel) * 14
+        case .outline: return CGFloat((target.headingLevel ?? topLevel) - topLevel) * 14
+        case .anchors, .pages: return 0
         }
     }
 
     private func loadOther(noteId: String, title: String) async {
         isLoading = true
         defer { isLoading = false }
-        let html = await viewModel.storedHTML(ofNote: noteId) ?? ""
-        other = OtherNote(noteId: noteId, title: title, html: html)
-        blocks = NoteBlockOutline.blocks(in: html)
+        let listing = await viewModel.linkTargets(ofNote: noteId, forExcerpt: kind == .excerpt)
+        other = OtherNote(noteId: noteId, title: title, listing: listing)
+        targets = listing.targets
     }
 
-    private func pick(_ block: NoteBlock) async {
+    private func pick(_ target: NoteLinkTarget) async {
         isWorking = true
         defer { isWorking = false }
-        let blockId: String?
-        if let other {
-            blockId = await viewModel.ensureBlockId(block, inNote: other.noteId, storedHTML: other.html)
-        } else {
-            blockId = await assignEditorBlockId(block)
-        }
-        guard let blockId else {
+        guard let params = await linkParams(for: target) else {
             showFailure = true
             return
         }
@@ -328,9 +384,31 @@ struct BlockReferenceSheet: View {
             kind: kind,
             noteId: other?.noteId ?? currentNoteId,
             noteTitle: other?.title ?? currentNoteTitle,
-            blockId: blockId,
-            excerpt: String(block.text.prefix(60))
+            linkParams: params,
+            excerpt: String(target.text.prefix(60))
         ))
         dismiss()
+    }
+
+    /// The link parameters of `target`, after giving it an id or a reference if it needs one. `nil` when that failed.
+    private func linkParams(for target: NoteLinkTarget) async -> [String: String]? {
+        if let ready = target.readyLinkParams { return ready }
+        switch target.source {
+        case .block(let block):
+            let blockId: String?
+            if let other {
+                blockId = await viewModel.ensureBlockId(block, inNote: other.noteId, storedHTML: other.listing.storedHTML ?? "")
+            } else {
+                blockId = await assignEditorBlockId(block)
+            }
+            return blockId.map { ["block": $0] }
+        case .listed(let kind, let index, _):
+            guard let other else { return nil }
+            return await viewModel.createLinkReference(
+                inNote: other.noteId, kind: kind, title: target.text, index: index, blobId: other.listing.blobId
+            )
+        case .anchor, .page:
+            return nil
+        }
     }
 }

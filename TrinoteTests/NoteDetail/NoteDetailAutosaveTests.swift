@@ -38,6 +38,22 @@ final class NoteDetailAutosaveTests: XCTestCase {
         return rows.first { $0.noteId == noteId }.map { String(decoding: $0.body, as: UTF8.self) }
     }
 
+    /// The note's edit button opens the handwriting editor for a handwriting note, never its JSON as code; saving
+    /// from that editor queues the note's new JSON like any other body.
+    func testAHandwritingNoteOpensItsOwnEditorAndSavesThroughTheQueue() async throws {
+        let vm = try await makeViewModel(type: .code, body: #"{"version":2,"paper":"ruled","layout":"pages","objects":[]}"#)
+        vm.note = NoteItem(from: TestFixtures.noteResponse(id: noteId, type: "code", mime: TriliumHandwriting.mime))
+        let requests = vm.handwritingEditRequest
+        vm.startEditing()
+        XCTAssertFalse(vm.isEditing)
+        XCTAssertEqual(vm.handwritingEditRequest, requests + 1)
+
+        let written = #"{"version":2,"paper":"ruled","layout":"pages","objects":[{"id":"a","w":3,"p":[10,10,128]}]}"#
+        vm.saveHandwritingContent(json: written, thumbnailSVG: "<svg/>")
+        XCTAssertEqual(queuedBody(), written)
+        XCTAssertEqual(vm.contentString, written)
+    }
+
     func testAutosaveQueuesTheBodyAndKeepsEditing() async throws {
         let vm = try await makeViewModel(type: .code, body: "original")
         vm.startEditing()

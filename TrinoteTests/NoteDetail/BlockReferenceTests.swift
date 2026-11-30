@@ -1,3 +1,4 @@
+import PDFKit
 import WebKit
 import XCTest
 @testable import Trinote
@@ -23,6 +24,96 @@ final class BlockReferenceTests: XCTestCase {
         XCTAssertEqual(blocks.map(\.text), ["héllo", "Título"])
         let updated = try XCTUnwrap(NoteBlockOutline.html(html, assigning: "ID1", atTagOffset: try XCTUnwrap(blocks[1].tagOffset)))
         XCTAssertEqual(updated, #"<p>héllo</p><!-- <p>not this</p> --><h1 data-trilium-block-id="ID1" class="a">Título</h1>"#)
+    }
+
+    // MARK: - Anchors, Markdown headings and PDF pages
+
+    func testAnchorsAreTheNamedLinksWithoutAnAddress() {
+        let html = ##"<p><a id="setup"></a>Text <a href="#root/x">link</a> <a name="legacy"></a><a id="Zed"></a><a id="setup"></a><a id="a&amp;b" class="x"></a><a href="https://x.test" id="not-this">x</a></p>"##
+        XCTAssertEqual(NoteAnchorOutline.names(in: html), ["a&b", "legacy", "setup", "Zed"])
+        XCTAssertEqual(NoteAnchorOutline.names(in: "<p>none</p>"), [])
+    }
+
+    func testATextNotesTargetsAreItsBlocksThenItsAnchors() {
+        let blocks = NoteBlockOutline.blocks(in: #"<h2 data-trilium-block-id="abc">Intro</h2><p>Body</p>"#)
+        let targets = NoteLinkTargets.text(blocks: blocks, anchors: ["top"])
+        XCTAssertEqual(targets.map(\.text), ["Intro", "Body", "top"])
+        XCTAssertEqual(targets.map(\.group), [.blocks, .blocks, .anchors])
+        XCTAssertEqual(targets[0].readyLinkParams, ["block": "abc"])
+        XCTAssertNil(targets[1].readyLinkParams, "a block without an id gets one when it's picked")
+        XCTAssertEqual(targets[2].readyLinkParams, ["bookmark": "top"])
+    }
+
+    func testListedTargetsCountByTheirOwnKind() {
+        let response = NoteReferencesResponse(
+            targets: [
+                NoteReferenceTarget(kind: "heading", title: "Setup", level: 2, params: nil),
+                NoteReferenceTarget(kind: "heading", title: "Use", level: 3, params: ["block": "b2"]),
+                NoteReferenceTarget(kind: "anchor", title: "top", level: nil, params: ["bookmark": "top"]),
+                NoteReferenceTarget(kind: "anchor", title: "unreachable", level: nil, params: nil),
+                NoteReferenceTarget(kind: "heading", title: "End", level: nil, params: nil),
+            ],
+            blobId: "blob1"
+        )
+        let targets = NoteLinkTargets.listed(response)
+        XCTAssertEqual(targets.map(\.text), ["Setup", "Use", "top", "End"])
+        XCTAssertEqual(targets.map(\.group), [.outline, .outline, .anchors, .outline])
+        XCTAssertEqual(targets.map(\.headingLevel), [2, 3, nil, 1])
+        XCTAssertEqual(targets[0].source, .listed(kind: "heading", index: 0, params: nil))
+        XCTAssertEqual(targets[3].source, .listed(kind: "heading", index: 2, params: nil), "the third heading, whatever lies between")
+        XCTAssertNil(targets[0].readyLinkParams)
+        XCTAssertEqual(targets[1].readyLinkParams, ["block": "b2"])
+    }
+
+    @MainActor
+    func testAPDFsTargetsAreItsOutlineThenItsPages() throws {
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 200, height: 300))
+        let data = renderer.pdfData { context in
+            for _ in 0..<3 { context.beginPage() }
+        }
+        let document = try XCTUnwrap(PDFDocument(data: data))
+        let root = PDFOutline()
+        let chapter = PDFOutline()
+        chapter.label = "Chapter 2"
+        chapter.destination = PDFDestination(page: try XCTUnwrap(document.page(at: 1)), at: .zero)
+        let section = PDFOutline()
+        section.label = "Section 2.1"
+        section.destination = PDFDestination(page: try XCTUnwrap(document.page(at: 2)), at: .zero)
+        chapter.insertChild(section, at: 0)
+        root.insertChild(chapter, at: 0)
+        document.outlineRoot = root
+
+        let targets = NoteLinkTargets.pdf(document)
+        XCTAssertEqual(targets.map(\.group), [.outline, .outline, .pages, .pages, .pages])
+        XCTAssertEqual(targets.prefix(2).map(\.text), ["Chapter 2", "Section 2.1"])
+        XCTAssertEqual(targets.prefix(2).map(\.headingLevel), [1, 2])
+        XCTAssertEqual(targets[0].readyLinkParams, ["page": "2"], "an outline entry links to its page")
+        XCTAssertEqual(targets[1].readyLinkParams, ["page": "3"])
+        XCTAssertEqual(targets.suffix(3).map(\.readyLinkParams), [["page": "1"], ["page": "2"], ["page": "3"]])
+    }
+
+    // MARK: - Asides
+
+    func testAsidesNeedTrilium0108() {
+        func info(_ version: String) -> AppInfoResponse {
+            AppInfoResponse(
+                appVersion: version, dbVersion: 242, syncVersion: 41, buildDate: "", buildRevision: "",
+                dataDirectory: nil, clipperProtocolVersion: nil, utcDateTime: nil
+            )
+        }
+        XCTAssertFalse(TriliumServerCompatibility.supportsAsides(nil))
+        XCTAssertFalse(TriliumServerCompatibility.supportsAsides(info("0.107.0")), "same sync and database versions as v0.108")
+        XCTAssertTrue(TriliumServerCompatibility.supportsAsides(info("0.108.0")))
+        XCTAssertTrue(TriliumServerCompatibility.supportsReferenceTargets(info("0.109.1")))
+    }
+
+    func testTheAsideMenuTicksTheColourItWrote() {
+        XCTAssertTrue(AsideOptions.isColor("#555555", swatch: "#555555"))
+        XCTAssertTrue(AsideOptions.isColor(" #E64D4D ", swatch: "#e64d4d"))
+        XCTAssertFalse(AsideOptions.isColor("rgb(85, 85, 85)", swatch: "#555555"))
+        XCTAssertFalse(AsideOptions.isColor("", swatch: "#555555"))
+        XCTAssertEqual(AsideOptions.breakPositions.map(\.value), ["left", "", "right"])
+        XCTAssertEqual(AsideOptions.wrapPositions.map(\.value), ["wrap-left", "wrap-right"])
     }
 
     func testNewIdsLookLikeTriliums() {

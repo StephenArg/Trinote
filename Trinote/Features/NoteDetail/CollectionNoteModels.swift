@@ -19,8 +19,18 @@ enum CollectionNoteModels {
         let hasChildren: Bool
         /// Trilium `#color`, for the card's `--custom-color`.
         let colorLabel: String?
+        /// The labels and relations a list row shows beside the title (Trilium v0.108's badges).
+        var badges: [AttributeBadge] = []
 
         var id: String { noteId }
+    }
+
+    /// A label or relation as a list row's badge: its name, and its value or the title of the note it points at.
+    struct AttributeBadge: Hashable, Sendable {
+        let isRelation: Bool
+        let name: String
+        /// `nil` for a label without a value and for a relation whose target isn't known.
+        let value: String?
     }
 
     /// What a card, row or widget shows under its header.
@@ -233,6 +243,73 @@ enum CollectionNoteModels {
         return childIds.filter { !images.contains($0) && (includeArchived || !isArchived($0)) }
     }
 
+    // MARK: List badges
+
+    /// Names Trilium never shows as a badge (`HIDDEN_ATTRIBUTES` in its `attribute_renderer.ts`).
+    static let hiddenBadgeNames: Set<String> = [
+        "originalFileName", "fileSize", "template", "inherit", "cssClass", "iconClass", "pageSize", "viewType",
+        "geolocation", "mapPosition", "docName", "webViewSrc", "archived", "clipType", "pageDescription", "pageAuthor",
+        "publishedDate", "modifiedDate",
+    ]
+
+    /// Relations and the label Trilium writes by itself for the links in a note's text (`isAutoLink`).
+    private static let autoLinkRelations: Set<String> = ["internalLink", "imageLink", "relationMapLink", "includeNoteLink"]
+    private static let autoLinkLabels: Set<String> = ["internalBookmark"]
+
+    /// More than a row can show: the strip is one line and clips what doesn't fit.
+    static let maxListBadges = 12
+
+    /// A promoted attribute definition (`#label:status="promoted,…"`): the attribute it defines, or `nil`.
+    private static func promotedDefinition(_ attribute: AttributeItem) -> (isRelation: Bool, name: String)? {
+        guard attribute.type == .label else { return nil }
+        let isRelation: Bool
+        let name: String
+        if attribute.name.hasPrefix("label:") {
+            (isRelation, name) = (false, String(attribute.name.dropFirst("label:".count)))
+        } else if attribute.name.hasPrefix("relation:") {
+            (isRelation, name) = (true, String(attribute.name.dropFirst("relation:".count)))
+        } else {
+            return nil
+        }
+        let isPromoted = attribute.value.split(separator: ",").contains { $0.trimmingCharacters(in: .whitespaces) == "promoted" }
+        return isPromoted && !name.isEmpty ? (isRelation, name) : nil
+    }
+
+    private static func isDefinition(_ attribute: AttributeItem) -> Bool {
+        attribute.type == .label && (attribute.name.hasPrefix("label:") || attribute.name.hasPrefix("relation:"))
+    }
+
+    /// The labels and relations a list row shows as badges, as Trilium picks them (`getNormalAttributes`): for a
+    /// note with promoted attributes, the ones their definitions cover; otherwise its own, without definitions, the
+    /// links Trilium records by itself and the names in `hiddenBadgeNames`. `inherited` is what reaches the note
+    /// from above (the definitions a collection hands down); `relationTitle` names a relation's target.
+    static func listBadges(
+        own: [AttributeItem],
+        inherited: [AttributeItem],
+        relationTitle: (String) -> String?
+    ) -> [AttributeBadge] {
+        let hidesPromoted = own.contains { $0.type == .label && $0.name == "hidePromotedAttributes" && isTruthyLabel($0.value) }
+        let definitions = hidesPromoted ? [] : (own + inherited).compactMap(promotedDefinition)
+        let shown: [AttributeItem]
+        if !definitions.isEmpty {
+            shown = (own + inherited.filter { !isDefinition($0) }).filter { attribute in
+                !isDefinition(attribute) && definitions.contains { $0.isRelation == (attribute.type == .relation) && $0.name == attribute.name }
+            }
+        } else {
+            shown = own.filter { attribute in
+                if isDefinition(attribute) || hiddenBadgeNames.contains(attribute.name) { return false }
+                return attribute.type == .relation ? !autoLinkRelations.contains(attribute.name) : !autoLinkLabels.contains(attribute.name)
+            }
+        }
+        return shown.prefix(maxListBadges).map { attribute in
+            if attribute.type == .relation {
+                return AttributeBadge(isRelation: true, name: attribute.name, value: relationTitle(attribute.value))
+            }
+            let value = attribute.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return AttributeBadge(isRelation: false, name: attribute.name, value: value.isEmpty ? nil : value)
+        }
+    }
+
     // MARK: Icons
 
     /// The Boxicons class a note type draws without an `#iconClass` (Trilium's `NOTE_TYPE_ICONS` and `getNoteIcon`).
@@ -247,7 +324,7 @@ enum CollectionNoteModels {
         case .noteMap: return "bx bxs-network-chart"
         case .relationMap: return "bx bx-shape-polygon"
         case .render: return "bx bx-extension"
-        case .canvas: return "bx bx-pen"
+        case .canvas: return "bx bx-chalkboard"
         case .webView: return "bx bx-globe-alt"
         case .shortcut, .launcher: return "bx bx-link"
         case .doc: return "bx bxs-file-doc"
@@ -257,6 +334,7 @@ enum CollectionNoteModels {
         case .mindMap: return "bx bx-sitemap"
         case .spreadsheet: return "bx bx-table"
         case .llmChat: return "bx bx-message-square-dots"
+        case .handwriting: return TriliumHandwriting.iconClass
         }
     }
 }

@@ -67,6 +67,63 @@ final class CollectionNoteHTMLBuilderTests: XCTestCase {
         XCTAssertTrue(html.contains("<a class=\"note-book-title\" href=\"#/c\">Title</a>"))
     }
 
+    // MARK: - Badges (Trilium v0.108)
+
+    private func attribute(_ type: AttributeItem.AttributeKind, _ name: String, _ value: String = "", inheritable: Bool = false) -> AttributeItem {
+        AttributeItem(attributeId: "\(type.rawValue)-\(name)-\(value)", noteId: "n", type: type, name: name, value: value, position: 0, isInheritable: inheritable)
+    }
+
+    func testAListRowShowsItsOwnLabelsAndRelationsAsBadges() {
+        let badges = M.listBadges(
+            own: [
+                attribute(.label, "status", "done"),
+                attribute(.label, "urgent"),
+                attribute(.relation, "author", "n9"),
+                attribute(.relation, "broken", "gone"),
+                // Never shown: Trilium's own names, definitions, and the links it records for the text.
+                attribute(.label, "iconClass", "bx bx-star"),
+                attribute(.label, "archived"),
+                attribute(.label, "label:status", "single,text"),
+                attribute(.relation, "internalLink", "n2"),
+                attribute(.relation, "template", "t1"),
+                attribute(.label, "internalBookmark", "x"),
+            ],
+            inherited: [attribute(.label, "fromAbove", "x")],
+            relationTitle: { $0 == "n9" ? "Ada" : nil }
+        )
+        XCTAssertEqual(badges, [
+            M.AttributeBadge(isRelation: false, name: "status", value: "done"),
+            M.AttributeBadge(isRelation: false, name: "urgent", value: nil),
+            M.AttributeBadge(isRelation: true, name: "author", value: "Ada"),
+            M.AttributeBadge(isRelation: true, name: "broken", value: nil),
+        ])
+    }
+
+    func testANoteWithPromotedAttributesShowsOnlyThose() {
+        let handedDown = [attribute(.label, "label:status", "promoted,single,text", inheritable: true), attribute(.label, "relation:owner", "promoted", inheritable: true)]
+        let own = [attribute(.label, "status", "open"), attribute(.label, "other", "x"), attribute(.relation, "owner", "n1"), attribute(.label, "iconClass", "bx bx-star")]
+        let badges = M.listBadges(own: own, inherited: handedDown, relationTitle: { _ in "Bo" })
+        XCTAssertEqual(badges.map(\.name), ["status", "owner"])
+        XCTAssertEqual(badges.map(\.value), ["open", "Bo"])
+
+        // `#hidePromotedAttributes` turns the promoted rule off, so the note's own attributes show again.
+        let hidden = M.listBadges(own: own + [attribute(.label, "hidePromotedAttributes")], inherited: handedDown, relationTitle: { _ in "Bo" })
+        XCTAssertEqual(hidden.map(\.name), ["status", "other", "owner", "hidePromotedAttributes"])
+    }
+
+    func testBadgesAreDrawnAfterTheTitleAndEscaped() {
+        var withBadges = child("a")
+        withBadges.badges = [
+            M.AttributeBadge(isRelation: false, name: "status", value: "<b>done</b>"),
+            M.AttributeBadge(isRelation: true, name: "author", value: nil),
+        ]
+        let html = B.list(rows: [M.ListRow(child: withBadges, level: 1), M.ListRow(child: child("c"), level: 1)])
+        XCTAssertTrue(html.contains(#"</a><span class="note-list-attributes"><span class="attribute-badge has-value"><span class="attribute-badge-key"><span class="tn-icon bx bx-hash"></span><span class="attribute-badge-name">status</span></span><span class="attribute-badge-value"><span>&lt;b&gt;done&lt;/b&gt;</span></span></span>"#), html)
+        XCTAssertTrue(html.contains(#"<span class="attribute-badge"><span class="attribute-badge-key"><span class="tn-icon bx bx-transfer"></span><span class="attribute-badge-name">author</span></span></span></span></h5>"#), html)
+        XCTAssertEqual(count("note-list-attributes", in: html), 1, "a row without attributes has no strip")
+        XCTAssertTrue(CollectionNoteWebStyles.css(forHTML: html).contains(".note-list-attributes"))
+    }
+
     func testListRowInnerIsWhatHydrationInserts() {
         let row = M.ListRow(child: child("a"), level: 1, isExpanded: true, isHydrated: true, body: .notDownloaded, children: [M.ListRow(child: child("b"), level: 2)])
         let inner = B.listRowInner(row)

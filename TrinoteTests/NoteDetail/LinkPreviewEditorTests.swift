@@ -128,6 +128,26 @@ final class LinkPreviewEditorTests: XCTestCase {
         XCTAssertEqual(out, html)
     }
 
+    /// Trilium v0.108 can colour a preview. A background colour used to turn the mention into a highlight, which
+    /// deleted it, and Trilium then erased the attachments it named.
+    func testAColouredMentionSurvivesTheEditor() async throws {
+        try await loadEditor()
+        let mention = #"<span class="link-mention" data-url="https://example.com/" data-embed-type="opengraph" data-title="Example" data-favicon="api/attachments/fav1/image/example.com.png" style="background-color:hsl(60,75%,60%);color:hsl(0,75%,60%);--tn-background:hsl(60,75%,60%);--tn-color:hsl(0,75%,60%);"></span>"#
+        let html = "<p>See \(mention) here.</p>"
+        let out = try await roundTrip(html)
+        XCTAssertEqual(out, html)
+        let again = try await roundTrip(out)
+        XCTAssertEqual(again, html)
+    }
+
+    func testAColouredCardKeepsItsStyle() async throws {
+        try await loadEditor()
+        let card = #"<section class="link-embed" data-url="https://example.com/post" data-embed-type="opengraph" data-title="A post" style="background-color:hsl(210,75%,60%);--tn-background:hsl(210,75%,60%);"></section>"#
+        let html = "<p>Before</p>\(card)<p>After</p>"
+        let out = try await roundTrip(html)
+        XCTAssertEqual(out, html)
+    }
+
     func testCardVideoAndTypelessBlockPreviewsSurviveTheEditor() async throws {
         try await loadEditor()
         let card = #"<section class="link-embed" data-url="https://example.com/post" data-embed-type="opengraph" data-title="A post" data-description="About things" data-favicon="api/attachments/fav1/image/example.com.png" data-site-name="Example" data-image="api/attachments/img1/image/example.com-post-1a2b3c4d.jpeg"></section>"#

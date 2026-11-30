@@ -340,3 +340,20 @@ figure.captioned-content-embed > figcaption { padding-top: 4px; font-size: 0.85e
   width: 14px;
   height: 14px;
 }
+
+/* ---------- Font colour and background colour (Trilium v0.108) ---------- */
+
+/* A preview coloured in Trilium carries the colours in its own inline style, with `--tn-color` / `--tn-background`
+   beside them for the adaptive colours. The chip and the card then show through to that colour. */
+span.link-mention[style*="--tn-color"] a.link-embed-mention { color: inherit; }
+section.link-embed[style*="--tn-color"] :is(.link-embed-card-description, .link-embed-card-url) {
+  color: color-mix(in srgb, currentColor 75%, transparent);
+}
+span.link-mention[style*="--tn-background"] {
+  border-radius: 4px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+span.link-mention[style*="--tn-background"] a.link-embed-mention,
+section.link-embed[style*="--tn-background"] .link-embed-card { background: transparent; }
+section.link-embed[style*="--tn-background"] { border-radius: 4px; }

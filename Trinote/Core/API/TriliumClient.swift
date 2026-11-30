@@ -47,6 +47,19 @@ protocol TriliumClientProtocol: Actor, Sendable {
     /// `GET /api/notes/:noteId/blocks?block=` (Trilium 0.107+): the HTML of the blocks a `block` reference points at,
     /// to edit apart from the rest of the note. Answers not found when they can't be edited apart.
     func getNoteBlocks(noteId: String, block: String) async throws -> String
+    /// The headings and anchors of a note that a link can point at (Trilium v0.108+).
+    func getNoteReferences(_ noteId: String) async throws -> NoteReferencesResponse
+    /// Gives the `index`-th target of `kind` a reference, unless it has one, and returns its link parameters
+    /// (Trilium v0.108+). The server writes the id into the note itself: a block marker in a Markdown note.
+    func createNoteReference(noteId: String, kind: String, title: String, index: Int, blobId: String?) async throws -> [String: String]
+    /// `POST /api/notes/:noteId/convert-to-handwriting` (Trilium v0.108+): makes a canvas note a handwriting note in
+    /// place, after saving a revision of the canvas. Returns how many elements a handwriting note can't hold and were
+    /// left out.
+    func convertNoteToHandwriting(_ noteId: String) async throws -> Int
+    /// `POST /api/notes/:noteId/annotate-pdf`, or `/api/attachments/:attachmentId/annotate-pdf` for a PDF attachment
+    /// (Trilium v0.108+): the handwriting note that annotates the PDF, made on the first call as a child of the note
+    /// that holds it, with a copy of the PDF under a sheet of each `[width, height]` in `sheets`.
+    func annotatePDF(noteId: String?, attachmentId: String?, sheets: [[Double]]) async throws -> AnnotatePDFResponse
     /// `PUT /api/notes/:noteId/blocks?block=`: replaces those blocks; the rest of the note stays byte for byte.
     func updateNoteBlocks(noteId: String, block: String, content: String) async throws
     /// `GET /api/stats/subtree-size/:noteId`: how many notes are under the note and how much their content weighs.
@@ -170,6 +183,14 @@ protocol TriliumClientProtocol: Actor, Sendable {
     func processAttachmentOCR(attachmentId: String, forceReprocess: Bool) async throws -> ProcessAttachmentOCRResponse
     /// `GET /api/notes/:id/office-preview` — Trilium 0.105+. Server-rendered HTML for Office / EPUB.
     func getNoteOfficePreview(_ noteId: String) async throws -> OfficePreviewResponse
+    /// `GET /api/notes/:id/toc` (Trilium 0.108+): the table of contents the server keeps of a PDF, Word, OpenDocument
+    /// or EPUB file note. Reads what is kept and never builds it.
+    func getNoteToc(_ noteId: String) async throws -> FileTocResponse
+    /// `POST /api/notes/:id/toc/build` (Trilium 0.108+): reads the file's table of contents and keeps it.
+    func buildNoteToc(_ noteId: String) async throws -> FileTocResponse
+    /// `GET /api/notes/:id/spreadsheet-workbook` (Trilium 0.108+): an Excel file note read into the JSON a
+    /// spreadsheet note stores (`{ version, workbook }`), for showing it as a grid. `.xlsx` only, up to 20 MB.
+    func getNoteSpreadsheetWorkbook(_ noteId: String) async throws -> String
     /// `GET /api/spreadsheet/:noteId/xlsx` (Trilium 0.106+): the spreadsheet as an Excel workbook, which the server
     /// renders from the note's stored content (not from edits still queued on the phone).
     func exportSpreadsheetXlsx(noteId: String) async throws -> Data
@@ -1234,6 +1255,41 @@ actor TriliumClient: TriliumClientProtocol {
         return blocks.content
     }
 
+    func getNoteReferences(_ noteId: String) async throws -> NoteReferencesResponse {
+        try await get("/api/notes/\(noteId)/references", csrf: false)
+    }
+
+    func createNoteReference(noteId: String, kind: String, title: String, index: Int, blobId: String?) async throws -> [String: String] {
+        struct Body: Encodable { let kind: String; let title: String; let index: Int; let blobId: String? }
+        struct Created: Decodable { let params: [String: String] }
+        let created: Created = try await postJSON(
+            "/api/notes/\(noteId)/references",
+            body: Body(kind: kind, title: title, index: index, blobId: blobId),
+            csrf: true
+        )
+        return created.params
+    }
+
+    func convertNoteToHandwriting(_ noteId: String) async throws -> Int {
+        struct Body: Encodable {}
+        struct Converted: Decodable { let skippedElements: Int? }
+        let converted: Converted = try await postJSON("/api/notes/\(noteId)/convert-to-handwriting", body: Body(), csrf: true)
+        return converted.skippedElements ?? 0
+    }
+
+    func annotatePDF(noteId: String?, attachmentId: String?, sheets: [[Double]]) async throws -> AnnotatePDFResponse {
+        struct Body: Encodable { let sheets: [[Double]] }
+        let path: String
+        if let attachmentId {
+            path = "/api/attachments/\(attachmentId)/annotate-pdf"
+        } else if let noteId {
+            path = "/api/notes/\(noteId)/annotate-pdf"
+        } else {
+            throw APIError.invalidURL
+        }
+        return try await postJSON(path, body: Body(sheets: sheets), csrf: true)
+    }
+
     func updateNoteBlocks(noteId: String, block: String, content: String) async throws {
         struct Body: Encodable { let content: String }
         var request = try buildRequest(path: "/api/notes/\(noteId)/blocks", method: "PUT", queryParams: ["block": block], csrf: true, jsonBody: true)
@@ -2146,6 +2202,26 @@ actor TriliumClient: TriliumClientProtocol {
 
     func getAttachmentOfficePreview(_ attachmentId: String) async throws -> OfficePreviewResponse {
         try await getOfficePreview(path: "/api/attachments/\(attachmentId)/office-preview")
+    }
+
+    func getNoteToc(_ noteId: String) async throws -> FileTocResponse {
+        try await get("/api/notes/\(noteId)/toc", csrf: false)
+    }
+
+    func buildNoteToc(_ noteId: String) async throws -> FileTocResponse {
+        struct Empty: Encodable {}
+        return try await postJSON("/api/notes/\(noteId)/toc/build", body: Empty(), csrf: true)
+    }
+
+    func getNoteSpreadsheetWorkbook(_ noteId: String) async throws -> String {
+        var request = try buildRequest(
+            path: "/api/notes/\(noteId)/spreadsheet-workbook", method: "GET", queryParams: nil, csrf: false, jsonBody: false
+        )
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.timeoutInterval = Self.officePreviewTimeout
+        let (data, response) = try await dataForLongRunningRequest(request, timeout: Self.officePreviewTimeout)
+        try validateResponse(response, data: data)
+        return String(decoding: data, as: UTF8.self)
     }
 
     private func getOfficePreview(path: String) async throws -> OfficePreviewResponse {

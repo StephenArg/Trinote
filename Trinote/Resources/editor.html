@@ -402,6 +402,18 @@ body.landscape-typing #toolbar-swap-sep { display: none; }
 .tiptap ul[data-type="taskList"] > li > div > p:first-child { margin-top: 0; }
 .tiptap ul[data-type="taskList"] > li > p:first-child { margin-top: 0; }
 /* Include-note embed: read-only card (matches read-only .trinote-include feel; not the linked note’s editor). */
+.tiptap .tn-page-break {
+  display: flex; align-items: center; justify-content: center; position: relative; clear: both;
+  margin: 12px 0; padding: 4px 0; user-select: none; cursor: default; -webkit-tap-highlight-color: transparent;
+}
+.tiptap .tn-page-break::before {
+  content: ''; position: absolute; left: 0; right: 0; top: 50%; border-top: 2px dashed var(--border);
+}
+.tiptap .tn-page-break__label {
+  position: relative; padding: 0 8px; background: var(--editor-bg); color: var(--placeholder);
+  font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase;
+}
+.tiptap .ProseMirror-selectednode.tn-page-break::before { border-top-color: #007aff; }
 .tiptap .tn-include-readonly {
   display: block; margin: 12px 0; border-radius: 10px; border: 1px solid var(--border);
   background: rgba(128,128,128,0.08); overflow: hidden; user-select: none;
@@ -509,6 +521,15 @@ body.landscape-typing #toolbar-swap-sep { display: none; }
 }
 .tiptap .tn-include-readonly-remove:active { opacity: 0.9; }
 /* Columns and tabs while editing: one framed block, with every column and tab open. */
+/* An aside being edited: a dashed edge so a box without a colour still shows, and its bar. */
+.tiptap aside:not(.admonition) { outline: 1px dashed var(--table-border); outline-offset: -1px; }
+.tiptap .tn-aside-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px;
+  font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; opacity: 0.7;
+  user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
+}
+.tiptap aside:not(.admonition) > .aside-content > :first-child { margin-top: 0; }
+.tiptap aside:not(.admonition) > .aside-content > :last-child { margin-bottom: 0; }
 .tiptap .tn-block-frame { margin: 12px 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
 .tiptap .tn-block-frame__bar {
   display: flex; align-items: center; gap: 4px; padding: 2px 4px 2px 10px;
@@ -1118,6 +1139,7 @@ const FigureImage = Image.extend({
         types: [
           'paragraph', 'heading', 'blockquote', 'horizontalRule', 'callout', 'collapsible', 'collapsibleSummary',
           'multicolumnLayout', 'multicolumnColumn', 'triliumTabs', 'triliumTab', 'triliumTabTitle', 'triliumTabPanel',
+          'trinoteAside',
         ],
         attributes: {
           blockId: {
@@ -1125,6 +1147,20 @@ const FigureImage = Image.extend({
             keepOnSplit: false,
             parseHTML: (el) => el.getAttribute('data-trilium-block-id'),
             renderHTML: (attrs) => attrs.blockId ? { 'data-trilium-block-id': attrs.blockId } : {},
+          },
+        },
+      },
+      {
+        // Trilium v0.108 collapsible headings save their state on the heading (`data-trilium-collapsed="true"`).
+        // This editor shows every section open; it only keeps the state, so a save here doesn't open a section
+        // that was collapsed in Trilium. A heading made by splitting one starts open.
+        types: ['heading'],
+        attributes: {
+          collapsed: {
+            default: null,
+            keepOnSplit: false,
+            parseHTML: (el) => el.getAttribute('data-trilium-collapsed') === 'true' ? 'true' : null,
+            renderHTML: (attrs) => attrs.collapsed ? { 'data-trilium-collapsed': 'true' } : {},
           },
         },
       },
@@ -1225,12 +1261,32 @@ const FigureImage = Image.extend({
   },
 });
 
+/* A style Trilium wrote is saved back letter for letter. ProseMirror sets `style` through the CSSOM, which rewrites it
+   (`#555555` comes back as `rgb(85, 85, 85)`, spaces move), so the nodes that only carry a stored style write it as
+   `data-trinote-style` and this turns it back into `style`. */
+const TRINOTE_STORED_STYLE = 'data-trinote-style';
+
+function trinoteRestoreStoredStyles(doc) {
+  doc.querySelectorAll('[' + TRINOTE_STORED_STYLE + ']').forEach(el => {
+    el.setAttribute('style', el.getAttribute(TRINOTE_STORED_STYLE));
+    el.removeAttribute(TRINOTE_STORED_STYLE);
+  });
+}
+
+/** A stored style as a node reads it: from the element as saved, or from this editor's own markup (copy and paste). */
+function trinoteStoredStyleOf(el) {
+  return el.getAttribute(TRINOTE_STORED_STYLE) || el.getAttribute('style');
+}
+
 /* Trilium v0.107 stores blocks this editor has no schema for: embeds as <figure class="include-note"> and embeds of
    kinds added later. ProseMirror would flatten them on the first edit, and the server then erases any attachment the
    body no longer names. So they are lifted out whole before parsing (`setContent`) and put back unchanged on save
    (`_serializeEditorContent`); in between they are atoms carrying the original markup. */
-const RAW_BLOCK_SELECTOR = 'figure.include-note, figure.captioned-content-embed, section[data-trilium-embed]';
-const RAW_BLOCK_HINT = /include-note|captioned-content-embed|data-trilium-embed/;
+/* A page break (`<div class="page-break" style="page-break-after:always"><span style="display:none">…`) is kept the
+   same way: the schema has no node for it, and its hidden span would become a paragraph. */
+const RAW_PAGE_BREAK_SELECTOR = 'div.page-break, div[style*="page-break-after"], div[style*="page-break-before"]';
+const RAW_BLOCK_SELECTOR = 'figure.include-note, figure.captioned-content-embed, section[data-trilium-embed], ' + RAW_PAGE_BREAK_SELECTOR;
+const RAW_BLOCK_HINT = /include-note|captioned-content-embed|data-trilium-embed|page-break/;
 
 function trinoteRawBlockOuterHTML(el) {
   const doc = document.implementation.createHTMLDocument('');
@@ -1239,6 +1295,7 @@ function trinoteRawBlockOuterHTML(el) {
 }
 
 function trinoteRawBlockKind(el) {
+  if (el.matches(RAW_PAGE_BREAK_SELECTOR)) return 'pageBreak';
   if (el.matches('figure.include-note')) return 'attachment';
   if (el.matches('figure.captioned-content-embed')) return 'media';
   return 'embed';
@@ -1316,6 +1373,23 @@ const TrinoteRawBlock = Image.extend({
   },
   addNodeView() {
     return ({ node, editor, getPos }) => {
+      if (node.attrs.kind === 'pageBreak') {
+        // A dashed line with its name, as Trilium draws it; selected by a tap and removed with Delete.
+        const line = document.createElement('div');
+        line.className = 'tn-page-break';
+        line.contentEditable = 'false';
+        const label = document.createElement('span');
+        label.className = 'tn-page-break__label';
+        label.textContent = 'Page break';
+        line.appendChild(label);
+        line.addEventListener('mousedown', (e) => {
+          const pos = typeof getPos === 'function' ? getPos() : null;
+          if (pos == null) return;
+          e.preventDefault();
+          editor.chain().focus().setNodeSelection(pos).run();
+        });
+        return { dom: line };
+      }
       const summary = trinoteRawBlockSummary(node.attrs.raw, node.attrs.kind);
       const root = document.createElement('div');
       root.className = 'tn-include-readonly';
@@ -1492,6 +1566,158 @@ function trinoteLayoutFrame(label, buttons) {
   dom.appendChild(bar);
   return { dom, bar };
 }
+
+/** The value of `name` in a stored inline style, or `null`. */
+function trinoteStoredStyleValue(style, name) {
+  let found = null;
+  String(style || '').split(';').forEach((declaration) => {
+    const colon = declaration.indexOf(':');
+    if (colon !== -1 && declaration.slice(0, colon).trim().toLowerCase() === name) found = declaration.slice(colon + 1).trim();
+  });
+  return found;
+}
+
+/** A stored inline style with `changes` applied: `{ name: value }`, a `null` value taking the property out. Every
+    other declaration keeps its text and its place, so a width Trilium wrote stays as it wrote it. */
+function trinoteStoredStyleWith(style, changes) {
+  const kept = [];
+  String(style || '').split(';').forEach((declaration) => {
+    const colon = declaration.indexOf(':');
+    if (colon === -1) return;
+    const name = declaration.slice(0, colon).trim().toLowerCase();
+    if (!name || Object.prototype.hasOwnProperty.call(changes, name)) return;
+    kept.push(declaration.trim());
+  });
+  Object.keys(changes).forEach((name) => { if (changes[name]) kept.push(name + ':' + changes[name]); });
+  return kept.length ? kept.join(';') + ';' : null;
+}
+
+/** Whether the server stores aside blocks (Trilium v0.108+), set by native (`setAsideSupport`). */
+let trinoteAsideSupport = false;
+/** Trilium's new aside: at the right with the text wrapped around it, in Dim grey (`DEFAULT_POSITION`, `DEFAULT_COLOR`). */
+const TRINOTE_NEW_ASIDE = { position: 'wrap-right', asideStyle: 'background-color:#555555;--tn-background:#555555;' };
+
+/** Inserts a new aside holding `children`. As in Trilium it goes before the block the caret is in, so that block wraps
+    around it; an empty line is replaced. With `enter`, the caret lands in its first line. */
+function trinoteInsertAside(children, enter) {
+  const { trinoteAside } = editor.schema.nodes;
+  const aside = trinoteAside.create(TRINOTE_NEW_ASIDE, children);
+  const { selection } = editor.state;
+  const { $from } = selection;
+  if (selection.empty && $from.depth >= 1 && $from.parent.isTextblock && $from.parent.content.size) {
+    const index = $from.index($from.depth - 1);
+    if ($from.node($from.depth - 1).canReplaceWith(index, index, trinoteAside)) {
+      const before = $from.before();
+      const tr = editor.state.tr.insert(before, aside);
+      // Into the aside's first line, or back to where the caret was, now after the aside.
+      const target = enter ? before + 2 : tr.mapping.map(selection.from);
+      tr.setSelection(selection.constructor.create(tr.doc, target)).scrollIntoView();
+      editor.view.dispatch(tr);
+      editor.view.focus();
+      return;
+    }
+  }
+  if (enter) trinoteInsertBlockAndEnter(aside, 2);
+  else editor.chain().focus().insertContent(aside.toJSON()).run();
+}
+
+/* Trilium v0.108 aside blocks: `<aside data-position="wrap-right" style="background-color:…;--tn-background:…;
+   --aside-width:…">` holding blocks, set apart in a box the text can wrap around. An admonition is an `<aside>` too,
+   with the `admonition` class, and stays Callout's. The position and the whole style are kept as stored: Trilium
+   reads the colour and the width back from that style. content-blocks.css draws it, here and in reading view. */
+const TrinoteAside = trinoteContainerNode({
+  name: 'trinoteAside',
+  group: 'block',
+  content: 'block+',
+  isolating: true,
+  defining: true,
+  addAttributes() {
+    return {
+      position: {
+        default: null,
+        parseHTML: (el) => el.getAttribute('data-position'),
+        renderHTML: (attrs) => attrs.position ? { 'data-position': attrs.position } : {},
+      },
+      asideStyle: {
+        default: null,
+        parseHTML: (el) => trinoteStoredStyleOf(el),
+        renderHTML: (attrs) => attrs.asideStyle ? { [TRINOTE_STORED_STYLE]: attrs.asideStyle } : {},
+      },
+    };
+  },
+  // Ahead of Callout's `aside` rule, which turns down anything that isn't an admonition.
+  parseHTML() {
+    return [{ tag: 'aside', priority: 60, getAttrs: (el) => el.classList.contains('admonition') ? false : null }];
+  },
+  renderHTML({ HTMLAttributes }) { return ['aside', HTMLAttributes, 0]; },
+  // The editing view applies the style for real; the saved markup carries it untouched (see `TRINOTE_STORED_STYLE`).
+  // Its slim bar names the box and holds the ⋯ button, whose menu (native) sets the position and colour or removes it.
+  addNodeView() {
+    return ({ node, getPos }) => {
+      let current = node;
+      const dom = document.createElement('aside');
+      const bar = document.createElement('div');
+      bar.className = 'tn-aside-bar';
+      bar.contentEditable = 'false';
+      const label = document.createElement('span');
+      label.textContent = 'Aside';
+      bar.appendChild(label);
+      const more = trinoteFrameButton('Aside options', '\u22EF', () => {
+        const pos = typeof getPos === 'function' ? getPos() : null;
+        if (pos == null) return;
+        const rect = more.getBoundingClientRect();
+        trinoteEditorRequest({
+          action: 'asideMenu', pos,
+          position: current.attrs.position || '',
+          color: trinoteStoredStyleValue(current.attrs.asideStyle, 'background-color') || '',
+          x: rect.left, y: rect.top, width: rect.width, height: rect.height,
+        });
+      });
+      bar.appendChild(more);
+      const content = document.createElement('div');
+      content.className = 'aside-content';
+      dom.appendChild(bar);
+      dom.appendChild(content);
+      const draw = () => {
+        dom.style.cssText = current.attrs.asideStyle || '';
+        if (current.attrs.position) dom.setAttribute('data-position', current.attrs.position);
+        else dom.removeAttribute('data-position');
+        if (current.attrs.blockId) dom.setAttribute('data-trilium-block-id', current.attrs.blockId);
+        else dom.removeAttribute('data-trilium-block-id');
+      };
+      draw();
+      let drawn = JSON.stringify(node.attrs);
+      return {
+        dom,
+        contentDOM: content,
+        update(updated) {
+          if (updated.type.name !== 'trinoteAside') return false;
+          current = updated;
+          const next = JSON.stringify(updated.attrs);
+          if (next !== drawn) { drawn = next; draw(); }
+          return true;
+        },
+        ignoreMutation: (mutation) => !content.contains(mutation.target),
+        stopEvent: (event) => bar.contains(event.target),
+      };
+    };
+  },
+  addKeyboardShortcuts() {
+    return {
+      Enter: () => trinoteLeaveContainerOnEmptyLastLine(this.editor, 'trinoteAside', 1),
+      // Backspace in an aside left with one empty line removes the aside, so an emptied box can be taken away.
+      Backspace: () => {
+        const { selection } = this.editor.state;
+        const { $from } = selection;
+        if (!selection.empty || $from.depth < 2 || $from.parent.type.name !== 'paragraph' || $from.parent.content.size) return false;
+        const aside = $from.node($from.depth - 1);
+        if (aside.type.name !== 'trinoteAside' || aside.childCount !== 1) return false;
+        const pos = $from.before($from.depth - 1);
+        return this.editor.chain().deleteRange({ from: pos, to: pos + aside.nodeSize }).run();
+      },
+    };
+  },
+});
 
 const MultiColumnColumn = trinoteContainerNode({
   name: 'multicolumnColumn',
@@ -2477,7 +2703,14 @@ function isLinkPreviewNode(node) {
   return !!node && (node.type.name === 'linkMention' || node.type.name === 'linkEmbed');
 }
 
+/** The stored `style` of a link preview: the font and background colour Trilium v0.108 can give one. */
+function linkPreviewStoredStyle(node) {
+  if (node.type.name === 'linkMention') return node.attrs.previewStyle || '';
+  return (node.attrs.extraAttrs && node.attrs.extraAttrs.style) || '';
+}
+
 function drawLinkPreviewNodeView(dom, node, block) {
+  dom.style.cssText = linkPreviewStoredStyle(node);
   const data = Object.assign({}, node.attrs);
   if (!data.url) {
     dom.innerHTML = '<span class="tn-link-preview-empty">Link preview</span>';
@@ -2525,14 +2758,22 @@ const LinkMention = Image.extend({
   atom: true,
   draggable: false,
   selectable: true,
-  addAttributes() { return linkPreviewAttributeSpecs(); },
+  addAttributes() {
+    return {
+      ...linkPreviewAttributeSpecs(),
+      // The font and background colour of a preview coloured in Trilium v0.108, kept as stored.
+      previewStyle: { default: null, rendered: false, parseHTML: (el) => trinoteStoredStyleOf(el) },
+    };
+  },
   parseHTML() {
     // Ahead of TextStyle's span rule. Also matches Trilium's editing markup (copied from the desktop app), whose
     // drawn children an atom ignores.
     return [{ tag: 'span.link-mention', priority: 100 }];
   },
   renderHTML({ node }) {
-    return ['span', linkPreviewStoredAttributes('link-mention', node.attrs)];
+    const attributes = linkPreviewStoredAttributes('link-mention', node.attrs);
+    if (node.attrs.previewStyle) attributes[TRINOTE_STORED_STYLE] = node.attrs.previewStyle;
+    return ['span', attributes];
   },
   addNodeView() { return makeLinkPreviewNodeView('linkMention', false); },
   // Image's `setImage` command and `![alt](src)` input rule would otherwise insert previews.
@@ -2557,9 +2798,11 @@ const LinkEmbed = Image.extend({
         default: null,
         rendered: false,
         parseHTML: (el) => {
-          const known = new Set(['class', ...trinoteLinkPreview.ATTRIBUTES.map(([, name]) => name)]);
+          const known = new Set(['class', TRINOTE_STORED_STYLE, ...trinoteLinkPreview.ATTRIBUTES.map(([, name]) => name)]);
           const extra = {};
           Array.from(el.attributes).forEach((a) => { if (!known.has(a.name)) extra[a.name] = a.value; });
+          const style = trinoteStoredStyleOf(el);
+          if (style) extra.style = style;
           return Object.keys(extra).length ? extra : null;
         },
       },
@@ -2570,7 +2813,11 @@ const LinkEmbed = Image.extend({
     return [{ tag: 'section.link-embed', priority: 100 }];
   },
   renderHTML({ node }) {
-    return ['section', { ...linkPreviewStoredAttributes('link-embed', node.attrs), ...(node.attrs.extraAttrs || {}) }];
+    // Its size and colours are a stored style, written back as it was (see `TRINOTE_STORED_STYLE`).
+    const { style, ...extra } = node.attrs.extraAttrs || {};
+    const attributes = { ...linkPreviewStoredAttributes('link-embed', node.attrs), ...extra };
+    if (style) attributes[TRINOTE_STORED_STYLE] = style;
+    return ['section', attributes];
   },
   addNodeView() { return makeLinkPreviewNodeView('linkEmbed', true); },
   addCommands() { return {}; },
@@ -3094,6 +3341,7 @@ const editorExtensions = [
   IncludeNote,
   TrinoteExcerptEdit,
   TrinoteRawBlock,
+  TrinoteAside,
   MultiColumnLayout,
   MultiColumnColumn,
   TriliumTabs,
@@ -6838,6 +7086,17 @@ makeLinkToolbar();
 btn('Include', '<span style="font-weight:800;font-size:14px;line-height:1">⊕</span>', () => {
   try { window.webkit.messageHandlers.editorRequest.postMessage({ action: 'pickIncludeNote' }); } catch(e) {}
 }, () => editor.isActive('includeNote') && !trinoteIsExcerptNode(editor.state.selection.node));
+/* Trilium v0.108's aside: a box set apart from the text. Hidden until native says the server stores them
+   (`setAsideSupport`); lit while the caret is in one. */
+const ASIDE_TOOLBAR_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h7M3 10h7M3 14h7M3 18h18"/><rect x="13.5" y="4.5" width="7.5" height="10" rx="1.5" fill="currentColor" fill-opacity="0.18"/></svg>';
+const asideToolbarBtn = btn('Aside', ASIDE_TOOLBAR_SVG, () => window.editorBridge.insertAside(), () => {
+  const { $from } = editor.state.selection;
+  for (let depth = $from.depth; depth > 0; depth -= 1) {
+    if ($from.node(depth).type.name === 'trinoteAside') return true;
+  }
+  return false;
+});
+asideToolbarBtn.style.display = 'none';
 // The native icon picker blurs the editor, so the caret is frozen first (as for Image) and the icon lands there.
 const inlineIconToolbarBtn = btn('Icon', INLINE_ICON_TOOLBAR_SVG, () => {
   inlineIconReplacePos = null;
@@ -7193,6 +7452,9 @@ function migrateCkColorMarkupForTiptap(doc) {
   const spans = Array.from(body.querySelectorAll('span[style]')).reverse();
   spans.forEach(span => {
     if (!span.parentNode) return;
+    // A link preview coloured in Trilium v0.108 is an empty span that carries everything in its attributes:
+    // rewritten as a highlight it would be gone, and Trilium would erase its favicon and cover attachments.
+    if (span.classList.contains('link-mention')) return;
     const style = span.getAttribute('style') || '';
     const bgMatch = style.match(/background-color\s*:\s*([^;]+)/i);
     if (!bgMatch) return;
@@ -7369,6 +7631,7 @@ function tiptapToCk(html) {
   if (!html) return html;
   const doc = new DOMParser().parseFromString(html, 'text/html');
 
+  trinoteRestoreStoredStyles(doc);
   normalizeCalloutsForTrilium(doc);
   normalizeCollapsiblesForTrilium(doc);
   tiptapMarkToCkSpans(doc);
@@ -7858,6 +8121,37 @@ window.editorBridge = {
     // Whole included notes stored as Editable open now: when the note loaded, it wasn't known that they could.
     if (learned && _hasLoadedContent) trinoteEnterEditableExcerpts();
   },
+  /** Native: whether the server stores aside blocks (Trilium v0.108+), which is what Insert → Aside adds. */
+  setAsideSupport(available) {
+    trinoteAsideSupport = !!available;
+    asideToolbarBtn.style.display = available ? '' : 'none';
+  },
+  /** A new aside with an empty line, the caret in it. */
+  insertAside() {
+    trinoteInsertAside(editor.schema.nodes.paragraph.create(), true);
+    try { _postContentChanged(); } catch (e) {}
+  },
+  /** From the aside's menu: where it sits. `''` or `'center'` is the middle, which is saved as no position. */
+  setAsidePosition(pos, position) {
+    const node = editor.state.doc.nodeAt(pos);
+    if (!node || node.type.name !== 'trinoteAside') return;
+    const value = ['left', 'right', 'wrap-left', 'wrap-right'].indexOf(position) !== -1 ? position : null;
+    editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, position: value }));
+  },
+  /** From the aside's menu: its background colour, `''` for none. The rest of its stored style stays as it was. */
+  setAsideColor(pos, color) {
+    const node = editor.state.doc.nodeAt(pos);
+    if (!node || node.type.name !== 'trinoteAside') return;
+    const value = (color || '').trim() || null;
+    const style = trinoteStoredStyleWith(node.attrs.asideStyle, { 'background-color': value, '--tn-background': value });
+    editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, asideStyle: style }));
+  },
+  /** From the aside's menu: takes the aside out, with what it holds. */
+  removeAside(pos) {
+    const node = editor.state.doc.nodeAt(pos);
+    if (!node || node.type.name !== 'trinoteAside') return;
+    editor.view.dispatch(editor.state.tr.delete(pos, pos + node.nodeSize));
+  },
   /** The ⋮ menu closed: the embed it was for is no longer outlined. */
   embedMenuClosed() { trinoteClearEmbedMenuTarget(); },
   /** A layout with `count` equal columns at the selection, which moves into the first column as on desktop. */
@@ -7903,10 +8197,33 @@ window.editorBridge = {
     editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, blockId: id }));
     return id;
   },
+  /** The note's named anchors, for the block picker: each name once, sorted as Trilium lists them. */
+  anchorNamesJSON() {
+    const names = new Set();
+    editor.state.doc.descendants((node) => {
+      if (node.type.name === 'triliumAnchor' && node.attrs.anchorId) names.add(node.attrs.anchorId);
+    });
+    return JSON.stringify(Array.from(names).sort((a, b) => a.localeCompare(b)));
+  },
   insertBlockLink(noteId, blockId, label) {
+    this.insertPlaceLink(noteId, { block: blockId }, label);
+  },
+  /**
+   * A link to a place inside a note. `params` holds what points at it, written in Trilium's order
+   * (`LINK_TARGET_PARAMS`): `block` (an id, or `start:end`), `bookmark` (an anchor), `page` (of a PDF).
+   */
+  insertPlaceLink(noteId, params, label) {
+    const query = ['block', 'bookmark', 'page', 'annotation', 'heading']
+      .filter((name) => params && params[name] != null && String(params[name]) !== '')
+      .map((name) => {
+        const value = String(params[name]);
+        // A range keeps its colon, as Trilium's `encodeBlockParameter` writes it.
+        return name + '=' + (name === 'block' ? value.split(':').map(encodeURIComponent).join(':') : encodeURIComponent(value));
+      });
+    if (!query.length) return;
     const link = document.createElement('a');
     link.className = 'reference-link';
-    link.setAttribute('href', '#root/' + noteId + '?block=' + blockId.split(':').map(encodeURIComponent).join(':'));
+    link.setAttribute('href', '#root/' + noteId + '?' + query.join('&'));
     link.textContent = label;
     editor.chain().focus().insertContent(link.outerHTML + ' ').run();
   },

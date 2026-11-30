@@ -1187,6 +1187,9 @@ final class PersistenceManager {
         )
         if let resolved { return resolved }
         let cachedNote = try? fetchCachedNote(id: noteId, serverProfileId: serverProfileId)
+        if TriliumHandwriting.isHandwriting(serverType: cachedNote?.noteType, mime: cachedNote?.mime) {
+            return TriliumHandwriting.iconClass
+        }
         let isTextNote = cachedNote?.noteType == NoteType.text.rawValue
         let fileMime = cachedNote?.noteType == NoteType.file.rawValue ? cachedNote?.mime : nil
         return NoteIconClassResolver.defaultIconClass(isTextNote: isTextNote, fileMime: fileMime) { name in

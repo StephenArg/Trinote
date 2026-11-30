@@ -460,6 +460,40 @@ actor MockTriliumClient: TriliumClientProtocol {
     func setNoteBlocks(_ html: String) { noteBlocksResult = .success(html) }
     func delayNoteBlocksUpdate(of block: String, nanoseconds: UInt64) { updateNoteBlocksDelays[block] = nanoseconds }
 
+    var noteReferences: [String: NoteReferencesResponse] = [:]
+    var createdReferenceParams: [String: String] = ["block": "newBlockId1"]
+    var createNoteReferenceCalls: [(noteId: String, kind: String, title: String, index: Int, blobId: String?)] = []
+    var createNoteReferenceFails = false
+    func setNoteReferences(_ response: NoteReferencesResponse, for noteId: String) { noteReferences[noteId] = response }
+    func failNoteReferenceCreation() { createNoteReferenceFails = true }
+
+    func getNoteReferences(_ noteId: String) async throws -> NoteReferencesResponse {
+        guard let response = noteReferences[noteId] else { throw APIError.notFound("references") }
+        return response
+    }
+
+    func createNoteReference(noteId: String, kind: String, title: String, index: Int, blobId: String?) async throws -> [String: String] {
+        if createNoteReferenceFails { throw URLError(.notConnectedToInternet) }
+        createNoteReferenceCalls.append((noteId, kind, title, index, blobId))
+        return createdReferenceParams
+    }
+
+    var convertToHandwritingCalls: [String] = []
+    var convertToHandwritingSkipped = 0
+    var annotatePDFCalls: [(noteId: String?, attachmentId: String?, sheets: [[Double]])] = []
+    var annotatePDFResult = AnnotatePDFResponse(noteId: "annotation1", created: true)
+    func setConvertToHandwritingSkipped(_ count: Int) { convertToHandwritingSkipped = count }
+
+    func convertNoteToHandwriting(_ noteId: String) async throws -> Int {
+        convertToHandwritingCalls.append(noteId)
+        return convertToHandwritingSkipped
+    }
+
+    func annotatePDF(noteId: String?, attachmentId: String?, sheets: [[Double]]) async throws -> AnnotatePDFResponse {
+        annotatePDFCalls.append((noteId, attachmentId, sheets))
+        return annotatePDFResult
+    }
+
     func getNoteBlocks(noteId: String, block: String) async throws -> String {
         try noteBlocksResult.get()
     }
@@ -894,6 +928,31 @@ actor MockTriliumClient: TriliumClientProtocol {
             success: true,
             result: ProcessAttachmentOCRResponse.OCRResult(text: "ocr text", confidence: 0.9)
         )
+    }
+
+    var noteTocs: [String: FileTocResponse] = [:]
+    var builtNoteTocs: [String: FileTocResponse] = [:]
+    var buildNoteTocCalls: [String] = []
+    func setNoteToc(_ toc: FileTocResponse, for noteId: String) { noteTocs[noteId] = toc }
+    func setBuiltNoteToc(_ toc: FileTocResponse, for noteId: String) { builtNoteTocs[noteId] = toc }
+
+    func getNoteToc(_ noteId: String) async throws -> FileTocResponse {
+        guard let toc = noteTocs[noteId] else { throw APIError.notFound("toc \(noteId)") }
+        return toc
+    }
+
+    func buildNoteToc(_ noteId: String) async throws -> FileTocResponse {
+        buildNoteTocCalls.append(noteId)
+        guard let toc = builtNoteTocs[noteId] else { throw APIError.notFound("toc/build \(noteId)") }
+        return toc
+    }
+
+    var noteSpreadsheetWorkbooks: [String: String] = [:]
+    func setNoteSpreadsheetWorkbook(_ json: String, for noteId: String) { noteSpreadsheetWorkbooks[noteId] = json }
+
+    func getNoteSpreadsheetWorkbook(_ noteId: String) async throws -> String {
+        guard let json = noteSpreadsheetWorkbooks[noteId] else { throw APIError.notFound("spreadsheet-workbook \(noteId)") }
+        return json
     }
 
     func getNoteOfficePreview(_ noteId: String) async throws -> OfficePreviewResponse {

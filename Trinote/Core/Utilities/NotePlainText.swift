@@ -15,11 +15,22 @@ enum NotePlainText {
     }
 
     /// The body as plain text for the offline index, or nil for types it doesn't search and bodies that aren't UTF-8.
-    static func searchableText(noteType: String, data: Data) -> String? {
+    /// A handwriting note (a `code` note by type) gives the text of its text boxes only: the rest of its JSON is pen
+    /// strokes. A Markdown note loses Trilium's block markers, which aren't part of what it says.
+    static func searchableText(noteType: String, mime: String? = nil, data: Data) -> String? {
         guard isSearchable(noteType: noteType), !data.isEmpty,
               let raw = String(data: data, encoding: .utf8)
         else { return nil }
-        var text = NoteType(rawValue: noteType) == .text ? fromHTML(withoutDataURIs(raw)) : raw
+        var text: String
+        if NoteType(rawValue: noteType) == .text {
+            text = fromHTML(withoutDataURIs(raw))
+        } else if TriliumHandwriting.isHandwriting(serverType: noteType, mime: mime) {
+            text = TriliumHandwriting.textBoxPlainText(json: raw)
+        } else if noteType == NoteType.code.rawValue, let mime, CodeNoteLanguage.isMarkdownMime(mime) {
+            text = MarkdownBlockMarkers.stripping(raw)
+        } else {
+            text = raw
+        }
         if text.utf16.count > maxSearchableLength {
             text = String(text.utf16.prefix(maxSearchableLength)) ?? String(text.prefix(maxSearchableLength / 2))
         }

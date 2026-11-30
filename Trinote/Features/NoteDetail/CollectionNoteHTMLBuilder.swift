@@ -65,7 +65,7 @@ enum CollectionNoteHTMLBuilder {
         var html = """
         <div class="\(classes.joined(separator: " "))" data-note-id="\(escape(child.noteId))" data-level="\(row.level)"\(styleAttribute(style))>\
         <h5><span class="note-expander tn-icon bx \(chevron)"></span>\(icon(child.iconClass))\
-        <a class="note-book-title" href="#/\(escape(child.noteId))">\(escape(child.title))</a></h5>
+        <a class="note-book-title" href="#/\(escape(child.noteId))">\(escape(child.title))</a>\(badges(child.badges))</h5>
         """
         if row.isHydrated {
             html += "<div class=\"note-row-sub\">\(listRowInner(row))</div>"
@@ -75,6 +75,20 @@ enum CollectionNoteHTMLBuilder {
     }
 
     /// A row's content preview and nested rows: what hydrating a row inserts under its title.
+    /// A row's labels and relations as Trilium v0.108's badges: an icon and the name, then the value in its own
+    /// segment. Nothing for a note without any.
+    private static func badges(_ badges: [CollectionNoteModels.AttributeBadge]) -> String {
+        guard !badges.isEmpty else { return "" }
+        var html = "<span class=\"note-list-attributes\">"
+        for badge in badges {
+            let value = badge.value.map { "<span class=\"attribute-badge-value\"><span>\(escape($0))</span></span>" } ?? ""
+            html += "<span class=\"attribute-badge\(badge.value == nil ? "" : " has-value")\">"
+                + "<span class=\"attribute-badge-key\">\(icon(badge.isRelation ? "bx bx-transfer" : "bx bx-hash"))"
+                + "<span class=\"attribute-badge-name\">\(escape(badge.name))</span></span>\(value)</span>"
+        }
+        return html + "</span>"
+    }
+
     static func listRowInner(_ row: ListRow) -> String {
         var html = ""
         if let body = row.body {

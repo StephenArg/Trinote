@@ -42,11 +42,14 @@ enum TriliumAttachmentURLParser {
 }
 
 /// Parsed Trilium internal hash links (`#root/{noteId}?viewMode=attachments&attachmentId=…`).
-/// Where inside a note a link points: its blocks (`?block=id` or `start:end`), a bookmark, or a page of a PDF.
+/// Where inside a note a link points: its blocks (`?block=id` or `start:end`), a bookmark, a page of a PDF, or a
+/// heading of a file's table of contents (Trilium v0.108: a Word, OpenDocument or EPUB heading, or a PDF outline entry,
+/// which names its page too).
 struct NoteJumpTarget: Equatable, Sendable {
     var block: String? = nil
     var bookmark: String? = nil
     var page: Int? = nil
+    var heading: String? = nil
 }
 
 /// A jump waiting for its note to open. Consumed once.
@@ -63,10 +66,13 @@ enum TriliumHashLinkNavigation {
         var block: String? = nil
         var bookmark: String? = nil
         var page: Int? = nil
+        var heading: String? = nil
 
         /// `nil` for a link to the note as a whole.
         var jumpTarget: NoteJumpTarget? {
-            block == nil && bookmark == nil && page == nil ? nil : NoteJumpTarget(block: block, bookmark: bookmark, page: page)
+            block == nil && bookmark == nil && page == nil && heading == nil
+                ? nil
+                : NoteJumpTarget(block: block, bookmark: bookmark, page: page, heading: heading)
         }
     }
 
@@ -115,6 +121,7 @@ enum TriliumHashLinkNavigation {
         var block: String?
         var bookmark: String?
         var page: Int?
+        var heading: String?
         if let queryPart {
             for pair in queryPart.split(separator: "&") {
                 let kv = pair.split(separator: "=", maxSplits: 1).map(String.init)
@@ -128,13 +135,17 @@ enum TriliumHashLinkNavigation {
                 case "bookmark": bookmark = value
                 // Pages count from 1 in Trilium's links.
                 case "page": page = Int(value).flatMap { $0 >= 1 ? $0 : nil }
+                case "heading": heading = value.isEmpty ? nil : value
                 default: break
                 }
             }
         }
 
         guard noteId != nil || viewMode != nil || attachmentId != nil else { return nil }
-        return Parsed(noteId: noteId, viewMode: viewMode, attachmentId: attachmentId, block: block, bookmark: bookmark, page: page)
+        return Parsed(
+            noteId: noteId, viewMode: viewMode, attachmentId: attachmentId,
+            block: block, bookmark: bookmark, page: page, heading: heading
+        )
     }
 }
 

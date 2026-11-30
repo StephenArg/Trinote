@@ -14,6 +14,9 @@ enum MarkdownToNoteHTML {
         /// Writes `data-source-line` (the 0-based Markdown line a block starts on) on paragraphs, headings, list items,
         /// table rows and the other blocks, so the split view can line its source up with its preview.
         var sourceLines = false
+        /// Takes Trilium's block markers (`<a data-trilium-block-id="…"></a>`) out of the text and writes each id on
+        /// the block it marks, so a `?block=` link lands there. Needs `sourceLines`, which is how the blocks are found.
+        var blockMarkers = false
 
         static let noteImport = Options()
         static let preview = Options(mermaidFencesAsDiagrams: true, taskLists: true)
@@ -29,6 +32,7 @@ enum MarkdownToNoteHTML {
         static func markdownNote(taskStates: [TaskStateDefinition]) -> Options {
             var options = preview(taskStates: taskStates)
             options.sourceLines = true
+            options.blockMarkers = true
             return options
         }
     }
@@ -82,6 +86,7 @@ enum MarkdownToNoteHTML {
         var lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         // The source line each of `lines` is, once definitions are taken out.
         var origins = Array(lines.indices)
+        let blockMarks = options.blockMarkers && options.sourceLines ? MarkdownBlockMarkers.extract(from: &lines) : []
 
         var linkRefs: [String: (url: String, title: String?)] = [:]
         var footnoteDefs: [String: String] = [:]
@@ -91,6 +96,7 @@ enum MarkdownToNoteHTML {
         // Blocks inside a quote or container are lined up as the whole quote.
         var innerOptions = options
         innerOptions.sourceLines = false
+        innerOptions.blockMarkers = false
 
         func lineMark(_ index: Int?) -> String {
             guard options.sourceLines, let index, index < origins.count else { return "" }
@@ -422,6 +428,7 @@ enum MarkdownToNoteHTML {
         flushAllLists()
 
         var body = html.isEmpty ? "<p></p>" : html.joined()
+        body = MarkdownBlockMarkers.applying(blockMarks, to: body)
 
         if !footnoteDefs.isEmpty {
             body += renderFootnotesAppendix(footnoteDefs, ctx: ctx)

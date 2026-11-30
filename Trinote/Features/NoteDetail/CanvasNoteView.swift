@@ -167,8 +167,13 @@ reportHeight();
 
 // MARK: - SVG renderer (preferred, fast)
 
-private struct CanvasSVGWebView: UIViewRepresentable {
+/// Draws an exported SVG picture of a note (a canvas's `canvas-export.svg`, a handwriting note's
+/// `handwriting-export.svg`), fitted to the width and darkened in dark mode as Trilium does.
+struct CanvasSVGWebView: UIViewRepresentable {
     let svgData: Data
+    /// Scales a picture narrower than the screen up to it, to at most this many points. A handwriting note's
+    /// picture is a page 600 px wide, which would otherwise sit small on an iPad.
+    var fillsWidthUpTo: CGFloat? = nil
     var onHeightChanged: ((CGFloat) -> Void)?
 
     func makeUIView(context: Context) -> WKWebView {
@@ -196,6 +201,7 @@ private struct CanvasSVGWebView: UIViewRepresentable {
         if context.coordinator.loadedHash == svgData.hashValue { return }
         context.coordinator.loadedHash = svgData.hashValue
 
+        let widthRule = fillsWidthUpTo.map { "svg { width: 100%; max-width: \(Int($0))px; margin: 0 auto; }" } ?? ""
         let html = """
         <!DOCTYPE html>
         <html>
@@ -207,6 +213,7 @@ private struct CanvasSVGWebView: UIViewRepresentable {
             html, body { width: 100%; min-height: 100%; background: transparent; }
             body { padding: 16px; }
             svg { max-width: 100%; height: auto; display: block; }
+            \(widthRule)
             @media (prefers-color-scheme: dark) {
                 svg { filter: invert(0.88) hue-rotate(180deg); }
             }

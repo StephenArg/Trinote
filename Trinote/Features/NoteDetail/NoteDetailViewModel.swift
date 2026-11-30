@@ -13,6 +13,8 @@ enum FileNoteOfficePreviewState: Equatable, Sendable {
     case idle
     case loading
     case ready(String)
+    /// An Excel workbook read by the server into spreadsheet JSON (Trilium v0.108+), shown as a read-only grid.
+    case workbook(String)
     case failed
 }
 
@@ -47,6 +49,22 @@ final class NoteDetailViewModel {
     /// Bumped when file-note office preview should be (re)fetched so `FileNoteView` re-runs its task.
     private(set) var officePreviewLoadToken = 0
     @ObservationIgnored private var officePreviewGeneration = 0
+    /// Counts the times the handwriting note on screen was asked to open for writing (the floating edit button, a
+    /// long press, a menu): its reading view opens the handwriting editor on each.
+    private(set) var handwritingEditRequest = 0
+    /// An edit request the reading view hasn't answered yet: one made before the note's content was in (a note just
+    /// made and opened for writing) is answered once it is.
+    @ObservationIgnored private var handwritingEditPending = false
+
+    /// Takes the waiting edit request, if any.
+    func takeHandwritingEditRequest() -> Bool {
+        defer { handwritingEditPending = false }
+        return handwritingEditPending
+    }
+
+    /// The table of contents of the Word, OpenDocument or EPUB file note on screen, as the server lists it (Trilium
+    /// v0.108+). Empty for other notes, older servers and files without headings.
+    private(set) var fileNoteOutline: [FileOutlineEntry] = []
     var breadcrumbs: [BreadcrumbItem] = []
     var isLoading = false
     var isLoadingContent = false
@@ -349,6 +367,151 @@ final class NoteDetailViewModel {
         return String(data: data, encoding: .utf8)
     }
 
+    /// What Link to Block and Note Excerpt show for another note.
+    struct LinkTargetListing {
+        var targets: [NoteLinkTarget] = []
+        /// A text note's stored HTML, which its blocks were read from (`ensureBlockId` writes into it).
+        var storedHTML: String?
+        /// The blob the server listed the targets from, sent back when one of them is given a reference.
+        var blobId: String?
+        /// Why there's nothing to pick, when it isn't simply that the note has no headings or paragraphs.
+        var emptyMessage: String?
+    }
+
+    /// The places inside the note `targetId` that a link can point at, by what kind of note it is: a text note's
+    /// headings, paragraphs and anchors; a Markdown note's headings and anchors, which the server lists (Trilium
+    /// v0.108+); a PDF's outline and pages. An excerpt embeds blocks of a text note only.
+    func linkTargets(ofNote targetId: String, forExcerpt: Bool) async -> LinkTargetListing {
+        var type = ""
+        var mime = ""
+        if let profileId = serverProfileId, let cached = try? persistence.fetchCachedNote(id: targetId, serverProfileId: profileId) {
+            (type, mime) = (cached.noteType, cached.mime)
+        } else if isOnline, let client, let fetched = try? await client.getNote(targetId) {
+            (type, mime) = (fetched.type, fetched.mime)
+        }
+
+        if !forExcerpt {
+            if type == NoteType.file.rawValue {
+                return OfficeMimeTypes.hasDocumentOutline(mime)
+                    ? await documentLinkTargets(ofNote: targetId)
+                    : await pdfLinkTargets(ofNote: targetId, mime: mime)
+            }
+            if type == NoteType.code.rawValue, CodeNoteLanguage.isMarkdownMime(mime) {
+                return await markdownLinkTargets(ofNote: targetId)
+            }
+        }
+        if TriliumHandwriting.isHandwriting(serverType: type, mime: mime) {
+            return LinkTargetListing()
+        }
+        let html = await storedHTML(ofNote: targetId) ?? ""
+        return LinkTargetListing(
+            targets: NoteLinkTargets.text(
+                blocks: NoteBlockOutline.blocks(in: html),
+                anchors: forExcerpt ? [] : NoteAnchorOutline.names(in: html)
+            ),
+            storedHTML: html
+        )
+    }
+
+    private func markdownLinkTargets(ofNote targetId: String) async -> LinkTargetListing {
+        guard TriliumServerCompatibility.supportsReferenceTargets(appState.serverAppInfo) else {
+            return LinkTargetListing(emptyMessage: String(
+                localized: "Linking to a heading of a Markdown note needs Trilium v0.108 or newer on the server.",
+                comment: "Link to Block: a Markdown note on an older server"
+            ))
+        }
+        guard isOnline, let client else {
+            return LinkTargetListing(emptyMessage: String(
+                localized: "Connect to the server to link to a heading of a Markdown note.",
+                comment: "Link to Block: a Markdown note while offline"
+            ))
+        }
+        do {
+            let response = try await client.getNoteReferences(targetId)
+            let targets = NoteLinkTargets.listed(response)
+            return LinkTargetListing(
+                targets: targets,
+                blobId: response.blobId,
+                emptyMessage: targets.isEmpty
+                    ? String(localized: "This Markdown note has no headings to link to.", comment: "Link to Block: nothing to choose")
+                    : nil
+            )
+        } catch {
+            Log.api.error("Couldn't list link targets of \(targetId): \(error)")
+            return LinkTargetListing(emptyMessage: String(
+                localized: "The note's headings couldn't be loaded. Check your connection and try again.",
+                comment: "Link to Block: listing a Markdown note's headings failed"
+            ))
+        }
+    }
+
+    /// The headings and bookmarks of a Word, OpenDocument or EPUB file note, which the server lists from the table of
+    /// contents it keeps (Trilium v0.108+). That is built first, since the list is read from it and never builds it.
+    private func documentLinkTargets(ofNote targetId: String) async -> LinkTargetListing {
+        guard TriliumServerCompatibility.supportsFileOutlines(appState.serverAppInfo) else {
+            return LinkTargetListing(emptyMessage: String(
+                localized: "Linking to a heading of a document needs Trilium v0.108 or newer on the server.",
+                comment: "Link to Block: a Word or EPUB file on an older server"
+            ))
+        }
+        guard isOnline, let client else {
+            return LinkTargetListing(emptyMessage: String(
+                localized: "Connect to the server to link to a heading of a document.",
+                comment: "Link to Block: a Word or EPUB file while offline"
+            ))
+        }
+        do {
+            if try await client.getNoteToc(targetId).needsBuilding {
+                _ = try await client.buildNoteToc(targetId)
+            }
+            let response = try await client.getNoteReferences(targetId)
+            let targets = NoteLinkTargets.listed(response)
+            return LinkTargetListing(
+                targets: targets,
+                blobId: response.blobId,
+                emptyMessage: targets.isEmpty
+                    ? String(localized: "This document has no headings to link to.", comment: "Link to Block: nothing to choose")
+                    : nil
+            )
+        } catch {
+            Log.api.error("Couldn't list link targets of \(targetId): \(error)")
+            return LinkTargetListing(emptyMessage: String(
+                localized: "The note's headings couldn't be loaded. Check your connection and try again.",
+                comment: "Link to Block: listing a Markdown note's headings failed"
+            ))
+        }
+    }
+
+    private func pdfLinkTargets(ofNote targetId: String, mime: String) async -> LinkTargetListing {
+        var data: Data?
+        if isOnline, let client {
+            data = try? await client.getNoteContent(targetId)
+        }
+        if data == nil, let profileId = serverProfileId {
+            data = (try? persistence.fetchCachedNotes(ids: [targetId], serverProfileId: profileId))?[targetId]?.readableContent
+        }
+        guard let document = FileNoteView.inlinePDFDocument(mime: mime, data: data) else {
+            return LinkTargetListing(emptyMessage: String(
+                localized: "Only PDF files have pages to link to, and this file couldn't be read as one.",
+                comment: "Link to Block: a file note that isn't a readable PDF"
+            ))
+        }
+        return LinkTargetListing(targets: NoteLinkTargets.pdf(document))
+    }
+
+    /// Has the server give a listed target (a Markdown note's heading) a reference, and returns its link parameters.
+    /// The server writes the id into the note itself; it refuses when the note changed since it was listed.
+    func createLinkReference(inNote targetId: String, kind: String, title: String, index: Int, blobId: String?) async -> [String: String]? {
+        guard isOnline, let client else { return nil }
+        do {
+            let params = try await client.createNoteReference(noteId: targetId, kind: kind, title: title, index: index, blobId: blobId)
+            return params.isEmpty ? nil : params
+        } catch {
+            Log.api.error("Couldn't make a link target in \(targetId): \(error)")
+            return nil
+        }
+    }
+
     /// The id of a block in another note, giving it one if it has none, as Trilium does when a reference is copied.
     /// Only the attribute is added to that note's body, and only if the body is still what the outline was read from.
     func ensureBlockId(_ block: NoteBlock, inNote targetId: String, storedHTML html: String) async -> String? {
@@ -605,6 +768,7 @@ final class NoteDetailViewModel {
     func loadContent() async {
         let nid = self.noteId
         fileNoteOfficePreview = .idle
+        fileNoteOutline = []
         officePreviewCacheKey = ""
         officePreviewLoadToken += 1
         officePreviewGeneration += 1
@@ -2066,6 +2230,8 @@ final class NoteDetailViewModel {
     }
 
     func restoreDraft() {
+        // A handwriting note keeps no drafts of its own; one left over would open its JSON as code.
+        guard note?.isHandwriting != true else { return }
         isEditing = true
         startEditSession(fromDraft: true)
         startDraftAutoSave()
@@ -2115,6 +2281,13 @@ final class NoteDetailViewModel {
     func startEditing() {
         // The server refuses changes to a note it keeps read-only; every way into the editor ends here.
         guard note?.isContentWritable != false else { return }
+        // A handwriting note is written on in its own editor, which its reading view opens; its JSON is never code to
+        // edit. The same buttons and gestures reach it as every other note's editor.
+        if note?.isHandwriting == true {
+            handwritingEditPending = true
+            handwritingEditRequest += 1
+            return
+        }
         if hasDraft && draftMayLackEmbeddedContent {
             showDiscardDraft = true
             return
@@ -2587,6 +2760,35 @@ final class NoteDetailViewModel {
         }
     }
 
+    /// Saves a handwriting note after writing on it: the JSON, queued like every other note body (so it uploads now
+    /// or once the server answers, and a change made elsewhere meanwhile is kept apart), and the picture Trilium
+    /// keeps of the note, which other notes and Trilium's own lists show.
+    func saveHandwritingContent(json: String, thumbnailSVG: String) {
+        guard let note, note.isHandwriting, let profileId = serverProfileId else { return }
+        let nid = noteId
+        let data = Data(json.utf8)
+        do {
+            cacheNoteContentIfAllowed(nid, content: data, profileId: profileId)
+            try persistence.upsertPendingNoteBodyUpload(
+                noteId: nid, body: data, mime: note.mime, serverProfileId: profileId, baseUtcDateModified: nil
+            )
+        } catch {
+            saveError = error.localizedDescription
+            showSaveError = true
+            return
+        }
+        content = data
+        contentString = json
+        rawContentString = json
+        serverContentHash = json.hashValue
+        Log.api.info("Saved handwriting body locally (queued for sync): \(nid)")
+        appState.backgroundSyncPendingChanges()
+        // Best effort, as for a canvas: Trilium makes the picture again the next time the note is written on there.
+        Task { [weak self] in
+            await self?.uploadNotePictureSVG(thumbnailSVG, title: TriliumNotePicture.handwritingTitle)
+        }
+    }
+
     /// Saves spreadsheet content (Univer Sheets workbook JSON, wrapped in Trilium's
     /// `{ version, workbook }` envelope by the JS bridge). No sidecar attachment — Trilium
     /// renders the preview from the JSON itself.
@@ -2701,11 +2903,17 @@ final class NoteDetailViewModel {
 
     /// Uploads or updates the `canvas-export.svg` attachment for the current canvas note.
     private func uploadCanvasSVGAttachment(svg: String) async {
+        await uploadNotePictureSVG(svg, title: TriliumNotePicture.canvasTitle)
+    }
+
+    /// Uploads or replaces the SVG picture Trilium keeps of the note under `title` (`canvas-export.svg`,
+    /// `handwriting-export.svg`).
+    private func uploadNotePictureSVG(_ svg: String, title: String) async {
         guard let client else { return }
         let nid = noteId
         let svgData = Data(svg.utf8)
 
-        let existingAttachment = attachments.first { $0.title == "canvas-export.svg" && $0.mime == "image/svg+xml" }
+        let existingAttachment = attachments.first { $0.title == title && $0.mime == "image/svg+xml" }
 
         do {
             if let existing = existingAttachment {
@@ -2716,16 +2924,16 @@ final class NoteDetailViewModel {
                     ownerId: nid,
                     role: "image",
                     mime: "image/svg+xml",
-                    title: "canvas-export.svg",
+                    title: title,
                     content: String(decoding: svgData, as: UTF8.self),
                     position: 0
                 )
                 _ = try await client.createAttachment(request)
             }
             await loadAttachments()
-            Log.api.info("Canvas SVG attachment uploaded for note: \(nid)")
+            Log.api.info("\(title) uploaded for note: \(nid)")
         } catch {
-            Log.api.error("Failed to upload canvas SVG attachment: \(error)")
+            Log.api.error("Failed to upload \(title): \(error)")
         }
     }
 
@@ -3326,21 +3534,35 @@ final class NoteDetailViewModel {
         note.map { $0.serverTypeName ?? $0.type.triliumStorageType }
     }
 
+    /// The attachments the note's list shows: what someone put on the note, not what Trilium keeps for itself.
+    var visibleAttachments: [AttachmentItem] {
+        attachments.userVisible(onNoteOfServerType: serverNoteType, mime: note?.mime)
+    }
+
+    /// The attachments Trilium made for itself (link preview pictures, view settings, the note's own picture, …),
+    /// which the list keeps folded away.
+    var attachmentsMadeByTrilium: [AttachmentItem] {
+        attachments.madeByTrilium(onNoteOfServerType: serverNoteType, mime: note?.mime)
+    }
+
     /// Whether the note's type can be changed here at all: not for types Trilium makes itself (file, image,
     /// launcher, …) or whose content is their definition (saved search, note map), and not while a protected note
     /// is locked (its content can't be checked).
     var canChangeNoteType: Bool {
         guard let serverNoteType, !needsProtectedSession else { return false }
-        return NoteTypeChange.canChange(serverType: serverNoteType)
+        return NoteTypeChange.canChange(serverType: serverNoteType, mime: note?.mime)
     }
 
     /// The question to ask before changing to `target`, or `nil` to change straight away (desktop asks when the
     /// note has content; publicly shared notes always ask).
     func typeChangeConfirmation(to target: NoteTypeChange.Target, targetTitle: String) async -> NoteTypeChange.Confirmation? {
-        guard let serverNoteType, serverNoteType != target.serverType else { return nil }
+        guard let serverNoteType,
+              NoteTypeChange.changesKind(fromServerType: serverNoteType, fromMime: note?.mime, to: target)
+        else { return nil }
         let body = await bodyForTypeChange()
         return NoteTypeChange.confirmation(
             fromServerType: serverNoteType,
+            fromMime: note?.mime,
             to: target,
             targetTitle: targetTitle,
             content: body,
@@ -3368,8 +3590,10 @@ final class NoteDetailViewModel {
             showSaveError = true
             return false
         }
-        // Another language for a code note: the existing path, which also queues offline.
-        if currentType == "code", target.serverType == "code" {
+        // Another language for a code note: the existing path, which also queues offline. Into or out of
+        // handwriting is a change of kind, made on the server as any other.
+        if currentType == "code", target.serverType == "code",
+           !NoteTypeChange.changesKind(fromServerType: currentType, fromMime: note.mime, to: target) {
             await updateCodeNoteMime(target.mime)
             return !showSaveError
         }
@@ -3834,7 +4058,7 @@ final class NoteDetailViewModel {
         let key = "\(note.noteId):\(content?.count ?? 0):\(note.mime)"
         if key == officePreviewCacheKey {
             switch fileNoteOfficePreview {
-            case .ready, .failed:
+            case .ready, .workbook, .failed:
                 return
             case .idle, .loading:
                 break
@@ -3844,6 +4068,14 @@ final class NoteDetailViewModel {
         officePreviewGeneration += 1
         let generation = officePreviewGeneration
         fileNoteOfficePreview = .loading
+        // An Excel workbook opens as a grid with its sheets, as in Trilium v0.108; if the server can't read it that
+        // way, the converted page below still shows it.
+        if let workbook = await fetchFileNoteWorkbookJSON(noteId: note.noteId, mime: note.mime, contentLength: content?.count) {
+            guard generation == officePreviewGeneration else { return }
+            fileNoteOfficePreview = .workbook(workbook)
+            return
+        }
+        guard generation == officePreviewGeneration else { return }
         if let html = await fetchSanitizedOfficePreviewHTML(
             noteId: note.noteId,
             attachmentId: nil,
@@ -3858,10 +4090,50 @@ final class NoteDetailViewModel {
         }
     }
 
+    /// Loads the table of contents of the Word, OpenDocument or EPUB file note on screen (Trilium v0.108+): what the
+    /// server keeps, built first when it has none or only one of an earlier version of the file. Its headings are the
+    /// ones the preview marks, so the outline can go to each.
+    func loadFileNoteOutlineIfNeeded() async {
+        guard let note, OfficeMimeTypes.hasDocumentOutline(note.mime),
+              appState.isOnline, let client,
+              TriliumServerCompatibility.supportsFileOutlines(appState.serverAppInfo)
+        else {
+            fileNoteOutline = []
+            return
+        }
+        let targetId = note.noteId
+        do {
+            var toc = try await client.getNoteToc(targetId)
+            if toc.needsBuilding { toc = try await client.buildNoteToc(targetId) }
+            guard targetId == noteId else { return }
+            fileNoteOutline = toc.isReady ? FileOutline.entries(of: toc) : []
+        } catch {
+            Log.api.error("File outline failed: \(error.localizedDescription)")
+            if targetId == noteId { fileNoteOutline = [] }
+        }
+    }
+
     func prepareFileNoteBodyPreviewItem() -> AttachmentPreviewItem? {
         guard let note, let data = content, !data.isEmpty else { return nil }
         let filename = OfficeMimeTypes.filename(fromTitle: note.title, mime: note.mime)
         return AttachmentPreviewItem.make(title: filename, mime: note.mime, data: data)
+    }
+
+    /// The server's reading of an `.xlsx` file note as spreadsheet JSON (Trilium v0.108+), or `nil` when it isn't one,
+    /// the server is older or out of reach, or what came back isn't a workbook the grid can draw.
+    private func fetchFileNoteWorkbookJSON(noteId: String, mime: String, contentLength: Int?) async -> String? {
+        guard OfficeMimeTypes.isXlsx(mime), !OfficeMimeTypes.exceedsPreviewSize(contentLength),
+              appState.isOnline, let client,
+              TriliumServerCompatibility.supportsFileWorkbooks(appState.serverAppInfo)
+        else { return nil }
+        do {
+            let json = try await client.getNoteSpreadsheetWorkbook(noteId)
+            guard UniverWorkbookPreview.parse(data: Data(json.utf8)) != nil else { return nil }
+            return json
+        } catch {
+            Log.api.error("Spreadsheet workbook preview failed: \(error.localizedDescription)")
+            return nil
+        }
     }
 
     private func shouldRequestOfficePreview(mime: String, contentLength: Int?) -> Bool {
@@ -3932,7 +4204,8 @@ final class NoteDetailViewModel {
             presentAttachmentWriteError(String(localized: "Cannot delete while offline.", comment: "Attachment delete without session"))
             return
         }
-        let snapshot = attachments
+        // What Trilium keeps for itself stays: Remove All is for what the list shows as the user's.
+        let snapshot = attachments.removableByUser(onNoteOfServerType: serverNoteType, mime: note?.mime)
         guard !snapshot.isEmpty else { return }
         isSaving = true
         defer { isSaving = false }

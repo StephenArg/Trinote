@@ -1,0 +1,302 @@
+import PDFKit
+import XCTest
+@testable import Trinote
+
+/// The handwriting editor's tools and options, by the rules of Trilium v0.108's handwriting editor.
+@MainActor
+final class InkEditorModelTests: XCTestCase {
+    private static let empty = #"{"version":2,"paper":"ruled","objects":[]}"#
+
+    private var savedEraserMode: String?
+    private var savedSensitivity: Any?
+
+    override func setUp() {
+        super.setUp()
+        savedEraserMode = UserDefaults.standard.string(forKey: "handwritingEraserMode")
+        savedSensitivity = UserDefaults.standard.object(forKey: "handwritingPressureSensitivity")
+    }
+
+    override func tearDown() {
+        UserDefaults.standard.set(savedEraserMode, forKey: "handwritingEraserMode")
+        UserDefaults.standard.set(savedSensitivity, forKey: "handwritingPressureSensitivity")
+        super.tearDown()
+    }
+
+    private func model(_ content: String = InkEditorModelTests.empty) -> InkEditorModel {
+        let model = InkEditorModel(document: InkDocument(content: content), assets: InkAssetStore())
+        model.visibleWorldRect = { CGRect(x: 0, y: 0, width: 794, height: 600) }
+        return model
+    }
+
+    /// A finger's stroke along `positions`, at a pressure of 0.5.
+    private func stroke(_ positions: [(Double, Double)]) -> [Double] {
+        positions.flatMap { [$0.0, $0.1, 0.5] }
+    }
+
+    private func horizontal(y: Double, from: Double = 100, to: Double = 300) -> [Double] {
+        stroke(stride(from: from, through: to, by: 10).map { ($0, y) })
+    }
+
+    // MARK: Shapes
+
+    func testAStraightStrokeIsALineAndACurveIsNot() {
+        let wobbly = stroke([(10, 10), (60, 14), (110, 7), (160, 12), (210, 10)])
+        XCTAssertEqual(InkGeometry.recognizeLine(wobbly, minLength: 20), InkGeometry.Line(fromX: 10, fromY: 10, toX: 210, toY: 10))
+        XCTAssertNil(InkGeometry.recognizeLine(stroke([(0, 0), (50, 40), (100, 50), (150, 40), (200, 0)]), minLength: 20))
+        XCTAssertNil(InkGeometry.recognizeLine(stroke([(0, 0), (5, 0), (10, 0)]), minLength: 20), "shorter than the shortest line")
+    }
+
+    func testAStrokeAroundABoxBecomesARectangle() throws {
+        let corners: [(Double, Double)] = [(10, 20), (210, 20), (210, 120), (10, 120)]
+        var points: [Double] = []
+        for (index, from) in corners.enumerated() {
+            let to = corners[(index + 1) % corners.count]
+            let steps = Int((hypot(to.0 - from.0, to.1 - from.1) / 10).rounded(.up))
+            for step in 0..<steps {
+                points += [from.0 + (to.0 - from.0) * Double(step) / Double(steps), from.1 + (to.1 - from.1) * Double(step) / Double(steps), 0.5]
+            }
+        }
+        points += [points[0], points[1], 0.5]
+        let rectangle = try XCTUnwrap(InkGeometry.recognizeRectangle(points, minSize: 20))
+        let rounded = rectangle.map { [$0[0].rounded(), $0[1].rounded()] }.sorted { ($0[0], $0[1]) < ($1[0], $1[1]) }
+        XCTAssertEqual(rounded, [[10, 20], [10, 120], [210, 20], [210, 120]])
+        let shape = try XCTUnwrap(InkGeometry.shapeToPoints(points, minSize: 20, pressure: 0.4))
+        XCTAssertTrue(stride(from: 2, to: shape.count, by: 3).allSatisfy { shape[$0] == 0.4 }, "one width throughout")
+    }
+
+    func testAShapeHasOneWidthFromItsMeanPressure() throws {
+        let model = model()
+        model.addStroke(points: InkGeometry.lineToPoints(InkGeometry.Line(fromX: 0, fromY: 0, toX: 100, toY: 0), pressure: 0.7), hasRealPressure: false, isShape: true)
+        let written = try XCTUnwrap(model.document.strokes.last)
+        XCTAssertFalse(written.simulatePressure, "a shape's width isn't worked out from its speed")
+    }
+
+    // MARK: Eraser
+
+    func testThePartialEraserCutsAStrokeInTwo() throws {
+        let model = model()
+        model.eraserMode = .partial
+        model.addStroke(points: horizontal(y: 100), hasRealPressure: false)
+        let original = try XCTUnwrap(model.document.strokes.first)
+
+        model.beginErasing()
+        model.erase(from: CGPoint(x: 200, y: 80), to: CGPoint(x: 200, y: 120), radius: 6)
+        model.endErasing()
+
+        let pieces = model.document.strokes
+        XCTAssertEqual(pieces.count, 2)
+        XCTAssertFalse(pieces.contains { $0.id == original.id }, "each piece is a new stroke")
+        XCTAssertTrue(pieces[0].bounds.maxX < 200 && pieces[1].bounds.minX > 200, "\(pieces.map(\.bounds))")
+        XCTAssertEqual(Set(pieces.map(\.size)), [original.size])
+
+        model.undo()
+        XCTAssertEqual(model.document.strokes.map(\.id), [original.id])
+    }
+
+    func testTheStrokeEraserTakesWholeStrokes() {
+        let model = model()
+        model.eraserMode = .stroke
+        model.addStroke(points: horizontal(y: 100), hasRealPressure: false)
+        model.addStroke(points: horizontal(y: 200), hasRealPressure: false)
+        model.beginErasing()
+        model.erase(from: CGPoint(x: 150, y: 90), to: CGPoint(x: 150, y: 110), radius: 6)
+        model.endErasing()
+        XCTAssertEqual(model.document.strokes.count, 1)
+        XCTAssertEqual(model.document.strokes.first?.bounds.minY ?? 0, 200, accuracy: 5)
+    }
+
+    // MARK: Selection
+
+    func testATapSelectsAStrokeAndALassoSelectsWhatItCircles() {
+        let model = model()
+        model.addStroke(points: horizontal(y: 100), hasRealPressure: false)
+        model.addStroke(points: horizontal(y: 300), hasRealPressure: false)
+        let ids = model.document.strokes.map(\.id)
+        model.tool = .select
+
+        model.select(at: CGPoint(x: 150, y: 102), radius: 6)
+        XCTAssertEqual(model.selection, .objects([ids[0]]))
+
+        model.select(at: CGPoint(x: 600, y: 500), radius: 6)
+        XCTAssertEqual(model.selection, .none, "a tap on nothing selects nothing")
+
+        let lasso: [Double] = [50, 250, 350, 250, 350, 350, 50, 350]
+        model.select(inLasso: lasso)
+        XCTAssertEqual(model.selection, .objects([ids[1]]))
+
+        model.selectAll()
+        XCTAssertEqual(model.selection, .objects(Set(ids)))
+    }
+
+    func testMovingResizingAndRestylingTheSelection() throws {
+        let model = model()
+        model.addStroke(points: horizontal(y: 100), hasRealPressure: false)
+        model.tool = .select
+        model.selectAll()
+        let before = try XCTUnwrap(model.selectionBounds)
+
+        model.transformSelection(.move(50, 20))
+        let moved = try XCTUnwrap(model.selectionBounds)
+        XCTAssertEqual(moved.minX, before.minX + 50, accuracy: 0.2)
+        XCTAssertEqual(moved.minY, before.minY + 20, accuracy: 0.2)
+
+        let resize = InkGeometry.resizeTransform(moved, corner: .bottomRight, to: CGPoint(x: moved.maxX + moved.width, y: moved.maxY + moved.height))
+        model.transformSelection(resize)
+        let resized = try XCTUnwrap(model.selectionBounds)
+        XCTAssertGreaterThan(resized.width, moved.width * 1.5)
+
+        model.restyleSelection(color: .some("#4d99e6"), size: 6)
+        let restyled = try XCTUnwrap(model.document.strokes.first)
+        XCTAssertEqual(restyled.color, "#4d99e6")
+        XCTAssertEqual(restyled.size, 6)
+        XCTAssertEqual(model.selectionStyle?.size, 6)
+
+        model.restyleSelection(color: .some(nil))
+        XCTAssertNil(model.document.strokes.first?.color, "back to the text colour")
+        XCTAssertFalse(model.document.serialized().contains(#""c":"#), model.document.serialized())
+
+        model.undo()
+        model.undo()
+        model.undo()
+        model.undo()
+        XCTAssertEqual(model.document.strokes.first?.bounds.rect.minX ?? 0, before.minX, accuracy: 0.2)
+    }
+
+    func testDuplicateCopiesBesideAndDeleteTakesAway() {
+        let model = model()
+        model.addStroke(points: horizontal(y: 100), hasRealPressure: false)
+        model.tool = .select
+        model.selectAll()
+        let original = model.document.strokes[0]
+
+        model.duplicateSelection()
+        XCTAssertEqual(model.document.strokes.count, 2)
+        let copy = model.document.strokes[1]
+        XCTAssertNotEqual(copy.id, original.id)
+        XCTAssertEqual(copy.bounds.minX, original.bounds.minX + InkEditorModel.copyOffset, accuracy: 0.2)
+        XCTAssertEqual(model.selection, .objects([copy.id]), "the copy is selected")
+
+        model.deleteSelection()
+        XCTAssertEqual(model.document.strokes.map(\.id), [original.id])
+        XCTAssertEqual(model.selection, .none)
+    }
+
+    // MARK: Text and note boxes
+
+    func testTextBoxesAreAddedChangedAndRemovedByEmptyingThem() throws {
+        let model = model()
+        model.addTextBox(at: CGPoint(x: 40, y: 60), html: HandwritingText.html(fromPlainText: "One & two\nthree\n\nfour"), fontSize: nil)
+        let saved = model.document.serialized()
+        XCTAssertTrue(saved.contains(#""o":"text""#), saved)
+        XCTAssertTrue(saved.contains(#""html":"<p>One &amp; two<br>three</p><p>four</p>""#), saved)
+        let box = try XCTUnwrap(model.document.entries.compactMap { entry -> InkTextBox? in
+            if case .text(let text) = entry.kind { return text }
+            return nil
+        }.first)
+        XCTAssertEqual(box.width, InkEditorModel.textBoxWidth)
+        XCTAssertEqual(HandwritingText.plainText(fromHTML: box.html), "One & two\nthree\n\nfour")
+        XCTAssertFalse(HandwritingText.hasFormatting(html: box.html))
+        XCTAssertTrue(HandwritingText.hasFormatting(html: "<p>a <strong>b</strong></p>"))
+
+        model.updateTextBox(id: box.id, html: "<p>changed</p>", fontSize: nil)
+        XCTAssertEqual(model.textBox(id: box.id)?.html, "<p>changed</p>")
+        model.updateTextBox(id: box.id, html: "<p> </p>", fontSize: nil)
+        XCTAssertNil(model.textBox(id: box.id), "a box left empty is taken away")
+    }
+
+    func testANoteBoxShowsAnotherNoteInTheMiddleOfTheView() throws {
+        let model = model()
+        model.addNoteBoxes(noteIds: ["abc123"])
+        guard case .noteBox(let id) = model.selection else { return XCTFail("the new box is selected") }
+        let box = try XCTUnwrap(model.noteBox(id: id))
+        XCTAssertEqual(box.noteId, "abc123")
+        XCTAssertEqual(box.rect.midX, 397, accuracy: 0.5)
+        XCTAssertEqual(box.rect.size, InkEditorModel.noteBoxSize)
+
+        model.setBoxFrame(CGRect(x: 10, y: 10, width: 50, height: 50))
+        XCTAssertEqual(model.noteBox(id: id)?.rect.origin, CGPoint(x: 10, y: 10))
+        XCTAssertTrue(model.document.serialized().contains(#""noteId":"abc123""#))
+    }
+
+    // MARK: Pictures and PDFs
+
+    func testAPictureIsFittedToTheSheetAndSelected() throws {
+        let model = model()
+        model.addImage(url: InkDocument.imageURL(attachmentId: "att1", filename: "My photo (1).png"), attachmentId: "att1", naturalSize: CGSize(width: 4000, height: 3000))
+        let image = try XCTUnwrap(model.document.images.first)
+        XCTAssertEqual(image.url, "api/attachments/att1/image/My%20photo%20(1).png")
+        XCTAssertEqual(InkDocument.imageAttachmentId(image.url), "att1")
+        XCTAssertEqual(image.rect.width, 794, accuracy: 0.5, "as wide as the sheet")
+        XCTAssertEqual(image.rect.height, 794 * 0.75, accuracy: 0.5)
+        XCTAssertEqual(model.tool, .select)
+        XCTAssertEqual(model.selection, .objects([image.id]))
+    }
+
+    func testAPDFsPagesLieOnNewSheetsAndComeOffAgain() {
+        let model = model()
+        model.addStroke(points: horizontal(y: 100), hasRealPressure: false)
+        let letter = InkEditorModel.sheetSize(ofPagePoints: CGSize(width: 612, height: 792))
+        XCTAssertEqual(letter, CGSize(width: 816, height: 1056))
+        model.addPDF(attachmentId: "pdf1", pageSizes: [letter, CGSize(width: 1056, height: 816)])
+
+        let sheets = model.document.sheets
+        XCTAssertEqual(sheets.count, 3, "after the sheet written on")
+        XCTAssertNil(sheets[0].pdf)
+        XCTAssertEqual(sheets[1].pdf, InkSheetSpec.PDFSource(attachmentId: "pdf1", page: 0))
+        XCTAssertEqual(sheets[2].pdf, InkSheetSpec.PDFSource(attachmentId: "pdf1", page: 1))
+        XCTAssertEqual(model.pdfAttachmentIds, ["pdf1"])
+        let saved = model.document.serialized()
+        XCTAssertTrue(saved.contains(#""pdfs":["api/attachments/pdf1/open"]"#), saved)
+
+        model.removePDF(attachmentId: "pdf1")
+        XCTAssertEqual(model.pdfAttachmentIds, [])
+        XCTAssertEqual(model.document.sheets.count, 3, "the sheets stay with what is written on them")
+        XCTAssertFalse(model.document.serialized().contains("pdfs"))
+    }
+
+    func testTurnedPDFPagesLieOnTurnedSheets() throws {
+        let pdf = PDFDocument()
+        let page = try XCTUnwrap(PDFPage(image: UIGraphicsImageRenderer(size: CGSize(width: 612, height: 792)).image { _ in }))
+        page.setBounds(CGRect(x: 0, y: 0, width: 612, height: 792), for: .mediaBox)
+        let turned = try XCTUnwrap(PDFPage(image: UIGraphicsImageRenderer(size: CGSize(width: 612, height: 792)).image { _ in }))
+        turned.setBounds(CGRect(x: 0, y: 0, width: 612, height: 792), for: .mediaBox)
+        turned.rotation = 90
+        pdf.insert(page, at: 0)
+        pdf.insert(turned, at: 1)
+        XCTAssertEqual(HandwritingEditorView.sheetSizes(of: pdf), [CGSize(width: 816, height: 1056), CGSize(width: 1056, height: 816)])
+    }
+
+    // MARK: Paper, layout, view
+
+    func testPaperAndLayoutAreSavedAndUndone() {
+        let model = model()
+        model.setPaper(.dots)
+        model.setLayout(.infinite)
+        let saved = model.document.serialized()
+        XCTAssertTrue(saved.contains(#""paper":"dots""#), saved)
+        XCTAssertTrue(saved.contains(#""layout":"infinite""#), saved)
+        model.undo()
+        XCTAssertEqual(model.document.layout, .pages)
+        model.undo()
+        XCTAssertEqual(model.document.paper, .ruled)
+    }
+
+    func testWhereTheNoteWasLookedAtIsSavedWithIt() {
+        let model = model()
+        model.addStroke(points: horizontal(y: 100), hasRealPressure: false)
+        let saved = model.savedJSON(view: InkDocument.View(x: 397.25, y: 500, zoom: 0.5))
+        XCTAssertEqual(InkDocument(content: saved).view, InkDocument.View(x: 397.3, y: 500, zoom: 0.5))
+        XCTAssertNil(model.document.view, "the note being written keeps no view of its own")
+    }
+
+    func testAPenWithItsOwnSensitivityWritesIt() throws {
+        let model = model()
+        model.sensitivity = 80
+        model.addStroke(points: horizontal(y: 100), hasRealPressure: true)
+        model.sensitivity = InkFormat.defaultSensitivity
+        model.addStroke(points: horizontal(y: 200), hasRealPressure: true)
+        let strokes = model.document.strokes
+        XCTAssertEqual(strokes[0].sensitivity, 80)
+        XCTAssertNil(strokes[1].sensitivity, "the default isn't written")
+    }
+}

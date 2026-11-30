@@ -109,6 +109,7 @@ final class CollectionNoteModelsTests: XCTestCase {
         XCTAssertEqual(M.defaultIconClass(type: .code, hasChildren: true), "bx bx-code")
         XCTAssertEqual(M.defaultIconClass(type: .file, hasChildren: false), "bx bx-file")
         XCTAssertEqual(M.defaultIconClass(type: .book, hasChildren: true), "bx bx-book")
+        XCTAssertEqual(M.defaultIconClass(type: .canvas, hasChildren: false), "bx bx-chalkboard", "Trilium v0.108's canvas icon")
     }
 
     // MARK: Table view

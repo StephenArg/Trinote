@@ -2591,7 +2591,8 @@ private struct CreateChildNoteFromTreeSheet: View {
                         supportsKanban: supportsKanbanNoteType,
                         supportsPresentation: supportsPresentationNoteType,
                         supportsAIChat: appState.showsAIEntryPoints,
-                        supportsDashboard: TriliumServerCompatibility.supportsDashboardView(appState.serverAppInfo)
+                        supportsDashboard: TriliumServerCompatibility.supportsDashboardView(appState.serverAppInfo),
+                        supportsHandwriting: TriliumServerCompatibility.supportsHandwriting(appState.serverAppInfo)
                     )
                 }
 

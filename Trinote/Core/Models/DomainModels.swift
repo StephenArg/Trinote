@@ -30,8 +30,13 @@ struct NoteItem: Identifiable, Hashable, Sendable {
     var isContentWritable: Bool = true
 
     var id: String { noteId }
-    /// Whether the editor can open the note: a type it edits, on a note the server saves.
+    /// Whether the editor can open the note: a type it edits, on a note the server saves. A handwriting note opens
+    /// in its own editor (`NoteDetailViewModel.startEditing`), never as code.
     var isContentEditable: Bool { type.isEditable && isContentWritable }
+    /// A Trilium v0.108+ handwriting note: a `code` note of the handwriting media type.
+    var isHandwriting: Bool { TriliumHandwriting.isHandwriting(type: type, mime: mime) }
+    /// A Markdown note: a `code` note of a Markdown media type.
+    var isMarkdown: Bool { type == .markdown || (type == .code && CodeNoteLanguage.isMarkdownMime(mime)) }
     /// Branch placements are canonical; `childNoteIds` alone can be stale after a server delete until reconcile runs.
     var hasChildren: Bool { !childBranchIds.isEmpty }
     var isRoot: Bool { noteId == "root" }
@@ -232,6 +237,7 @@ struct NoteItem: Identifiable, Hashable, Sendable {
 
     /// User-facing type string for tree accessibility and metadata (maps semantic overlays over raw `book`).
     var uiNoteTypeDisplayName: String {
+        if isHandwriting { return TriliumHandwriting.displayName }
         if isSemanticGeoMap { return NoteType.geoMap.displayName }
         if isSemanticPresentation { return NoteType.presentation.displayName }
         if isSemanticKanban { return NoteType.kanban.displayName }
@@ -449,19 +455,58 @@ struct AttachmentItem: Identifiable, Hashable, Sendable {
     var isImage: Bool { mime.hasPrefix("image/") }
     /// Trilium's PDF viewer keeps the reader's page and zoom in this attachment on the PDF file note.
     var isPDFViewerState: Bool { title == "pdfHistory.json" && mime == "application/json" }
+    /// Trilium v0.108+ keeps the table of contents it reads from a document in an attachment of this role.
+    var isTableOfContentsCache: Bool { role == "tocCache" }
+    /// The roles of what Trilium makes for itself (the "system" half of its `ATTACHMENT_ROLE_GROUPS`): a link
+    /// preview's site icon and thumbnail, a collection's view settings, shapes saved to a canvas library, the file an
+    /// import was read from, a recording's transcript and a file's table of contents. A role nobody here knows
+    /// counts as the user's, as in Trilium.
+    static let appMadeRoles: Set<String> = [
+        "favicon", "coverImage", "viewConfig", "canvasLibraryItem", "importSource", "transcript", "tocCache",
+    ]
+    var hasAppMadeRole: Bool { Self.appMadeRoles.contains(role) }
+    /// Whether this is the picture Trilium keeps of a note of the server's `serverType` and `mime`.
+    func isPicture(ofNoteOfServerType serverType: String?, mime: String?) -> Bool {
+        guard let pictureTitle = TriliumNotePicture.attachmentTitle(serverType: serverType, mime: mime) else { return false }
+        return title == pictureTitle
+    }
     var humanReadableSize: String { ByteCountFormatter.string(fromByteCount: Int64(contentLength), countStyle: .file) }
 }
 
 extension Array where Element == AttachmentItem {
-    /// What attachment lists show: not viewer state, and not the picture Trilium keeps of a drawing in the note
-    /// (`<attachmentId>.svg`), which is generated from the drawing listed beside it.
+    /// What attachment lists show first: what someone put on the note. Not viewer state, not the picture Trilium
+    /// keeps of a drawing in the note (`<attachmentId>.svg`, generated from the drawing listed beside it), and not
+    /// what Trilium makes for itself by role (`AttachmentItem.appMadeRoles`): the pictures of link previews, a
+    /// collection's view settings, the table of contents read from a file.
     var userVisible: [AttachmentItem] {
         let drawingIds = Set(filter { $0.mime.lowercased() == AttachmentItem.drawingMIME }.map(\.attachmentId))
         return filter { attachment in
-            if attachment.isPDFViewerState { return false }
+            if attachment.isPDFViewerState || attachment.hasAppMadeRole { return false }
             guard attachment.title.hasSuffix(".svg") else { return true }
             return !drawingIds.contains(String(attachment.title.dropLast(4)))
         }
+    }
+
+    /// `userVisible` on a note of the server's `serverType` and `mime`, also without the picture Trilium keeps of
+    /// the note itself (a canvas's `canvas-export.svg`, a handwriting note's `handwriting-export.svg`, …). This is
+    /// Trilium's "user" half of the list (`partitionAttachmentsByGroup`).
+    func userVisible(onNoteOfServerType serverType: String?, mime: String?) -> [AttachmentItem] {
+        userVisible.filter { !$0.isPicture(ofNoteOfServerType: serverType, mime: mime) }
+    }
+
+    /// The other half: what Trilium made for itself while doing something else. The list keeps these folded away.
+    func madeByTrilium(onNoteOfServerType serverType: String?, mime: String?) -> [AttachmentItem] {
+        let user = Set(userVisible(onNoteOfServerType: serverType, mime: mime).map(\.attachmentId))
+        return filter { !user.contains($0.attachmentId) }
+    }
+
+    /// What Remove All deletes: what the user put on the note, and with each drawing the picture generated from it.
+    /// What Trilium keeps for itself stays, as the note and its previews are drawn from it.
+    func removableByUser(onNoteOfServerType serverType: String?, mime: String?) -> [AttachmentItem] {
+        let user = userVisible(onNoteOfServerType: serverType, mime: mime)
+        let removedDrawingIds = Set(user.filter { $0.mime.lowercased() == AttachmentItem.drawingMIME }.map(\.attachmentId))
+        let pictures = filter { $0.title.hasSuffix(".svg") && removedDrawingIds.contains(String($0.title.dropLast(4))) }
+        return user + pictures
     }
 }
 
