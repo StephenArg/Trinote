@@ -374,6 +374,7 @@ struct MainShellModifiers: ViewModifier {
             }
             .animation(.easeInOut(duration: 0.25), value: appState.localTransfer.successNotification)
             .onChange(of: appState.networkMonitor.isConnected) { _, online in
+                appState.forgetInternalAddressFailure()
                 guard online, appState.isAuthenticated else { return }
                 Task {
                     let refreshed = await appState.refreshTriliumSession()

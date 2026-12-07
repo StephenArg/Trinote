@@ -820,6 +820,12 @@ final class TreeViewModel {
     }
 
     func deleteNoteAndSubnotes(noteId: String, eraseNotes: Bool = false) async -> Bool {
+        do {
+            try ProtectedDeleteGuard.check(noteIds: [noteId], appState: appState)
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
         guard await deleteNoteAndSubnotesWithoutRefresh(noteId: noteId, eraseNotes: eraseNotes) else { return false }
         await refresh()
         return true
@@ -840,6 +846,12 @@ final class TreeViewModel {
     func deleteNotesAndSubnotes(noteIds: [String], eraseNotes: Bool) async -> Int {
         let noteIds = noteIds.filter { $0 != "root" }
         guard !noteIds.isEmpty else { return 0 }
+        do {
+            try ProtectedDeleteGuard.check(noteIds: noteIds, appState: appState)
+        } catch {
+            self.error = error.localizedDescription
+            return noteIds.count
+        }
         deletionProgress = DeletionProgress(completed: 0, total: nil)
         defer { deletionProgress = nil }
 

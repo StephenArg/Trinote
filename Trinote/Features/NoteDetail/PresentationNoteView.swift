@@ -3,6 +3,7 @@ import WebKit
 
 /// Native swipeable presentation viewer for Trilium `#viewType=presentation` collections.
 struct PresentationNoteView: View {
+    @Environment(AppState.self) private var appState
     @Bindable var viewModel: NoteDetailViewModel
     let note: NoteItem
     var onOpenSlide: (String) -> Void
@@ -21,6 +22,8 @@ struct PresentationNoteView: View {
     @State private var backgroundDraft = ""
     @State private var slideToDelete: PresentationModels.Slide?
     @State private var showDeleteConfirm = false
+    /// A delete waiting for protected notes to be unlocked (issue #44).
+    @State private var protectedDeleteRequest: ProtectedDeleteUnlockRequest?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -91,6 +94,7 @@ struct PresentationNoteView: View {
                 Text(slide.title)
             }
         }
+        .protectedDeleteUnlockPrompt($protectedDeleteRequest)
         .sheet(isPresented: $showThemePicker) {
             themePickerSheet
         }
@@ -175,8 +179,14 @@ struct PresentationNoteView: View {
                         Label(String(localized: "Background…", comment: "Presentation slide background menu"), systemImage: "paintbrush")
                     }
                     Button(role: .destructive) {
-                        slideToDelete = slide
-                        showDeleteConfirm = true
+                        ProtectedDeleteGuard.requestDelete(
+                            noteIds: [slide.noteId],
+                            appState: appState,
+                            request: $protectedDeleteRequest
+                        ) {
+                            slideToDelete = slide
+                            showDeleteConfirm = true
+                        }
                     } label: {
                         Label(String(localized: "Delete Slide", comment: "Presentation delete slide"), systemImage: "trash")
                     }

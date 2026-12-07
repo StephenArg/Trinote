@@ -253,6 +253,9 @@ final class NoteDetailViewModel {
     var serverProfileId: String? { appState.activeProfile?.id }
     var isOnline: Bool { appState.isOnline }
     var serverBaseURL: URL? { (appState.client as? TriliumClient)?.baseURL }
+    /// The server's External URL whichever address is in use (issue #6): what server-hosted image references and
+    /// public share links are resolved against, the same as the cache does (`PersistenceManager`).
+    var externalServerBaseURL: URL? { (appState.client as? TriliumClient)?.externalBaseURL }
 
     /// Pull-to-refresh count for images on the server's own domain outside Trilium (`ServerFileImageURLs`). Goes
     /// into their `trinote-img://server` URLs so the web view asks for them again after a pull.
@@ -263,7 +266,7 @@ final class NoteDetailViewModel {
     /// Whether `html` has images the read-only view must rewrite: Trilium's own, or same-origin server files.
     private func bodyNeedsImageRewrite(_ html: String) -> Bool {
         TriliumInlineImageCaching.hasResolvableInlineImageURLs(in: html)
-            || ServerFileImageURLs.containsCandidates(in: html, serverBase: serverBaseURL)
+            || ServerFileImageURLs.containsCandidates(in: html, serverBase: externalServerBaseURL)
     }
 
     /// The note's pull-to-refresh gesture: like `refresh(force: true)`, and its server-hosted images (which change
@@ -959,7 +962,7 @@ final class NoteDetailViewModel {
             serverProfileId: profileId,
             sourceNoteId: noteId,
             parentNoteIds: parentNoteIdsForCache(noteId: noteId),
-            serverFileBase: serverBaseURL,
+            serverFileBase: externalServerBaseURL,
             serverFileVersion: serverImageGeneration
         )
         return Self.dedupeTrinoteImageNoteIdAttributesInHTML(inlined)
@@ -1090,7 +1093,7 @@ final class NoteDetailViewModel {
         // Include resolution can embed nested HTML with new api/images URLs — inline again.
         guard var after = contentString else { return }
         if after.containsASCII("api/images") || after.containsASCII("api/attachments")
-            || ServerFileImageURLs.containsCandidates(in: after, serverBase: serverBaseURL) {
+            || ServerFileImageURLs.containsCandidates(in: after, serverBase: externalServerBaseURL) {
             let inlined = await inlineAttachmentImages(in: after)
             if inlined != after {
                 contentString = inlined
@@ -1360,7 +1363,7 @@ final class NoteDetailViewModel {
         // load through the scheme handler instead, and keep their written `src` in `data-trinote-original-src`.
         return ServerFileImageURLs.rewriteImageSources(
             in: decorated,
-            serverBase: serverBaseURL,
+            serverBase: externalServerBaseURL,
             version: serverImageGeneration,
             keepingOriginal: true
         )
@@ -1656,7 +1659,7 @@ final class NoteDetailViewModel {
         guard note?.type == .text else { return }
         guard var s = contentString, !s.isEmpty else { return }
         if s.containsASCII("api/images") || s.containsASCII("api/attachments")
-            || ServerFileImageURLs.containsCandidates(in: s, serverBase: serverBaseURL) {
+            || ServerFileImageURLs.containsCandidates(in: s, serverBase: externalServerBaseURL) {
             let inlined = await inlineAttachmentImages(in: s)
             if inlined != s {
                 contentString = inlined
@@ -3888,6 +3891,7 @@ final class NoteDetailViewModel {
 
     func deleteNote(eraseNotes: Bool = false) async -> Bool {
         let nid = self.noteId
+        guard passesProtectedDeleteGuard([nid]) else { return false }
         self.isSaving = true
         defer { self.isSaving = false }
 
@@ -3928,6 +3932,18 @@ final class NoteDetailViewModel {
         }
     }
 
+    /// False, with the reason shown, while deleting `noteIds` has to wait for protected notes to be unlocked (issue #44).
+    func passesProtectedDeleteGuard(_ noteIds: [String]) -> Bool {
+        do {
+            try ProtectedDeleteGuard.check(noteIds: noteIds, appState: appState)
+            return true
+        } catch {
+            saveError = error.localizedDescription
+            showSaveError = true
+            return false
+        }
+    }
+
     /// Deleting the note drops the edit and any queued body upload, so leaving the screen can't queue a save
     /// (or a draft) for a note that's gone. A body upload that fails stops the whole upload queue.
     private func endEditingForDeletedNote(profileId: String) {
@@ -3955,6 +3971,7 @@ final class NoteDetailViewModel {
             showSaveError = true
             return false
         }
+        guard passesProtectedDeleteGuard([childNoteId]) else { return false }
         isSaving = true
         defer { isSaving = false }
 
@@ -5686,6 +5703,7 @@ final class NoteDetailViewModel {
     /// everywhere. Online-only.
     @discardableResult
     func deleteKanbanCard(noteId cardNoteId: String, branchId: String, alsoRemoveClones: Bool) async -> Bool {
+        guard passesProtectedDeleteGuard([cardNoteId]) else { return false }
         guard let client, isOnline else {
             saveError = String(localized: "Connect to the server to delete cards.", comment: "Kanban offline delete card")
             showSaveError = true
@@ -5724,6 +5742,7 @@ final class NoteDetailViewModel {
     /// Stops at the first failure. Online-only.
     @discardableResult
     func deleteKanbanCards(_ cards: [(noteId: String, branchId: String)]) async -> Bool {
+        guard passesProtectedDeleteGuard(cards.map(\.noteId)) else { return false }
         guard let client, isOnline else {
             saveError = String(localized: "Connect to the server to delete cards.", comment: "Kanban offline delete card")
             showSaveError = true
@@ -6413,7 +6432,7 @@ final class NoteDetailViewModel {
     var isSharedPublicly = false
 
     func shareURLForCurrentNote() -> URL? {
-        guard let note, let base = serverBaseURL else { return nil }
+        guard let note, let base = externalServerBaseURL else { return nil }
         guard isSharedPublicly else { return nil }
         return TriliumSharing.publicShareURL(baseURL: base, note: note)
     }

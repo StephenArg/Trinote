@@ -1,6 +1,7 @@
 import Foundation
 
-/// The work behind "Add to Today's Journal", apart from the App Intents types so it can be tested.
+/// The work behind "Add to Today's Journal" and "Append to Note", apart from the App Intents types so it can be
+/// tested.
 @MainActor
 enum JournalShortcut {
     enum Outcome: Equatable {
@@ -10,17 +11,45 @@ enum JournalShortcut {
         case savedOnDevice(ShortcutError)
     }
 
-    /// Adds `text` to today's journal note, or keeps it on the device when it can't be added now.
+    /// What became of one run: the outcome and the queued capture it was about (for the unlock hand-over).
+    struct Capture {
+        let outcome: Outcome
+        let entryId: UUID
+    }
+
+    /// Adds `text` to today's journal note (the workspace's own journal when one is given), or to the end of
+    /// `targetNoteId`; keeps it on the device when it can't be added now.
     static func add(
         text: String,
         addTime: Bool,
+        workspaceNoteId: String? = nil,
+        targetNoteId: String? = nil,
+        targetTitle: String? = nil,
         now: Date = Date(),
         queue: JournalCaptureQueue = .shared
-    ) async throws -> Outcome {
+    ) async throws -> Capture {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw ShortcutError.needsText }
         let profileId = try await ShortcutSession.activeProfileId()
-        let entry = JournalCapture.Entry(text: trimmed, addTime: addTime, capturedAt: now, profileId: profileId)
+        // Settings' waiting list shows the target; a protected note's title isn't stored readable.
+        let storedTitle = targetTitle.map { title in
+            guard let targetNoteId, PersistenceManager.isInitialized else { return title }
+            return PersistenceManager.shared.storableTitle(title, noteId: targetNoteId, serverProfileId: profileId)
+        }
+        let entry = JournalCapture.Entry(
+            text: trimmed,
+            addTime: addTime,
+            capturedAt: now,
+            profileId: profileId,
+            workspaceNoteId: workspaceNoteId,
+            targetNoteId: targetNoteId,
+            targetTitle: storedTitle
+        )
+        return Capture(outcome: try await add(entry, queue: queue), entryId: entry.id)
+    }
+
+    private static func add(_ entry: JournalCapture.Entry, queue: JournalCaptureQueue) async throws -> Outcome {
+        let profileId = entry.profileId
 
         // Saved first, so the text survives the action being stopped half way.
         do {
@@ -29,7 +58,9 @@ enum JournalShortcut {
             Log.sync.error("Couldn't save a journal capture on the device: \(error)")
             let session = try await ShortcutSession.acquire(profileId: profileId)
             do {
-                let note = try await JournalCapture.append(entry, client: session.client, protectedSessionActive: session.protectedSessionActive)
+                let note = entry.targetNoteId != nil
+                    ? try await NoteAppend.append(entry, client: session.client, protectedSessionActive: session.protectedSessionActive)
+                    : try await JournalCapture.append(entry, client: session.client, protectedSessionActive: session.protectedSessionActive)
                 session.notesChanged([note.noteId])
                 return .added(noteTitle: note.title)
             } catch {

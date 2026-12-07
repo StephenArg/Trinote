@@ -1,8 +1,10 @@
 import Foundation
 
-/// A note to open that was asked for from outside the app's screens (the Open Today's Journal Shortcut).
+/// A note to open that was asked for from outside the app's screens (the Open Today's Journal Shortcut), or text a
+/// Shortcut saved for a protected note, to add once protected notes are unlocked here.
 enum ExternalOpenRequest: Sendable, Equatable {
     case todaysJournal
+    case unlockForCapture(UUID)
 }
 
 /// What the notes tree opens for a Shortcut: a note to read, a note to edit (one Create Note just made), or why it
@@ -37,6 +39,8 @@ extension AppState {
         // Signed out, the login screen is what shows.
         guard isAuthenticated, let profileId = activeProfile?.id else { return }
         switch request {
+        case .unlockForCapture(let entryId):
+            await startShortcutUnlock(entryId: entryId)
         case .todaysJournal:
             // Already synced: open it at once, even while a cold launch is still restoring the session.
             let day = TodaysJournalNote.localISODay(Date())

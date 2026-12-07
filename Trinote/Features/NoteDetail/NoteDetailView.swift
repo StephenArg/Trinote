@@ -81,6 +81,7 @@ struct NoteDetailView: View {
         retargetActiveOpenTab: Bool = true,
         attachmentIdToInsert: String? = nil,
         attachmentTitleToInsert: String? = nil,
+        siblingParentNoteId: String? = nil,
         onClose: ((NoteRoute?) -> Void)? = nil
     ) {
         self.noteId = noteId
@@ -96,6 +97,7 @@ struct NoteDetailView: View {
         self.onClose = onClose
         _activeNoteId = State(initialValue: noteId)
         _activeOpenTabId = State(initialValue: openTabId)
+        _siblingParentNoteId = State(initialValue: siblingParentNoteId)
 
         if let aid = attachmentIdToInsert, !aid.isEmpty {
             let titleForInsert = (attachmentTitleToInsert?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
@@ -162,6 +164,8 @@ struct NoteDetailView: View {
     @State private var handwritingConversionSkipped: Int?
     /// Protect (true) or Unprotect (false) Subtree waiting for confirmation in its alert.
     @State private var pendingSubtreeProtection: Bool?
+    /// A delete waiting for protected notes to be unlocked (issue #44).
+    @State private var protectedDeleteRequest: ProtectedDeleteUnlockRequest?
     /// The document password typed in that alert while the protected session is closed.
     @State private var subtreeProtectionPassword = ""
     @State private var showAttributesSheet = false
@@ -222,6 +226,15 @@ struct NoteDetailView: View {
 
     /// Floating Edit chip: shown when opening an editable note; hides on scroll **up**, shows on scroll **down**.
     @State private var showFloatingEditButton = false
+    /// Previous/Next Note Buttons (issue #12): the folder the arrows step through, from the tree row that opened
+    /// the note, else the note's first parent once it has loaded. Kept while stepping, so a clone stays in its folder.
+    @State private var siblingParentNoteId: String?
+    /// That folder's notes in tree order, and the folder they were loaded for.
+    @State private var siblingNoteIds: [String] = []
+    @State private var siblingNoteIdsParent: String?
+    @AppStorage(NoteFloatingButtons.siblingArrowsKey) private var siblingArrowsEnabled = NoteFloatingButtons.siblingArrowsDefault
+    @AppStorage(NoteFloatingButtons.siblingArrowsWrapKey) private var siblingArrowsWrap = NoteFloatingButtons.siblingArrowsWrapDefault
+    @AppStorage(NoteFloatingButtons.alwaysVisibleKey) private var floatingButtonsAlwaysVisible = NoteFloatingButtons.alwaysVisibleDefault
     /// Values the read-only scroll updates every frame. A plain reference so writing them doesn't
     /// invalidate this view while scrolling; nothing on screen reads them.
     @State private var scrollTracking = ReadOnlyScrollTracking()
@@ -427,6 +440,18 @@ struct NoteDetailView: View {
         !noteEditorLongPressToEdit && note.isContentEditable && !vm.needsProtectedSession && !vm.isEditing
     }
 
+    /// The ‹ › arrows show: the setting is on, the note isn't on the Calendar, Today or Pinned Note tab, it isn't
+    /// being edited, and its folder holds another note. A locked protected note keeps them, to step past it.
+    private func siblingArrowsEligible(vm: NoteDetailViewModel, note: NoteItem) -> Bool {
+        siblingArrowsEnabled && !opensNotesOnNotesTab && !vm.isEditing
+            && siblingNoteIds.count > 1 && siblingNoteIds.contains(note.noteId)
+    }
+
+    /// Any of the reading screen's floating buttons shows: the edit button or the arrows.
+    private func floatingChipsEligible(vm: NoteDetailViewModel, note: NoteItem) -> Bool {
+        floatingEditFABEligible(vm: vm, note: note) || siblingArrowsEligible(vm: vm, note: note)
+    }
+
     /// Always show the edit FAB when a note opens; suppress directional hide until layout / scroll restore settles.
     private func presentFloatingEditOnNoteOpen(vm: NoteDetailViewModel, note: NoteItem) {
         floatingEditSettlingEndWorkItem?.cancel()
@@ -434,7 +459,7 @@ struct NoteDetailView: View {
         floatingEditScrollBaselineReady = false
         scrollTracking.lastContentOffsetY = 0
         floatingEditIgnoreDirectionalScroll = true
-        guard floatingEditFABEligible(vm: vm, note: note) else {
+        guard floatingChipsEligible(vm: vm, note: note) else {
             if showFloatingEditButton {
                 withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
                     showFloatingEditButton = false
@@ -474,7 +499,7 @@ struct NoteDetailView: View {
         floatingEditIgnoreDirectionalScroll = false
         floatingEditScrollBaselineReady = false
         scrollTracking.lastContentOffsetY = 0
-        guard floatingEditFABEligible(vm: vm, note: note) else {
+        guard floatingChipsEligible(vm: vm, note: note) else {
             if showFloatingEditButton {
                 withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
                     showFloatingEditButton = false
@@ -491,7 +516,7 @@ struct NoteDetailView: View {
 
     /// Uses `UIScrollView.contentOffset.y` (via `NoteDetailScrollOffsetReader`): increases when scrolling **down**, decreases when scrolling **up**.
     private func updateFloatingEditVisibility(contentOffsetY: CGFloat, vm: NoteDetailViewModel, note: NoteItem) {
-        guard !noteEditorLongPressToEdit, note.isContentEditable, !vm.needsProtectedSession, !vm.isEditing else {
+        guard floatingChipsEligible(vm: vm, note: note) else {
             if showFloatingEditButton {
                 withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
                     showFloatingEditButton = false
@@ -500,6 +525,17 @@ struct NoteDetailView: View {
             scrollTracking.lastContentOffsetY = contentOffsetY
             floatingEditScrollBaselineReady = false
             floatingEditIgnoreDirectionalScroll = true
+            return
+        }
+
+        // Keep Floating Buttons Visible: scrolling never hides them.
+        if floatingButtonsAlwaysVisible {
+            scrollTracking.lastContentOffsetY = contentOffsetY
+            if !showFloatingEditButton {
+                withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
+                    showFloatingEditButton = true
+                }
+            }
             return
         }
 
@@ -567,7 +603,8 @@ struct NoteDetailView: View {
     private func updateEditorSaveCancelChipVisibility(contentOffsetY: CGFloat, verticallyScrollable: Bool = true) {
         lastSaveChipEditorScrollY = contentOffsetY
         lastSaveChipEditorVerticallyScrollable = verticallyScrollable
-        if !verticallyScrollable {
+        // Keep Floating Buttons Visible: scrolling never hides the save button.
+        if !verticallyScrollable || floatingButtonsAlwaysVisible {
             lastEditorScrollOffsetY = contentOffsetY
             editorSaveCancelScrollBaselineReady = true
             if !showEditorSaveCancelChip {
@@ -631,6 +668,8 @@ struct NoteDetailView: View {
     }
 
     private func handleEditorSaveChipTypingActivity() {
+        // Keep Floating Buttons Visible: typing never hides the save button.
+        if floatingButtonsAlwaysVisible { return }
         guard Date() >= editorSaveChipIgnoreTypingUntil else { return }
         if !lastSaveChipEditorVerticallyScrollable { return }
         if lastSaveChipEditorScrollY <= Self.noteDetailFloatingChipsAtTopY { return }
@@ -679,7 +718,7 @@ struct NoteDetailView: View {
     /// editability changes. Keeps the FAB in sync when the user flips the toggle while a note
     /// is on screen, without waiting for the next scroll event.
     private func refreshFloatingEditVisibility(vm: NoteDetailViewModel, note: NoteItem) {
-        if floatingEditFABEligible(vm: vm, note: note) {
+        if floatingChipsEligible(vm: vm, note: note) {
             presentFloatingEditOnNoteOpen(vm: vm, note: note)
             scheduleFloatingEditScrollSettlingEndIfNeeded()
         } else if showFloatingEditButton {
@@ -696,18 +735,82 @@ struct NoteDetailView: View {
         Button {
             vm.startEditing()
         } label: {
-            Image("EditNoteFloating")
-                .resizable()
-                .renderingMode(.template)
-                .aspectRatio(contentMode: .fit)
-                .frame(width: 24, height: 24)
-                .foregroundStyle(.primary)
-                .padding(12)
-                .background(.ultraThinMaterial, in: Circle())
-                .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
+            FloatingCircleButtonLabel {
+                Image("EditNoteFloating")
+                    .resizable()
+                    .renderingMode(.template)
+                    .aspectRatio(contentMode: .fit)
+            }
         }
         .buttonStyle(.plain)
         .accessibilityLabel(String(localized: "Edit note", comment: "Floating scroll edit button"))
+    }
+
+    /// The reading screen's bottom-right buttons: ‹ › (issue #12) left of the edit button, each when eligible.
+    private func floatingButtonRow(vm: NoteDetailViewModel, note: NoteItem) -> some View {
+        HStack(spacing: 12) {
+            if siblingArrowsEligible(vm: vm, note: note) {
+                let neighbours = SiblingNoteOrder.neighbours(of: note.noteId, in: siblingNoteIds, wraps: siblingArrowsWrap)
+                SiblingNoteArrowButtons(previous: siblingStep(neighbours.previous), next: siblingStep(neighbours.next))
+            }
+            if floatingEditFABEligible(vm: vm, note: note) {
+                floatingEditFAB(vm: vm)
+            }
+        }
+    }
+
+    private func siblingStep(_ noteId: String?) -> (() -> Void)? {
+        guard let noteId else { return nil }
+        return { stepToSibling(noteId) }
+    }
+
+    /// Shows `noteId` in place of the note on screen, like switching open tabs, keeping the folder. The open tab
+    /// follows it as it does any note opened here, and the note opens at its top.
+    private func stepToSibling(_ noteId: String) {
+        guard noteId != activeNoteId, viewModel?.isEditing != true else { return }
+        if siblingParentNoteId == nil { siblingParentNoteId = siblingNoteIdsParent }
+        scrollTracking.fraction = 0
+        scrollTracking.offset = nil
+        readOnlyScrollFractionPendingRestore = nil
+        readOnlyScrollOffsetPendingRestore = nil
+        isReadOnlyScrollRevealPending = false
+        lastAppliedReadScrollTabId = nil
+        viewModel = nil
+        // The next note mustn't save through this one's editor.
+        editorWebView = nil
+        activeNoteId = noteId
+    }
+
+    private struct SiblingLoadKey: Hashable {
+        let enabled: Bool
+        let parentNoteId: String?
+        let noteId: String
+    }
+
+    private var siblingLoadKey: SiblingLoadKey {
+        SiblingLoadKey(
+            enabled: siblingArrowsEnabled && !opensNotesOnNotesTab,
+            parentNoteId: siblingParentNoteId ?? viewModel?.note?.parentNoteIds.first,
+            noteId: activeNoteId
+        )
+    }
+
+    /// Loads the folder's notes for the arrows: again when the folder changes or the note isn't in the list.
+    private func loadSiblingNotes(_ key: SiblingLoadKey) async {
+        guard key.enabled, let parent = key.parentNoteId, parent != "none" else {
+            if !siblingNoteIds.isEmpty { siblingNoteIds = [] }
+            siblingNoteIdsParent = nil
+            return
+        }
+        guard siblingNoteIdsParent != parent || !siblingNoteIds.contains(key.noteId) else { return }
+        let ids = await SiblingNoteOrder.load(parentNoteId: parent, appState: appState)
+        guard !Task.isCancelled else { return }
+        let wasEligible = viewModel.flatMap { vm in vm.note.map { floatingChipsEligible(vm: vm, note: $0) } }
+        siblingNoteIds = ids
+        siblingNoteIdsParent = parent
+        if let vm = viewModel, let note = vm.note, floatingChipsEligible(vm: vm, note: note) != wasEligible {
+            refreshFloatingEditVisibility(vm: vm, note: note)
+        }
     }
 
     private static let richTextEditorScrollFractionScript = """
@@ -1213,6 +1316,7 @@ struct NoteDetailView: View {
                 TabBarHiddenEnforcer(hidden: viewModel?.isEditing == true)
             }
             .task(id: activeNoteId) { await initialLoad() }
+            .task(id: siblingLoadKey) { await loadSiblingNotes(siblingLoadKey) }
             // Tab switches swap the note in place, so report on change as well as on (re)appear.
             .onChange(of: activeNoteId, initial: true) { _, id in noteWorkspace?.visibleNoteId = id }
             .navigationDestination(item: $navigateToNoteId) { linkedNoteId in
@@ -2128,7 +2232,8 @@ struct NoteDetailView: View {
                         metadataSection(note, vm: vm)
                     }
 
-                    if note.isContentEditable, !vm.needsProtectedSession, !noteEditorLongPressToEdit {
+                    if (note.isContentEditable && !vm.needsProtectedSession && !noteEditorLongPressToEdit)
+                        || siblingArrowsEligible(vm: vm, note: note) {
                         Color.clear.frame(
                             height: NoteDetailFloatingChipLayout.scrollClearance(
                                 findBarPresented: findControl.isPresented,
@@ -2183,8 +2288,8 @@ struct NoteDetailView: View {
             .simultaneousGesture(longPressToEditGesture(vm: vm, note: note))
             .opacity(isReadOnlyScrollRevealPending ? 0 : 1)
 
-            if showFloatingEditButton && !noteEditorLongPressToEdit && !isReadOnlyScrollRevealPending {
-                floatingEditFAB(vm: vm)
+            if showFloatingEditButton && !isReadOnlyScrollRevealPending {
+                floatingButtonRow(vm: vm, note: note)
                     .padding(.trailing, 16)
                     .padding(.bottom, findControl.isPresented ? 56 : 12)
                     .transition(.scale(scale: 0.88).combined(with: .opacity))
@@ -2241,24 +2346,14 @@ struct NoteDetailView: View {
                 withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
                     showFloatingEditButton = false
                 }
-            } else if floatingEditFABEligible(vm: vm, note: note) {
+            } else if floatingChipsEligible(vm: vm, note: note) {
                 presentFloatingEditOnNoteOpen(vm: vm, note: note)
                 scheduleFloatingEditScrollSettlingEndIfNeeded()
             }
         }
-        .onChange(of: vm.needsProtectedSession) { _, needs in
-            if needs {
-                floatingEditSettlingEndWorkItem?.cancel()
-                floatingEditSettlingEndWorkItem = nil
-                withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
-                    showFloatingEditButton = false
-                }
-                floatingEditScrollBaselineReady = false
-                floatingEditIgnoreDirectionalScroll = true
-            } else if floatingEditFABEligible(vm: vm, note: note) {
-                presentFloatingEditOnNoteOpen(vm: vm, note: note)
-                scheduleFloatingEditScrollSettlingEndIfNeeded()
-            }
+        .onChange(of: vm.needsProtectedSession) { _, _ in
+            // Locked, the edit button hides; the arrows stay to step past the note.
+            refreshFloatingEditVisibility(vm: vm, note: note)
         }
         .onChange(of: noteEditorLongPressToEdit) { _, _ in
             refreshFloatingEditVisibility(vm: vm, note: note)
@@ -2643,6 +2738,7 @@ struct NoteDetailView: View {
                 },
                 onCancel: { eraseNotesOnDelete = false }
             )
+            .protectedDeleteUnlockPrompt($protectedDeleteRequest)
             .confirmationDialog(String(localized: "Unsaved Draft", comment: "Draft dialog title"), isPresented: $vm.showDiscardDraft) {
                 Button(String(localized: "Restore Draft", comment: "Draft dialog")) { vm.restoreDraft() }
                 Button(String(localized: "Discard Draft", comment: "Draft dialog"), role: .destructive) { vm.discardDraft() }
@@ -4046,8 +4142,8 @@ struct NoteDetailView: View {
             }
             .simultaneousGesture(longPressToEditGesture(vm: vm, note: note))
 
-            if showFloatingEditButton && !noteEditorLongPressToEdit {
-                floatingEditFAB(vm: vm)
+            if showFloatingEditButton {
+                floatingButtonRow(vm: vm, note: note)
                     .padding(.trailing, 16)
                     .padding(.bottom, 12)
                     .transition(.scale(scale: 0.88).combined(with: .opacity))
@@ -4065,7 +4161,7 @@ struct NoteDetailView: View {
                 withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
                     showFloatingEditButton = false
                 }
-            } else if floatingEditFABEligible(vm: vm, note: note) {
+            } else if floatingChipsEligible(vm: vm, note: note) {
                 presentFloatingEditOnNoteOpen(vm: vm, note: note)
                 scheduleFloatingEditScrollSettlingEndIfNeeded()
             }
@@ -4861,16 +4957,19 @@ struct NoteDetailView: View {
     }
 
     private func handleGeoMapRemoveTrack(vm: NoteDetailViewModel, noteId: String, mapParentNote: NoteItem) {
-        Task {
-            let ok = await vm.deleteChildNote(noteId: noteId)
-            guard ok else { return }
-            clearGeoMapSelection()
-            if vm.client != nil, vm.isOnline {
-                await vm.refreshDirectChildrenMetadataFromServer()
-            } else {
-                await vm.loadChildNotes()
+        // Issue #44: a protected pin or track may need protected notes unlocked first.
+        ProtectedDeleteGuard.requestDelete(noteIds: [noteId], appState: appState, request: $protectedDeleteRequest) {
+            Task {
+                let ok = await vm.deleteChildNote(noteId: noteId)
+                guard ok else { return }
+                clearGeoMapSelection()
+                if vm.client != nil, vm.isOnline {
+                    await vm.refreshDirectChildrenMetadataFromServer()
+                } else {
+                    await vm.loadChildNotes()
+                }
+                loadGeoMapData(vm: vm, note: mapParentNote, force: true)
             }
-            loadGeoMapData(vm: vm, note: mapParentNote, force: true)
         }
     }
 
@@ -4977,19 +5076,22 @@ struct NoteDetailView: View {
     }
 
     private func handleGeoMapRemovePin(vm: NoteDetailViewModel, noteId: String) {
-        Task {
-            let ok = await vm.deleteChildNote(noteId: noteId)
-            guard ok else { return }
-            if geoMapSelection?.noteId == noteId { clearGeoMapSelection() }
-            geoMapPins.removeAll { $0.noteId == noteId }
-            geoMapEditorBridge.removePin(noteId: noteId)
-            if vm.client != nil, vm.isOnline {
-                await vm.refreshDirectChildrenMetadataFromServer()
-            } else {
-                await vm.loadChildNotes()
-            }
-            if let n = vm.note {
-                loadGeoMapData(vm: vm, note: n, force: true)
+        // Issue #44: a protected pin or track may need protected notes unlocked first.
+        ProtectedDeleteGuard.requestDelete(noteIds: [noteId], appState: appState, request: $protectedDeleteRequest) {
+            Task {
+                let ok = await vm.deleteChildNote(noteId: noteId)
+                guard ok else { return }
+                if geoMapSelection?.noteId == noteId { clearGeoMapSelection() }
+                geoMapPins.removeAll { $0.noteId == noteId }
+                geoMapEditorBridge.removePin(noteId: noteId)
+                if vm.client != nil, vm.isOnline {
+                    await vm.refreshDirectChildrenMetadataFromServer()
+                } else {
+                    await vm.loadChildNotes()
+                }
+                if let n = vm.note {
+                    loadGeoMapData(vm: vm, note: n, force: true)
+                }
             }
         }
     }
@@ -6078,8 +6180,14 @@ struct NoteDetailView: View {
 
         Button(role: .destructive) {
             dismissNoteOverflowThen {
-                eraseNotesOnDelete = false
-                vm.showDeleteConfirm = true
+                ProtectedDeleteGuard.requestDelete(
+                    noteIds: [vm.noteId],
+                    appState: appState,
+                    request: $protectedDeleteRequest
+                ) {
+                    eraseNotesOnDelete = false
+                    vm.showDeleteConfirm = true
+                }
             }
         } label: {
             noteOverflowLabel(String(localized: "Delete Note", comment: "Note overflow"), systemImage: "trash")

@@ -18,7 +18,7 @@ struct ShortcutsSettingsSection: View {
                         .environment(appState)
                 } label: {
                     LabeledContent(
-                        String(localized: "Journal captures waiting", comment: "Settings → Shortcuts: journal text saved on the device, not yet added"),
+                        String(localized: "Shortcuts text waiting", comment: "Settings → Shortcuts: text saved on the device by a Shortcut, not yet added"),
                         value: String(waitingCount)
                     )
                 }
@@ -28,8 +28,8 @@ struct ShortcutsSettingsSection: View {
         } footer: {
             // Side effects sit on the footer, as in `AISettingsSection`: List draws a plain Section reliably.
             Text(String(
-                localized: "Trinote's actions in the Shortcuts app: Add to Today's Journal, Create Note and Open Today's Journal. To add to your journal with the Action Button, choose Settings → Action Button → Shortcut, then Add to Today's Journal.",
-                comment: "Settings → Shortcuts footer"
+                localized: "Trinote's actions in the Shortcuts app: Add to Today's Journal (optionally in a workspace's own journal), Append to Note, Create Note and Open Today's Journal. To add to your journal with the Action Button, choose Settings → Action Button → Shortcut, then Add to Today's Journal.",
+                comment: "Settings → Shortcuts footer (with Append to Note)"
             ))
             .task(id: appState.activeProfile?.id) {
                 await reloadWaitingCount()
@@ -68,7 +68,7 @@ struct WaitingJournalCapturesView: View {
                         Text(entry.text)
                             .lineLimit(6)
                             .textSelection(.enabled)
-                        Text(entry.capturedAt.formatted(date: .abbreviated, time: .shortened))
+                        Text(Self.destination(of: entry) + " · " + entry.capturedAt.formatted(date: .abbreviated, time: .shortened))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         if let lastError = entry.lastError {
@@ -81,12 +81,12 @@ struct WaitingJournalCapturesView: View {
                 .onDelete(perform: delete)
             } footer: {
                 Text(String(
-                    localized: "Saved by Add to Today's Journal while the server couldn't be reached, the login had expired, or protected notes were locked. Each is added to the journal day it was captured on.",
-                    comment: "Waiting journal captures footer"
+                    localized: "Saved by Add to Today's Journal or Append to Note while the server couldn't be reached, the login had expired, or protected notes were locked. Journal text is added to the day it was captured on.",
+                    comment: "Waiting Shortcuts text footer (with Append to Note)"
                 ))
             }
         }
-        .navigationTitle(String(localized: "Journal captures waiting", comment: "Settings → Shortcuts: journal text saved on the device, not yet added"))
+        .navigationTitle(String(localized: "Shortcuts text waiting", comment: "Settings → Shortcuts: text saved on the device by a Shortcut, not yet added"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -101,6 +101,18 @@ struct WaitingJournalCapturesView: View {
             }
         }
         .task { await reload() }
+    }
+
+    /// Where the text goes: the note Append to Note picked, or the journal.
+    static func destination(of entry: JournalCapture.Entry) -> String {
+        if entry.targetNoteId != nil {
+            return String(
+                format: String(localized: "To “%@”", comment: "Waiting Shortcuts text: the note it will be appended to; %@ is its title"),
+                locale: .current,
+                entry.targetTitle ?? NoteItem.protectedTitlePlaceholder
+            )
+        }
+        return String(localized: "To today's journal", comment: "Waiting Shortcuts text: it goes to the journal day it was captured on")
     }
 
     private func reload() async {

@@ -229,8 +229,14 @@ extension TriliumClientProtocol {
 // MARK: - Cookie archive (Keychain)
 
 enum TriliumCookieArchive {
-    static func load(into storage: HTTPCookieStorage, data: Data, defaultURL: URL) {
+    /// Restores the saved cookies on their saved hosts. With `otherAddresses` (the server's other address, issue #6),
+    /// Trilium's own cookies saved for one of those hosts are put on `defaultURL`'s host instead: Trilium keeps the
+    /// session on the server, so the same `trilium.sid` works on either address. Cookies a proxy set (Cloudflare,
+    /// Authelia) stay on the host they came from.
+    static func load(into storage: HTTPCookieStorage, data: Data, defaultURL: URL, otherAddresses: [URL] = []) {
         guard let raw = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return }
+        let otherHosts = Set(otherAddresses.compactMap { $0.host?.lowercased() })
+            .subtracting([defaultURL.host?.lowercased() ?? ""])
         for dict in raw {
             var props: [HTTPCookiePropertyKey: Any] = [:]
             for (k, v) in dict {
@@ -238,12 +244,39 @@ enum TriliumCookieArchive {
                 props[key] = v
             }
             guard let cookie = HTTPCookie(properties: props) else { continue }
-            storage.setCookie(cookie)
+            if !otherHosts.isEmpty, !isProxyCookie(name: cookie.name),
+               otherHosts.contains(where: { TriliumCookieNormalizer.cookieMatchesHost(cookie, host: $0) }),
+               let moved = TriliumCookieNormalizer.normalizeForSharedJar([cookie], requestURL: defaultURL).first {
+                storage.setCookie(moved)
+            } else {
+                storage.setCookie(cookie)
+            }
         }
     }
 
     static func export(from storage: HTTPCookieStorage, for url: URL) -> Data? {
         export(cookies: storage.cookies(for: url) ?? [], for: url)
+    }
+
+    /// `url`'s cookies plus the proxy cookies (`isProxyCookie`) of the server's other addresses, so saving while on
+    /// one address keeps the sign-in a proxy in front of the other one gave (issue #6). Trilium's own cookies are
+    /// saved for `url` only: one session, which `load` puts on whichever address is used next.
+    static func export(from storage: HTTPCookieStorage, for url: URL, otherAddresses: [URL]) -> Data? {
+        var cookies = storage.cookies(for: url) ?? []
+        let host = url.host?.lowercased()
+        for other in otherAddresses {
+            guard let otherHost = other.host?.lowercased(), otherHost != host else { continue }
+            cookies += (storage.cookies ?? []).filter {
+                isProxyCookie(name: $0.name) && TriliumCookieNormalizer.cookieMatchesHost($0, host: otherHost)
+            }
+        }
+        return export(cookies: cookies, for: url)
+    }
+
+    /// Cookies a reverse proxy or access gateway in front of Trilium sets (Cloudflare Access, Authelia), not Trilium.
+    static func isProxyCookie(name: String) -> Bool {
+        let lower = name.lowercased()
+        return lower.hasPrefix("cf_") || lower.hasPrefix("__cf") || lower.hasPrefix("authelia")
     }
 
     static func export(cookies: [HTTPCookie], for url: URL) -> Data? {
@@ -320,7 +353,13 @@ private struct ProtectedSessionLoginResponse: Decodable {
 // MARK: - Implementation
 
 actor TriliumClient: TriliumClientProtocol {
-    let baseURL: URL
+    nonisolated let baseURL: URL
+    /// The server's other address (its External URL while this client uses the Internal one, or the reverse;
+    /// issue #6). Empty for a server with one address, which then behaves exactly as before.
+    nonisolated let otherAddresses: [URL]
+    /// The server's External URL: `baseURL` unless this client uses the Internal URL. Public share links and
+    /// server-hosted image references use it, so they don't depend on which address is in use.
+    nonisolated let externalBaseURL: URL
     nonisolated let httpCookieStorage: HTTPCookieStorage
 
     private(set) var isSessionValid = false
@@ -342,10 +381,14 @@ actor TriliumClient: TriliumClientProtocol {
         persistedCookieData: Data? = nil,
         cloudflareAccessCredentials: CloudflareAccessCredentials? = nil,
         urlSessionConfiguration: URLSessionConfiguration? = nil,
-        skipBootstrapWithoutOIDCSession: Bool = false
+        skipBootstrapWithoutOIDCSession: Bool = false,
+        otherAddresses: [URL] = [],
+        externalBaseURL: URL? = nil
     ) {
         self.skipBootstrapWithoutOIDCSession = skipBootstrapWithoutOIDCSession
         self.baseURL = baseURL
+        self.externalBaseURL = externalBaseURL ?? baseURL
+        self.otherAddresses = otherAddresses.filter { $0 != baseURL }
         if let cloudflareAccessCredentials, cloudflareAccessCredentials.isComplete {
             self.cloudflareAccessCredentials = cloudflareAccessCredentials
             self.accessHeaders = cloudflareAccessCredentials.httpHeaders
@@ -362,7 +405,12 @@ actor TriliumClient: TriliumClientProtocol {
         self.httpCookieStorage = jar
 
         if let persistedCookieData {
-            TriliumCookieArchive.load(into: jar, data: persistedCookieData, defaultURL: baseURL)
+            TriliumCookieArchive.load(
+                into: jar,
+                data: persistedCookieData,
+                defaultURL: baseURL,
+                otherAddresses: self.otherAddresses
+            )
         }
 
         self.decoder = JSONDecoder()
@@ -397,7 +445,10 @@ actor TriliumClient: TriliumClientProtocol {
     }
 
     func exportSessionCookieData() -> Data? {
-        TriliumCookieArchive.export(from: httpCookieStorage, for: baseURL)
+        guard !otherAddresses.isEmpty else {
+            return TriliumCookieArchive.export(from: httpCookieStorage, for: baseURL)
+        }
+        return TriliumCookieArchive.export(from: httpCookieStorage, for: baseURL, otherAddresses: otherAddresses)
     }
 
     /// The `trilium.sid` the server last accepted as signed in (`/api/app-info` answered with it during login or

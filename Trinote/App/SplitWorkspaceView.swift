@@ -313,6 +313,7 @@ struct SplitWorkspaceView: View {
                     openTabId: route.openTabId,
                     attachmentIdToInsert: route.attachmentIdToInsert,
                     attachmentTitleToInsert: route.attachmentTitleToInsert,
+                    siblingParentNoteId: route.siblingParentNoteId,
                     onClose: { next in
                         if let next {
                             workspace.open(next)

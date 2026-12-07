@@ -21,6 +21,12 @@ struct SettingsView: View {
     @AppStorage("treeDarkSelectedNoteColor") private var treeDarkSelectedNoteColor: String = "#192739"
 
     @AppStorage("noteEditorLongPressToEdit") private var noteEditorLongPressToEdit: Bool = false
+
+    @AppStorage(NoteFloatingButtons.siblingArrowsKey) private var noteSiblingArrows = NoteFloatingButtons.siblingArrowsDefault
+
+    @AppStorage(NoteFloatingButtons.siblingArrowsWrapKey) private var noteSiblingArrowsWrap = NoteFloatingButtons.siblingArrowsWrapDefault
+
+    @AppStorage(NoteFloatingButtons.alwaysVisibleKey) private var noteFloatingButtonsAlwaysVisible = NoteFloatingButtons.alwaysVisibleDefault
     @AppStorage("noteCheckboxReorderEnabled") private var noteCheckboxReorderEnabled: Bool = true
     @AppStorage(DetectedDataSettings.enabledKey) private var detectedDataEnabled: Bool = DetectedDataSettings.enabledDefault
     @AppStorage(DetectedDataSettings.mapsAppKey) private var detectedDataMapsApp: String = DetectedDataSettings.MapsApp.apple.rawValue
@@ -64,6 +70,14 @@ struct SettingsView: View {
     @State private var cacheSizeBytesAllInstances: Int?
     @State private var activeProfileHasCloudflareAccess = false
     @State private var showCloudflareAccessSettings = false
+    /// Require Unlock to Delete Protected Notes for the active server (issue #44); read from `ProtectedDeleteGuard`.
+    @State private var requiresUnlockToDeleteProtected = false
+    /// Turning that off while protected notes are locked: the password alert is up.
+    @State private var showDeleteGuardUnlock = false
+    @State private var deleteGuardPassword = ""
+    @State private var deleteGuardUnlockError: String?
+    /// The server whose Server Addresses sheet is open (issue #6).
+    @State private var serverAddressesProfile: ServerProfile?
     /// The active server's offline-cache choices; saved as they change.
     @State private var offlineCacheSettings = OfflineCacheSettings()
     @State private var showRemoveMediaConfirm = false
@@ -118,6 +132,10 @@ struct SettingsView: View {
         }
         .sheet(isPresented: $showAddInstance) {
             AddInstanceView()
+                .environment(appState)
+        }
+        .sheet(item: $serverAddressesProfile) { profile in
+            ServerAddressesView(profile: profile)
                 .environment(appState)
         }
         .sheet(isPresented: $showCloudflareAccessSettings) {
@@ -427,6 +445,20 @@ struct SettingsView: View {
                 isOn: $noteEditorLongPressToEdit
             )
             Toggle(
+                String(localized: "Previous/Next Note Buttons", comment: "Settings toggle: show ‹ and › floating buttons beside the edit button that open the previous or next note in the same folder"),
+                isOn: $noteSiblingArrows
+            )
+            if noteSiblingArrows {
+                Toggle(
+                    String(localized: "Wrap Around", comment: "Settings toggle under Previous/Next Note Buttons: › on the last note of a folder opens the first, ‹ on the first opens the last"),
+                    isOn: $noteSiblingArrowsWrap
+                )
+            }
+            Toggle(
+                String(localized: "Keep Floating Buttons Visible", comment: "Settings toggle: the note's floating edit, arrow and save buttons don't hide while scrolling or typing"),
+                isOn: $noteFloatingButtonsAlwaysVisible
+            )
+            Toggle(
                 String(localized: "Reorder List Items", comment: "Settings toggle: show drag handles to reorder bullet, numbered, and checkbox list items in read-only notes"),
                 isOn: $noteCheckboxReorderEnabled
             )
@@ -471,6 +503,20 @@ struct SettingsView: View {
                 Text(String(
                     localized: "Long-Press to Edit hides the floating edit button. Press and hold the note for 1.5 seconds to start editing.",
                     comment: "Settings footer: Long-Press to Edit"
+                ))
+                Text(String(
+                    localized: "Previous/Next Note Buttons puts ‹ and › beside the edit button to open the previous or next note in the same folder.",
+                    comment: "Settings footer: Previous/Next Note Buttons"
+                ))
+                if noteSiblingArrows {
+                    Text(String(
+                        localized: "Wrap Around makes › on the last note open the first, and ‹ on the first open the last. When it's off, the arrow at either end is greyed out.",
+                        comment: "Settings footer: Wrap Around (Previous/Next Note Buttons)"
+                    ))
+                }
+                Text(String(
+                    localized: "Keep Floating Buttons Visible stops the edit, arrow and save buttons from hiding while you scroll or type.",
+                    comment: "Settings footer: Keep Floating Buttons Visible"
                 ))
                 Text(String(
                     localized: "Reorder List Items shows drag handles on bullet, numbered, and checkbox list rows so you can reorder them without opening the editor.",
@@ -576,6 +622,16 @@ struct SettingsView: View {
                 ),
                 isOn: locksProtectedNotesOnExitBinding
             )
+
+            if appState.activeProfile != nil {
+                Toggle(
+                    String(
+                        localized: "Require Unlock to Delete Protected Notes",
+                        comment: "Settings toggle: deleting a protected note while protected notes are locked asks for the document password"
+                    ),
+                    isOn: requiresUnlockToDeleteProtectedBinding
+                )
+            }
         } header: {
             Text(String(localized: "Security", comment: "Settings section"))
         } footer: {
@@ -593,7 +649,82 @@ struct SettingsView: View {
                     )
                 }
                 Text(protectedNotesLockFooter)
+                if appState.activeProfile != nil {
+                    Text(String(
+                        localized: "With Require Unlock to Delete Protected Notes on, deleting a protected note, or a note with protected sub-notes, asks for the document password while protected notes are locked. Turning it off needs them unlocked. It applies to this server.",
+                        comment: "Settings footer for Require Unlock to Delete Protected Notes"
+                    ))
+                }
             }
+        }
+        .onAppear(perform: loadDeleteGuardSetting)
+        .onChange(of: appState.activeProfile?.id) { _, _ in loadDeleteGuardSetting() }
+        .alert(
+            String(localized: "Unlock to Turn Off", comment: "Alert title: protected notes must be unlocked to turn off Require Unlock to Delete Protected Notes"),
+            isPresented: $showDeleteGuardUnlock
+        ) {
+            SecureField(SubtreeProtection.passwordPlaceholder, text: $deleteGuardPassword)
+            Button(SubtreeProtection.cancelTitle, role: .cancel) { deleteGuardPassword = "" }
+            Button(ProtectedDeleteGuard.unlockButtonTitle) {
+                let entered = deleteGuardPassword
+                deleteGuardPassword = ""
+                Task { @MainActor in await turnOffDeleteGuard(password: entered) }
+            }
+        } message: {
+            Text(String(
+                localized: "Enter the document password to turn off Require Unlock to Delete Protected Notes.",
+                comment: "Alert message: protected notes must be unlocked to turn the setting off"
+            ))
+        }
+        .alert(
+            ProtectedDeleteGuard.unlockFailedTitle,
+            isPresented: Binding(get: { deleteGuardUnlockError != nil }, set: { if !$0 { deleteGuardUnlockError = nil } })
+        ) {
+            Button(String(localized: "OK", comment: "Dismiss alert"), role: .cancel) {}
+        } message: {
+            Text(deleteGuardUnlockError ?? "")
+        }
+    }
+
+    private func loadDeleteGuardSetting() {
+        guard let profileId = appState.activeProfile?.id else {
+            requiresUnlockToDeleteProtected = false
+            return
+        }
+        requiresUnlockToDeleteProtected = ProtectedDeleteGuard.isEnabled(profileId: profileId)
+    }
+
+    /// On at once. Off at once while protected notes are unlocked; while they're locked, only after the password
+    /// unlocks them (issue #44).
+    private var requiresUnlockToDeleteProtectedBinding: Binding<Bool> {
+        Binding(
+            get: { requiresUnlockToDeleteProtected },
+            set: { newValue in
+                guard let profileId = appState.activeProfile?.id else { return }
+                if newValue {
+                    ProtectedDeleteGuard.setEnabled(true, profileId: profileId)
+                    requiresUnlockToDeleteProtected = true
+                } else if appState.protectedSessionActive {
+                    ProtectedDeleteGuard.setEnabled(false, profileId: profileId)
+                    requiresUnlockToDeleteProtected = false
+                } else {
+                    deleteGuardPassword = ""
+                    showDeleteGuardUnlock = true
+                }
+            }
+        )
+    }
+
+    private func turnOffDeleteGuard(password: String) async {
+        guard let profileId = appState.activeProfile?.id else { return }
+        do {
+            try await appState.unlockProtectedNotes(password: password)
+            // The same server still, and actually unlocked.
+            guard appState.activeProfile?.id == profileId, appState.protectedSessionActive else { return }
+            ProtectedDeleteGuard.setEnabled(false, profileId: profileId)
+            requiresUnlockToDeleteProtected = false
+        } catch {
+            deleteGuardUnlockError = ProtectedDeleteGuard.unlockFailureMessage(error)
         }
     }
 
@@ -716,6 +847,16 @@ struct SettingsView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(isActive)
+                        .contextMenu {
+                            Button {
+                                serverAddressesProfile = profile
+                            } label: {
+                                Label(
+                                    String(localized: "Server Addresses…", comment: "Settings: instance row menu item opening its addresses"),
+                                    systemImage: "network"
+                                )
+                            }
+                        }
 
                         Button {
                             profileIdPendingSignOut = profile.id
@@ -845,6 +986,27 @@ struct SettingsView: View {
 
             if let lastRefreshed = appState.lastRefreshed {
                 LabeledContent(String(localized: "Last Refreshed", comment: "Settings"), value: lastRefreshed.relativeDisplay)
+            }
+
+            if let profile = appState.activeProfile {
+                Button {
+                    serverAddressesProfile = profile
+                } label: {
+                    HStack {
+                        Text(String(localized: "Server Addresses", comment: "Settings button opening the External and Internal URLs"))
+                            .foregroundStyle(Color.accentColor)
+                        Spacer()
+                        if profile.hasInternalAddress {
+                            Text(
+                                appState.serverAddressKind == .internal
+                                    ? String(localized: "Using Internal URL", comment: "Settings: the app is on the server's Internal URL")
+                                    : String(localized: "Using External URL", comment: "Settings: the app is on the server's External URL")
+                            )
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                }
             }
 
             if activeProfileHasCloudflareAccess {

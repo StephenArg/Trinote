@@ -1,7 +1,7 @@
 import Foundation
 
-/// Journal captures waiting to be added: saved while the server couldn't be reached, the login had expired, or the
-/// journal was protected and locked. Kept as one JSON file in Application Support, oldest first, and written to each
+/// Shortcuts text waiting to be added (to a journal day, or to a note by Append to Note): saved while the server
+/// couldn't be reached, the login had expired, or the note was protected and locked. Kept as one JSON file in Application Support, oldest first, and written to each
 /// capture's own day once the app or the next Shortcut run can reach the server.
 actor JournalCaptureQueue {
     static let shared = JournalCaptureQueue(fileURL: JournalCaptureQueue.defaultFileURL)
@@ -20,6 +20,8 @@ actor JournalCaptureQueue {
 
     private let fileURL: URL
     private var entries: [JournalCapture.Entry]?
+    /// Captures written in this process and the note each went into, for the unlock hand-over to open it.
+    private var writtenNotes: [UUID: NoteIdTitle] = [:]
     private var flushTask: Task<FlushResult, Never>?
 
     init(fileURL: URL) {
@@ -45,6 +47,15 @@ actor JournalCaptureQueue {
 
     func hasPending(profileId: String) -> Bool {
         loaded().contains { $0.profileId == profileId }
+    }
+
+    func entry(id: UUID) -> JournalCapture.Entry? {
+        loaded().first { $0.id == id }
+    }
+
+    /// The note capture `id` was written to, once a flush in this process wrote it.
+    func writtenNote(for id: UUID) -> NoteIdTitle? {
+        writtenNotes[id]
     }
 
     // MARK: - Changing
@@ -107,8 +118,11 @@ actor JournalCaptureQueue {
         var result = FlushResult()
         for entry in pending(profileId: profileId) {
             do {
-                let note = try await JournalCapture.append(entry, client: client, protectedSessionActive: protectedSessionActive)
+                let note = entry.targetNoteId != nil
+                    ? try await NoteAppend.append(entry, client: client, protectedSessionActive: protectedSessionActive)
+                    : try await JournalCapture.append(entry, client: client, protectedSessionActive: protectedSessionActive)
                 result.written[entry.id] = note
+                writtenNotes[entry.id] = note
                 do {
                     try remove(id: entry.id)
                 } catch {

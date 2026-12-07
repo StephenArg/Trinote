@@ -171,11 +171,17 @@ struct TreeView: View {
     /// Pull-to-refresh / toolbar refresh in progress; it reloads the tree after its sync, so a finished sync needn't.
     @State private var isRefreshingWithSync = false
     @State private var navigateToNote: NoteItem?
+    /// ⋯ → Scan Document: the scanner is up (then the place picker, the name prompt and the new PDF note).
+    @State private var showsDocumentScanner = false
+    /// The folder of the row that opened `navigateToNote`, for the note's Previous/Next Note Buttons.
+    @State private var navigateToNoteParentId: String?
     @State private var drillDownTarget: SubTreeTarget?
     @State private var createSheetContext: CreateNoteSheetContext?
     @State private var navigateToNoteForEdit: NoteEditTarget?
     @State private var noteToDelete: (note: NoteItem, vm: TreeViewModel)?
     @State private var eraseNotesOnDelete = false
+    /// A delete waiting for protected notes to be unlocked (issue #44).
+    @State private var protectedDeleteRequest: ProtectedDeleteUnlockRequest?
     @State private var favoriteNoteIds: Set<String> = []
     @State private var showSharedNotesManagement = false
     @State private var showSwitchUserSheet = false
@@ -519,6 +525,10 @@ struct TreeView: View {
                     .environment(appState)
             }
             .duplicateNoteDialog($duplicateNoteRequest)
+            .documentScanFlow(isScanning: $showsDocumentScanner) { item in
+                viewModel?.reloadFromCache()
+                openExternalNote(item)
+            }
             .alert(
                 "Error",
                 isPresented: treeSharingErrorBinding,
@@ -540,6 +550,7 @@ struct TreeView: View {
             .sheet(isPresented: $showBulkDeleteConfirm, onDismiss: { eraseNotesOnBulkDelete = false }) {
                 treeBulkDeleteConfirmSheet
             }
+            .protectedDeleteUnlockPrompt($protectedDeleteRequest)
             .alert(
                 String(localized: "Couldn't Open Today's Journal Note", comment: "Today's journal note error title"),
                 isPresented: todaysJournalNoteErrorBinding,
@@ -738,6 +749,12 @@ struct TreeView: View {
             idsToDelete = selectedIds.filter { $0 != "root" }.sorted()
         }
 
+        // Protected notes locked again since the unlock prompt (issue #44): say so rather than "try again online".
+        if ProtectedDeleteGuard.needsUnlock(noteIds: idsToDelete, appState: appState) {
+            showBulkDeleteConfirm = false
+            bulkDeleteError = ProtectedDeleteGuard.Failure.locked.errorDescription
+            return
+        }
         let failures = await vm.deleteNotesAndSubnotes(noteIds: idsToDelete, eraseNotes: eraseNotesOnBulkDelete)
 
         showBulkDeleteConfirm = false
@@ -969,8 +986,14 @@ struct TreeView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
-                    eraseNotesOnBulkDelete = false
-                    showBulkDeleteConfirm = true
+                    ProtectedDeleteGuard.requestDelete(
+                        noteIds: selectedIds,
+                        appState: appState,
+                        request: $protectedDeleteRequest
+                    ) {
+                        eraseNotesOnBulkDelete = false
+                        showBulkDeleteConfirm = true
+                    }
                 } label: {
                     Image(systemName: "trash")
                 }
@@ -1034,6 +1057,18 @@ struct TreeView: View {
                                 String(localized: "Select", comment: "Tree menu: enter multi-select mode"),
                                 systemImage: "checkmark.circle"
                             )
+                        }
+
+                        if DocumentScannerView.isSupported {
+                            Button {
+                                EditorCameraCapture.preparePortraitSession { showsDocumentScanner = true }
+                            } label: {
+                                Label(
+                                    String(localized: "Scan Document", comment: "Tree menu: scan paper pages with the camera into a new PDF note"),
+                                    systemImage: "doc.viewfinder"
+                                )
+                            }
+                            .disabled(appState.activeProfile == nil)
                         }
 
                         workspacesMenu
@@ -1174,16 +1209,19 @@ struct TreeView: View {
         onPickParent == nil ? noteWorkspace : nil
     }
 
-    /// Opens `note` in the iPad note pane, or pushes it onto this stack.
-    private func openNoteDetail(_ note: NoteItem) {
+    /// Opens `note` in the iPad note pane, or pushes it onto this stack. `parentNoteId` is the folder of the row
+    /// tapped, which the note's Previous/Next Note Buttons step through.
+    private func openNoteDetail(_ note: NoteItem, parentNoteId: String? = nil) {
         guard let paneWorkspace else {
+            navigateToNoteParentId = parentNoteId
             navigateToNote = note
             return
         }
         paneWorkspace.open(NoteRoute(
             noteId: note.noteId,
             title: note.uiTitle(forProtectedSessionActive: appState.protectedSessionActive),
-            seedChildSummaries: viewModel?.childNoteSummariesForDetailNavigation(parentNoteId: note.noteId)
+            seedChildSummaries: viewModel?.childNoteSummariesForDetailNavigation(parentNoteId: note.noteId),
+            siblingParentNoteId: parentNoteId
         ))
     }
 
@@ -1233,7 +1271,8 @@ struct TreeView: View {
         NoteDetailView(
             noteId: note.noteId,
             title: note.uiTitle(forProtectedSessionActive: appState.protectedSessionActive),
-            seedChildSummaries: viewModel?.childNoteSummariesForDetailNavigation(parentNoteId: note.noteId)
+            seedChildSummaries: viewModel?.childNoteSummariesForDetailNavigation(parentNoteId: note.noteId),
+            siblingParentNoteId: navigateToNote?.noteId == note.noteId ? navigateToNoteParentId : nil
         )
     }
 
@@ -2073,7 +2112,7 @@ struct TreeView: View {
                 } else if let pick = onPickParent {
                     pick(note.noteId, note.uiTitle(forProtectedSessionActive: appState.protectedSessionActive), parentBranchId)
                 } else {
-                    openNoteDetail(note)
+                    openNoteDetail(note, parentNoteId: node.branch.parentNoteId)
                 }
             },
             onDrillDown: { noteId, title in
@@ -2134,8 +2173,14 @@ struct TreeView: View {
                 toggleFavorite(node.note, isFav: isFav, onFavoriteChanged: onFavoriteChanged)
             },
             onDelete: {
-                eraseNotesOnDelete = false
-                noteToDelete = (node.note, vm)
+                ProtectedDeleteGuard.requestDelete(
+                    noteIds: [node.note.noteId],
+                    appState: appState,
+                    request: $protectedDeleteRequest
+                ) {
+                    eraseNotesOnDelete = false
+                    noteToDelete = (node.note, vm)
+                }
             },
             onPresentShareSheet: { scheduleTreeShareSheet(url: $0) },
             onSharingError: { treeSharingError = $0 },

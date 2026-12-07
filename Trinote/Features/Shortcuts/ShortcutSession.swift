@@ -61,14 +61,32 @@ struct ShortcutSession {
         let authMethod = profile.authMethod
         let cookieData = try? await KeychainManager.shared.loadSessionCookies(forServer: profileId)
         guard let cookieData, !cookieData.isEmpty else { throw ShortcutError.notSignedIn }
-        let client = await TriliumSessionFactory.makeClient(
-            baseURL: url,
-            profileId: profileId,
-            persistedCookieData: cookieData,
-            skipBootstrapWithoutOIDCSession: authMethod == .sso
-        )
+        let addresses = profile.allBaseURLs
+        let makeClient: (URL) async -> TriliumClient = { baseURL in
+            await TriliumSessionFactory.makeClient(
+                baseURL: baseURL,
+                profileId: profileId,
+                persistedCookieData: cookieData,
+                skipBootstrapWithoutOIDCSession: authMethod == .sso,
+                addresses: addresses
+            )
+        }
+        // The Internal URL first on a home network (issue #6); without one, only the External URL, as before.
+        let candidates = await ServerAddressChooser.candidates(
+            for: profile,
+            reader: CurrentNetworkInfo.shared,
+            internalFailedOn: nil
+        ).addresses
+        let firstClient = await makeClient(candidates.first?.url ?? url)
+        let client: TriliumClient
         do {
-            try await TriliumSessionFactory.restoreSession(of: client, timeout: 12)
+            client = try await TriliumSessionFactory.restoreSession(
+                trying: candidates,
+                startingWith: firstClient,
+                timeout: 12,
+                makeClient: makeClient,
+                restore: { try await TriliumSessionFactory.restoreSession(of: $0, timeout: $1) }
+            ).client
         } catch {
             throw ShortcutError.from(error)
         }
@@ -111,6 +129,8 @@ extension AppState {
         guard isAuthenticated, isOnline, let client, let profileId = activeProfile?.id else { return }
         let queue = JournalCaptureQueue.shared
         guard await queue.hasPending(profileId: profileId) else { return }
+        // Unlocked on the device while offline: the server's protected session opens first, or it can't write them.
+        await reopenServerProtectedSessionIfNeeded()
         let result = await queue.flush(client: client, profileId: profileId, protectedSessionActive: protectedSessionActive)
         noteContentChangedOutsideEditor(result.writtenNoteIds)
     }

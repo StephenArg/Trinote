@@ -32,6 +32,8 @@ struct KanbanBoardView: View {
     @State private var cardToDelete: KanbanBoardModels.Card?
     /// A card whose note is cloned elsewhere, awaiting confirmation (with the "Also remove clones" switch).
     @State private var clonedCardToDelete: KanbanBoardModels.Card?
+    /// A delete waiting for protected notes to be unlocked (issue #44).
+    @State private var protectedDeleteRequest: ProtectedDeleteUnlockRequest?
     @State private var alsoRemoveClones = false
     /// The column whose card limit is being edited.
     @State private var columnLimitEdit: KanbanColumnLimitRequest?
@@ -317,6 +319,7 @@ struct KanbanBoardView: View {
                 clonedCardToDelete = nil
             }
         )
+        .protectedDeleteUnlockPrompt($protectedDeleteRequest)
     }
 
     @ViewBuilder
@@ -355,7 +358,13 @@ struct KanbanBoardView: View {
             .labelStyle(.iconOnly)
             .disabled(selectedCardIds.isEmpty)
             Button(role: .destructive) {
-                showDeleteSelectedConfirm = true
+                ProtectedDeleteGuard.requestDelete(
+                    noteIds: selectedCardIds,
+                    appState: appState,
+                    request: $protectedDeleteRequest
+                ) {
+                    showDeleteSelectedConfirm = true
+                }
             } label: {
                 Label(String(localized: "Delete", comment: "Kanban delete selected cards"), systemImage: "trash")
             }
@@ -1249,11 +1258,17 @@ struct KanbanBoardView: View {
             }
             Divider()
             Button(role: .destructive) {
-                if card.isClonedElsewhere {
-                    alsoRemoveClones = false
-                    clonedCardToDelete = card
-                } else {
-                    cardToDelete = card
+                ProtectedDeleteGuard.requestDelete(
+                    noteIds: [card.noteId],
+                    appState: appState,
+                    request: $protectedDeleteRequest
+                ) {
+                    if card.isClonedElsewhere {
+                        alsoRemoveClones = false
+                        clonedCardToDelete = card
+                    } else {
+                        cardToDelete = card
+                    }
                 }
             } label: {
                 Label(

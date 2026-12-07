@@ -75,7 +75,8 @@ enum InboxDestination: Equatable, Sendable {
     static let hoistedInboxLabels = ["workspaceInbox", "inbox"]
 
     /// While a note is hoisted, captures stay inside it (Trilium's workspace inbox, for any hoisted note): its
-    /// `#workspaceInbox`, else an `#inbox` in it, else its own journal's day note, else the hoisted note itself.
+    /// `#workspaceInbox`, else an `#inbox` in it, else the hoisted note itself. Never a day note, even when the hoisted
+    /// note has its own journal: Trilium only falls back to today's note when nothing is hoisted.
     @MainActor
     static func hoistedDestination(_ hoisted: NoteReference, profileId: String, appState: AppState) async -> InboxDestination {
         let persistence = PersistenceManager.shared
@@ -96,9 +97,6 @@ enum InboxDestination: Equatable, Sendable {
                     return .inbox(noteId: noteId, title: title ?? "")
                 }
             }
-        }
-        if await JournalScope.scopedRootId(appState: appState) != nil {
-            return .todaysJournalNote
         }
         return .inbox(noteId: hoisted.noteId, title: cachedTitle(hoisted.noteId) ?? hoisted.title)
     }

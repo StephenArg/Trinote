@@ -41,6 +41,8 @@ struct FavoritesView: View {
     @State private var confirmRemoveFromFavorites = false
     @State private var confirmBulkDelete = false
     @State private var eraseNotesOnBulkDelete = false
+    /// A delete waiting for protected notes to be unlocked (issue #44).
+    @State private var protectedDeleteRequest: ProtectedDeleteUnlockRequest?
     @State private var confirmOpenDuplicatePicker = false
     @State private var confirmRunDuplicate = false
     @State private var showDuplicateParentPicker = false
@@ -157,6 +159,7 @@ struct FavoritesView: View {
                 },
                 onCancel: { eraseNotesOnBulkDelete = false }
             )
+            .protectedDeleteUnlockPrompt($protectedDeleteRequest)
             .alert(String(localized: "Duplicate Notes", comment: "Favorites duplicate flow"), isPresented: $confirmOpenDuplicatePicker) {
                 Button(String(localized: "Cancel", comment: "Favorites alert"), role: .cancel) {}
                 Button(String(localized: "Continue", comment: "Favorites duplicate")) {
@@ -336,7 +339,13 @@ struct FavoritesView: View {
         }
         Divider()
         Button(role: .destructive) {
-            Task { await deleteNote(fav) }
+            ProtectedDeleteGuard.requestDelete(
+                noteIds: [fav.noteId],
+                appState: appState,
+                request: $protectedDeleteRequest
+            ) {
+                Task { await deleteNote(fav) }
+            }
         } label: {
             Label(String(localized: "Delete Note", comment: "Favorites context menu"), systemImage: "trash")
         }
@@ -359,8 +368,14 @@ struct FavoritesView: View {
                         .disabled(isBulkWorking)
 
                         Button(role: .destructive) {
-                            eraseNotesOnBulkDelete = false
-                            confirmBulkDelete = true
+                            ProtectedDeleteGuard.requestDelete(
+                                noteIds: selectedIds,
+                                appState: appState,
+                                request: $protectedDeleteRequest
+                            ) {
+                                eraseNotesOnBulkDelete = false
+                                confirmBulkDelete = true
+                            }
                         } label: {
                             Label(String(localized: "Delete Notes", comment: "Favorites bulk menu"), systemImage: "trash")
                         }
@@ -575,9 +590,15 @@ struct FavoritesView: View {
             deleteError = "Cannot delete while offline."
             return
         }
+        let ids = Array(selectedIds)
+        // Protected notes locked again since the unlock prompt (issue #44).
+        if ProtectedDeleteGuard.needsUnlock(noteIds: ids, appState: appState) {
+            confirmBulkDelete = false
+            deleteError = ProtectedDeleteGuard.Failure.locked.errorDescription
+            return
+        }
         isBulkWorking = true
         defer { isBulkWorking = false }
-        let ids = Array(selectedIds)
         for noteId in ids where noteId != "root" {
             if let fav = favorites.first(where: { $0.noteId == noteId }) {
                 await deleteFavoriteNoteOnServer(fav, postSync: false, eraseNotes: eraseNotes)
@@ -646,6 +667,7 @@ struct FavoritesView: View {
         }
         guard fav.noteId != "root" else { return }
         do {
+            try ProtectedDeleteGuard.check(noteIds: [fav.noteId], appState: appState)
             try await client.deleteNote(fav.noteId, eraseNotes: eraseNotes)
             GhostNoteTracker.shared.add(fav.noteId, serverProfileId: profileId)
             PersistenceManager.shared.removeFavoritesForCachedSubtree(rootNoteId: fav.noteId, serverProfileId: profileId)
@@ -655,7 +677,8 @@ struct FavoritesView: View {
             if postSync { onNoteDeleted?() }
         } catch {
             if postSync {
-                deleteError = APIError.from(error).localizedDescription
+                deleteError = (error as? ProtectedDeleteGuard.Failure)?.errorDescription
+                    ?? APIError.from(error).localizedDescription
             }
             Log.api.error("Failed to delete note: \(error)")
         }

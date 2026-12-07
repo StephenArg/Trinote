@@ -13,6 +13,12 @@ enum ShortcutError: Error, LocalizedError, Equatable, CustomLocalizedStringResou
     case journalNoteProtected
     /// The journal's day note isn't a text note, so text can't be added to it.
     case journalNoteNotText
+    /// Append to Note: the note is protected and protected notes are locked.
+    case noteProtected
+    /// Append to Note: the note isn't a text note.
+    case noteNotText
+    /// Append to Note: the note was deleted or never synced.
+    case noteNotFound
     /// An action that opens Trinote ran before the app finished starting.
     case appNotReady
     case server(String)
@@ -31,6 +37,12 @@ enum ShortcutError: Error, LocalizedError, Equatable, CustomLocalizedStringResou
             String(localized: "Today's journal note is protected. Unlock protected notes in Trinote to add to it.", comment: "Shortcuts: journal day note is protected and locked")
         case .journalNoteNotText:
             String(localized: "Today's journal note isn't a text note, so text can't be added to it.", comment: "Shortcuts: journal day note has another note type")
+        case .noteProtected:
+            String(localized: "This note is protected. Unlock protected notes in Trinote to add to it.", comment: "Shortcuts: Append to Note's note is protected and locked")
+        case .noteNotText:
+            String(localized: "This note isn't a text note, so text can't be added to it.", comment: "Shortcuts: Append to Note's note has another note type")
+        case .noteNotFound:
+            String(localized: "The note couldn't be found. It may have been deleted.", comment: "Shortcuts: Append to Note's note no longer exists")
         case .appNotReady:
             String(localized: "Trinote didn't finish starting. Try again.", comment: "Shortcuts: an action that opens the app timed out waiting for it")
         case .server(let message):
@@ -47,8 +59,8 @@ enum ShortcutError: Error, LocalizedError, Equatable, CustomLocalizedStringResou
     /// reached, after signing in again, or once protected notes are unlocked.
     var keepsJournalCapture: Bool {
         switch self {
-        case .offline, .sessionExpired, .journalNoteProtected: true
-        case .needsText, .notSignedIn, .journalNoteNotText, .appNotReady, .server: false
+        case .offline, .sessionExpired, .journalNoteProtected, .noteProtected: true
+        case .needsText, .notSignedIn, .journalNoteNotText, .noteNotText, .noteNotFound, .appNotReady, .server: false
         }
     }
 

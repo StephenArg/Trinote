@@ -700,6 +700,10 @@ actor MockTriliumClient: TriliumClientProtocol {
         lintSearchQueryResult
     }
 
+    func setSearchNoteIdsValue(_ ids: [String]) {
+        searchNoteIdsValue = ids
+    }
+
     func searchNoteIds(query: String, ancestorNoteId: String?) async throws -> [String] {
         searchCalls.append(query)
         return searchNoteIdsValue

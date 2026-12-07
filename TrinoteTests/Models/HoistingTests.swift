@@ -169,7 +169,9 @@ final class HoistingTests: XCTestCase {
         XCTAssertEqual(destination, .inbox(noteId: "wsInbox", title: "Wsinbox"))
     }
 
-    func testHoistedInboxFallsBackToItsJournalThenItself() async throws {
+    /// The reported bug: a hoisted note with its own calendar put Add Note's capture under today's day note. As in
+    /// Trilium, the hoisted note itself takes it; a day note is only the fallback when nothing is hoisted.
+    func testHoistedInboxFallsBackToItselfEvenWithItsOwnJournal() async throws {
         let appState = try await makeAppState()
         try cacheNote("globalInbox", under: "root", labels: ["inbox"])
         try cacheNote("ws", under: "root")
@@ -181,7 +183,7 @@ final class HoistingTests: XCTestCase {
         try cacheNote("wsCal", under: "ws", labels: ["workspaceCalendarRoot"])
         appState.hoist(noteId: "ws", title: "Ws")
         destination = await InboxDestination.hoistedDestination(hoisted, profileId: profileId, appState: appState)
-        XCTAssertEqual(destination, .todaysJournalNote)
+        XCTAssertEqual(destination, .inbox(noteId: "ws", title: "Ws"))
     }
 
     func testServerWorkspaceRootTakesTheCapture() {

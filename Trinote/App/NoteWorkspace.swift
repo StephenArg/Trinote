@@ -45,6 +45,8 @@ struct NoteRoute: Identifiable {
     var pendingFindMatchIndex: Int? = nil
     var attachmentIdToInsert: String? = nil
     var attachmentTitleToInsert: String? = nil
+    /// The folder the note was picked in, for the Previous/Next Note Buttons (issue #12).
+    var siblingParentNoteId: String? = nil
 }
 
 /// Keyboard and menu-bar commands in the iPad split layout (`TrinoteCommands`). Sent through

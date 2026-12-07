@@ -154,6 +154,43 @@ final class PersistenceManager {
         try cache.protectedNoteIds(serverProfileId: serverProfileId)
     }
 
+    /// Whether any of `rootNoteIds`, or any note under one of them, is a cached protected note (issue #44: deleting
+    /// them deletes their sub-notes too). Walks **up** from the protected notes, one level at a time with batched
+    /// fetches, instead of down through the sub-notes, so a large subtree costs nothing extra; every note is visited
+    /// once. Only what is cached can be seen: a protected note the device never synced isn't found.
+    func subtreesContainProtectedNote(rootNoteIds: Set<String>, serverProfileId: String) -> Bool {
+        guard !rootNoteIds.isEmpty,
+              let protectedIds = try? cachedProtectedNoteIds(serverProfileId: serverProfileId),
+              !protectedIds.isEmpty
+        else { return false }
+        var frontier = Set(protectedIds)
+        if !frontier.isDisjoint(with: rootNoteIds) { return true }
+        var visited = frontier
+        let profileId = serverProfileId
+        while !frontier.isEmpty {
+            var parents = Set<String>()
+            let notes = (try? fetchCachedNotes(ids: frontier, serverProfileId: profileId)) ?? [:]
+            for note in notes.values {
+                parents.formUnion(note.parentNoteIds.filter { !$0.isEmpty })
+            }
+            for chunk in Array(frontier).chunked(into: Self.idQueryChunkSize) {
+                let rows = (try? context.fetch(
+                    FetchDescriptor<CachedBranch>(
+                        predicate: #Predicate { chunk.contains($0.noteId) && $0.serverProfileId == profileId }
+                    )
+                )) ?? []
+                for row in rows where !row.parentNoteId.isEmpty { parents.insert(row.parentNoteId) }
+            }
+            if !parents.isDisjoint(with: rootNoteIds) { return true }
+            parents.subtract(visited)
+            parents.remove(TriliumTreeConstants.rootNoteId)
+            parents.remove("none")
+            visited.formUnion(parents)
+            frontier = parents
+        }
+        return false
+    }
+
     /// Writes these titles to the cached notes and saves. Returns how many changed.
     @discardableResult
     func updateCachedNoteTitles(_ titles: [String: String], serverProfileId: String) throws -> Int {

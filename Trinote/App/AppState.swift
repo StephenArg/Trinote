@@ -113,6 +113,10 @@ final class AppState {
     let shareImport = ShareImportCoordinator()
     /// A note the Open Today's Journal Shortcut asked for, for the notes tree to open (`handleExternalOpenRequests`).
     var pendingExternalOpen: ExternalOpenResult?
+    /// A Shortcut handed over text for a protected note: `RootView` asks for the document password.
+    var shortcutUnlockRequest: ShortcutUnlockRequest?
+    /// Unlocked for a Shortcut, but the text couldn't be added yet (offline, or the note refused it).
+    var shortcutUnlockNotice: String?
     /// The server ended this session (Trilium v0.107 does when its password changes). `RootView` offers to sign in;
     /// until then the app keeps working from its cache.
     var sessionEndedByServer = false
@@ -165,6 +169,24 @@ final class AppState {
     @ObservationIgnored private var serverRetryLoopRunning = false
     @ObservationIgnored private var isInBackground = false
     @ObservationIgnored private var pathCheckDebounce: Task<Void, Never>?
+
+    /// Reads the Wi-Fi name and VPN state for servers that have an Internal URL (issue #6); never asked otherwise.
+    /// A stand-in in tests.
+    @ObservationIgnored var networkInfo: CurrentNetworkReading = CurrentNetworkInfo.shared
+    /// The network on which the Internal URL last failed to answer while the External URL did: the External URL is
+    /// used there until the network changes or the app returns to the foreground.
+    @ObservationIgnored private var internalAddressFailedOn: ServerAddressChooser.NetworkKey?
+
+    /// Which of the active server's addresses the app is using. `.external` for a server without an Internal URL.
+    var serverAddressKind: ServerAddressKind {
+        guard let tc = client as? TriliumClient, tc.baseURL != tc.externalBaseURL else { return .external }
+        return .internal
+    }
+
+    /// The network may have changed: try the Internal URL again where it applies.
+    func forgetInternalAddressFailure() {
+        internalAddressFailedOn = nil
+    }
 
     /// The server answered (even with an error): leave cache-only mode.
     func markServerReachable() {
@@ -250,8 +272,17 @@ final class AppState {
         defer { isCheckingServer = false }
         let wasReachable = serverReachable
         do {
+            var addressChanged = false
+            var checkedClient: TriliumClient?
             if let tc = client as? TriliumClient {
-                try await restoreSessionWithTimeout(client: tc, seconds: Self.serverCheckSeconds)
+                let used = try await restoreSessionOnBestAddress(
+                    profile: profile,
+                    client: tc,
+                    seconds: Self.serverCheckSeconds,
+                    installsClient: true
+                )
+                addressChanged = used !== tc
+                checkedClient = used
             } else {
                 try await TriliumSessionFactory.restoreSession(of: client, timeout: Self.serverCheckSeconds)
             }
@@ -259,12 +290,15 @@ final class AppState {
             markServerReachable()
             connectionError = nil
             lastRefreshed = .now
-            if let tc = client as? TriliumClient {
-                await saveSessionCookies(of: tc, profileId: profile.id, reason: "server check")
+            if let checkedClient {
+                await saveSessionCookies(of: checkedClient, profileId: profile.id, reason: "server check")
             }
             if alwaysCatchUp || !wasReachable {
                 await flushPendingLocalChangesIfPossible(assumeSessionIsReady: true)
                 await runIncrementalSync(maxWaitSeconds: 15)
+                startRealtimeIfPossible()
+            } else if addressChanged {
+                // Live updates were connected to the other address.
                 startRealtimeIfPossible()
             }
             return true
@@ -297,6 +331,7 @@ final class AppState {
     /// The network changed while staying connected (a VPN turned on or off, Wi-Fi to cellular): the server may have
     /// come into reach or gone out of it. Waits a moment for the network to settle, then checks.
     func networkPathChanged() {
+        forgetInternalAddressFailure()
         guard isAuthenticated else { return }
         pathCheckDebounce?.cancel()
         pathCheckDebounce = Task { @MainActor [weak self] in
@@ -652,17 +687,26 @@ final class AppState {
               isAuthenticated
         else { return false }
         do {
-            if let tc = client as? TriliumClient {
-                try await restoreSessionWithTimeout(client: tc, seconds: timeoutSeconds)
-            } else {
-                try await client.restoreSession()
+            if let tc = client as? TriliumClient, let profile = activeProfile {
+                let used = try await restoreSessionOnBestAddress(
+                    profile: profile,
+                    client: tc,
+                    seconds: timeoutSeconds,
+                    installsClient: true
+                )
+                guard activeProfile?.id == profile.id else { return false }
+                markServerReachable()
+                connectionError = nil
+                lastRefreshed = .now
+                await saveSessionCookies(of: used, profileId: profile.id, reason: "session refresh")
+                // Live updates were connected to the other address.
+                if used !== tc { startRealtimeIfPossible() }
+                return true
             }
+            try await client.restoreSession()
             markServerReachable()
             connectionError = nil
             lastRefreshed = .now
-            if let tc = client as? TriliumClient, let profile = activeProfile {
-                await saveSessionCookies(of: tc, profileId: profile.id, reason: "session refresh")
-            }
             return true
         } catch {
             let apiError = APIError.from(error)
@@ -1553,10 +1597,11 @@ final class AppState {
         pendingCloudflareAccessCredentials: CloudflareAccessCredentials? = nil,
         skipBootstrapWithoutOIDCSession: Bool? = nil
     ) async -> TriliumClient {
+        let profile = (try? persistence.fetchServerProfiles())?.first(where: { $0.id == profileId })
         let skipBootstrap: Bool
         if let skipBootstrapWithoutOIDCSession {
             skipBootstrap = skipBootstrapWithoutOIDCSession
-        } else if let profile = (try? persistence.fetchServerProfiles())?.first(where: { $0.id == profileId }) {
+        } else if let profile {
             skipBootstrap = profile.authMethod == .sso
         } else {
             skipBootstrap = false
@@ -1567,8 +1612,120 @@ final class AppState {
             persistedCookieData: persistedCookieData,
             pendingCloudflareAccessCredentials: pendingCloudflareAccessCredentials,
             skipBootstrapWithoutOIDCSession: skipBootstrap,
+            addresses: profile?.allBaseURLs ?? [],
             keychain: keychain
         )
+    }
+
+    /// The address to build a client on before any check: the Internal URL on a home network (issue #6), else the
+    /// External URL. A server without an Internal URL gets `profile.url` without anything about the network read.
+    private func initialServerAddress(for profile: ServerProfile) async -> URL? {
+        guard profile.hasInternalAddress else { return profile.url }
+        let candidates = await ServerAddressChooser.candidates(
+            for: profile,
+            reader: networkInfo,
+            internalFailedOn: internalAddressFailedOn
+        )
+        return candidates.addresses.first?.url ?? profile.url
+    }
+
+    /// Restores the session on the address the network calls for, falling back from the Internal URL to the External
+    /// one (issue #6), and returns the client the server confirmed. With `installsClient`, a client built for the
+    /// other address becomes `client` at once. A server without an Internal URL: exactly
+    /// `restoreSessionWithTimeout(client:seconds:)` on `client`, nothing about the network read.
+    private func restoreSessionOnBestAddress(
+        profile: ServerProfile,
+        client: TriliumClient,
+        seconds: TimeInterval,
+        installsClient: Bool
+    ) async throws -> TriliumClient {
+        guard profile.hasInternalAddress else {
+            try await restoreSessionWithTimeout(client: client, seconds: seconds)
+            return client
+        }
+        let profileId = profile.id
+        let (addresses, networkKey) = await ServerAddressChooser.candidates(
+            for: profile,
+            reader: networkInfo,
+            internalFailedOn: internalAddressFailedOn
+        )
+        let result = try await TriliumSessionFactory.restoreSession(
+            trying: addresses,
+            startingWith: client,
+            timeout: seconds,
+            makeClient: { [weak self] url in
+                guard let self else {
+                    return await TriliumSessionFactory.makeClient(
+                        baseURL: url, profileId: profileId, persistedCookieData: nil, skipBootstrapWithoutOIDCSession: false
+                    )
+                }
+                let cookieData = try? await self.keychain.loadSessionCookies(forServer: profileId)
+                let newClient = await self.makeTriliumClient(baseURL: url, profileId: profileId, persistedCookieData: cookieData)
+                if installsClient, self.activeProfile?.id == profileId {
+                    self.client = newClient
+                }
+                return newClient
+            },
+            restore: { [weak self] candidate, timeout in
+                guard let self else { throw APIError.cancelled }
+                try await self.restoreSessionWithTimeout(client: candidate, seconds: timeout)
+            }
+        )
+        if result.internalAddressFailed {
+            internalAddressFailedOn = networkKey
+        }
+        Log.auth.info("Using the \(result.address.kind.rawValue, privacy: .public) URL for \(profile.name, privacy: .private)")
+        return result.client
+    }
+
+    enum InternalAddressTestResult: Equatable {
+        /// The address answered and accepted this server's sign-in: the same Trilium.
+        case signedIn
+        /// A Trilium answered but refused the sign-in: likely another server, or the session ended.
+        case refused
+        /// Nothing usable answered there; the message says what happened.
+        case unreachable(String)
+        /// No sign-in is stored on the device to test with.
+        case noSession
+    }
+
+    /// Tries `internalURL` with `profile`'s stored session moved onto it, for the Server Addresses screen's Test
+    /// button. Uses a client of its own; the active one is left as it is.
+    func testInternalAddress(_ internalURL: URL, for profile: ServerProfile) async -> InternalAddressTestResult {
+        guard let externalURL = profile.url else { return .unreachable(APIError.invalidURL.localizedDescription) }
+        guard let cookieData = try? await keychain.loadSessionCookies(forServer: profile.id), !cookieData.isEmpty else {
+            return .noSession
+        }
+        let probe = await TriliumSessionFactory.makeClient(
+            baseURL: internalURL,
+            profileId: profile.id,
+            persistedCookieData: cookieData,
+            skipBootstrapWithoutOIDCSession: profile.authMethod == .sso,
+            addresses: [externalURL, internalURL],
+            keychain: keychain
+        )
+        do {
+            try await TriliumSessionFactory.restoreSession(of: probe, timeout: Self.serverCheckSeconds)
+            return .signedIn
+        } catch {
+            let apiError = APIError.from(error)
+            if apiError.isAuthError { return .refused }
+            return .unreachable(apiError.localizedDescription)
+        }
+    }
+
+    /// The Internal URL or home networks of the active server changed in Settings: start again from the External
+    /// URL and check, which moves to the Internal URL where it applies.
+    func serverAddressesChanged() async {
+        forgetInternalAddressFailure()
+        guard isAuthenticated, let profile = activeProfile, let url = profile.url,
+              let current = client as? TriliumClient else { return }
+        if current.baseURL != url || current.otherAddresses != profile.allBaseURLs.filter({ $0 != url }) {
+            let cookieData = try? await keychain.loadSessionCookies(forServer: profile.id)
+            client = await makeTriliumClient(baseURL: url, profileId: profile.id, persistedCookieData: cookieData)
+        }
+        await checkServerAndCatchUp()
+        startRealtimeIfPossible()
     }
 
     /// Short-lived client for another signed-in profile. Does not change `activeProfile`, sync, or UI.
@@ -1576,10 +1733,11 @@ final class AppState {
         guard let url = profile.url else { throw APIError.invalidURL }
         let cookieData = try await keychain.loadSessionCookies(forServer: profile.id)
         guard let cookieData, !cookieData.isEmpty else { throw APIError.noToken }
-        let newClient = await makeTriliumClient(baseURL: url, profileId: profile.id, persistedCookieData: cookieData)
-        try await restoreSessionWithTimeout(client: newClient, seconds: 12)
-        await saveSessionCookies(of: newClient, profileId: profile.id, reason: "restored client")
-        return newClient
+        let startURL = await initialServerAddress(for: profile) ?? url
+        let newClient = await makeTriliumClient(baseURL: startURL, profileId: profile.id, persistedCookieData: cookieData)
+        let used = try await restoreSessionOnBestAddress(profile: profile, client: newClient, seconds: 12, installsClient: false)
+        await saveSessionCookies(of: used, profileId: profile.id, reason: "restored client")
+        return used
     }
 
     /// Switches instance after the current UI (sheet/alert) has dismissed. The work is owned by `AppState` so tearing down `NavigationStack`s cannot cancel it.
@@ -1611,7 +1769,9 @@ final class AppState {
 
     /// Recreates the active `TriliumClient` after Cloudflare Access settings change.
     func rebuildActiveClientIfNeeded() async {
-        guard isAuthenticated, let profile = activeProfile, let url = profile.url else { return }
+        guard isAuthenticated, let profile = activeProfile, let externalURL = profile.url else { return }
+        // Stays on the address in use (the Internal URL at home, issue #6).
+        let url = (client as? TriliumClient)?.baseURL ?? externalURL
         let cookieData = try? await keychain.loadSessionCookies(forServer: profile.id)
         let newClient = await makeTriliumClient(baseURL: url, profileId: profile.id, persistedCookieData: cookieData)
         self.client = newClient
@@ -1791,7 +1951,8 @@ final class AppState {
 
     /// Fast path for cold launch: attach client + profile, show cached UI when cookies exist, then validate session and sync in the background.
     private func quickActivateProfileForLaunch(_ profile: ServerProfile) async {
-        guard let url = profile.url else { return }
+        guard let externalURL = profile.url else { return }
+        let url = await initialServerAddress(for: profile) ?? externalURL
         let cookieData = try? await keychain.loadSessionCookies(forServer: profile.id)
         let newClient = await makeTriliumClient(baseURL: url, profileId: profile.id, persistedCookieData: cookieData)
         let hadPersistedSessionCookies = cookieData.map { !$0.isEmpty } ?? false
@@ -1834,9 +1995,15 @@ final class AppState {
         do {
             // This is the launch's server check: one set off by a network change meanwhile would only repeat it.
             isCheckingServer = true
+            var checkedClient: TriliumClient?
             do {
                 if let tc = client as? TriliumClient {
-                    try await restoreSessionWithTimeout(client: tc, seconds: Self.serverCheckSeconds)
+                    checkedClient = try await restoreSessionOnBestAddress(
+                        profile: profile,
+                        client: tc,
+                        seconds: Self.serverCheckSeconds,
+                        installsClient: true
+                    )
                 } else {
                     try await TriliumSessionFactory.restoreSession(of: client, timeout: Self.serverCheckSeconds)
                 }
@@ -1850,8 +2017,8 @@ final class AppState {
             await resumeOrEndProtectedSessionAfterLaunch(profileId: profile.id)
             self.connectionError = nil
             self.lastRefreshed = .now
-            if let tc = client as? TriliumClient {
-                await saveSessionCookies(of: tc, profileId: profile.id, reason: "launch")
+            if let checkedClient {
+                await saveSessionCookies(of: checkedClient, profileId: profile.id, reason: "launch")
             }
             Log.auth.info("Connected to \(profile.name)")
             syncManager.restoreSyncState(profileId: profile.id)
@@ -1911,7 +2078,11 @@ final class AppState {
         realtime?.invalidate()
         realtime = nil
 
-        let newClient = await makeTriliumClient(baseURL: url, profileId: profile.id, persistedCookieData: cookieData)
+        if activeProfile?.id != profile.id {
+            forgetInternalAddressFailure()
+        }
+        let startURL = await initialServerAddress(for: profile) ?? url
+        let newClient = await makeTriliumClient(baseURL: startURL, profileId: profile.id, persistedCookieData: cookieData)
 
         let previousClient = self.client
         let previousProfile = self.activeProfile
@@ -1931,8 +2102,13 @@ final class AppState {
         }
 
         do {
-            try await restoreSessionWithTimeout(client: newClient, seconds: 12)
-            self.client = newClient
+            let usedClient = try await restoreSessionOnBestAddress(
+                profile: profile,
+                client: newClient,
+                seconds: 12,
+                installsClient: false
+            )
+            self.client = usedClient
             self.activeProfile = profile
             self.protectedSessionActive = false
             markServerReachable()
@@ -1941,7 +2117,7 @@ final class AppState {
             self.connectionError = nil
             self.lastRefreshed = .now
             try persistence.setActiveProfile(profile)
-            await saveSessionCookies(of: newClient, profileId: profile.id, reason: "profile activated")
+            await saveSessionCookies(of: usedClient, profileId: profile.id, reason: "profile activated")
             syncManager.restoreSyncState(profileId: profile.id)
             _ = try await triliumInstanceId(for: profile)
             await flushPendingLocalChangesIfPossible(assumeSessionIsReady: true)
@@ -2235,6 +2411,8 @@ final class AppState {
         shareImport.checkForPendingPayload()
         await enforceProtectedSessionTimeoutIfNeeded()
         isInBackground = false
+        // The phone may have joined or left the home Wi-Fi meanwhile (issue #6).
+        forgetInternalAddressFailure()
         // Checks the session; an answer is followed by the queued uploads, a quick sync and live updates.
         await checkServerAndCatchUp(alwaysCatchUp: true)
         // Stopped while in the background: keep asking if the server is still out of reach.

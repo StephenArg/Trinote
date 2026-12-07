@@ -42,6 +42,7 @@ struct RootView: View {
                 appState.shareImport.checkForPendingPayload()
             }
         }
+        .shortcutUnlockPrompt()
         .alert(
             String(localized: "Signed Out", comment: "Alert title: the server ended this session"),
             isPresented: Binding(

@@ -18,6 +18,13 @@ enum JournalCapture {
         /// Why the last attempt to add it failed for good (a non-text day note, a server refusal); nil while it is
         /// only waiting.
         var lastError: String?
+        /// Add to Today's Journal with a Workspace: that workspace's own journal (`#workspaceCalendarRoot`, else
+        /// `#calendarRoot` inside it), or the main journal when it has none. Nil: the hoisted note's, as before.
+        let workspaceNoteId: String?
+        /// Append to Note: the note the text goes to the end of, instead of a journal day.
+        let targetNoteId: String?
+        /// That note's title when it was picked, for Settings' waiting list (a placeholder for a protected note).
+        let targetTitle: String?
 
         init(
             id: UUID = UUID(),
@@ -25,7 +32,10 @@ enum JournalCapture {
             addTime: Bool,
             capturedAt: Date = Date(),
             timeZone: TimeZone = .current,
-            profileId: String
+            profileId: String,
+            workspaceNoteId: String? = nil,
+            targetNoteId: String? = nil,
+            targetTitle: String? = nil
         ) {
             self.id = id
             self.text = text
@@ -35,6 +45,9 @@ enum JournalCapture {
             self.timeZoneIdentifier = timeZone.identifier
             self.profileId = profileId
             self.lastError = nil
+            self.workspaceNoteId = workspaceNoteId
+            self.targetNoteId = targetNoteId
+            self.targetTitle = targetTitle
         }
 
         var timeZone: TimeZone { TimeZone(identifier: timeZoneIdentifier) ?? .current }
@@ -47,8 +60,14 @@ enum JournalCapture {
         client: any TriliumClientProtocol,
         protectedSessionActive: Bool
     ) async throws -> NoteIdTitle {
-        // A hoisted note with its own journal keeps captures there, as the Today tab shows them.
-        let calendarRootId = await JournalScope.scopedRootId(profileId: entry.profileId, client: client)
+        let calendarRootId: String?
+        if let workspaceNoteId = entry.workspaceNoteId {
+            // The chosen workspace's own journal, else the main one.
+            calendarRootId = await JournalScope.scopedRootId(hoistedNoteId: workspaceNoteId, profileId: entry.profileId, client: client)
+        } else {
+            // A hoisted note with its own journal keeps captures there, as the Today tab shows them.
+            calendarRootId = await JournalScope.scopedRootId(profileId: entry.profileId, client: client)
+        }
         let note = try await client.getOrCreateDayNote(onISODay: entry.isoDay, calendarRootId: calendarRootId)
         if let type = note.type, type != "text" {
             throw ShortcutError.journalNoteNotText

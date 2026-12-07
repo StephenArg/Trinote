@@ -450,10 +450,16 @@ struct TreeListRowUIKitContextMenu<Content: View>: UIViewRepresentable {
             }
         }
 
+        /// Share links use the External URL even while the app is on the Internal one (issue #6).
+        private static func externalBaseURL(of client: any TriliumClientProtocol) async -> URL {
+            if let triliumClient = client as? TriliumClient { return triliumClient.externalBaseURL }
+            return await client.baseURL
+        }
+
         @MainActor
         private func copyShareLink() async {
             guard let client = model.client else { return }
-            let base = await client.baseURL
+            let base = await Self.externalBaseURL(of: client)
             guard let u = TriliumSharing.publicShareURL(baseURL: base, note: model.note) else { return }
             UIPasteboard.general.string = u.absoluteString
         }
@@ -461,7 +467,7 @@ struct TreeListRowUIKitContextMenu<Content: View>: UIViewRepresentable {
         @MainActor
         private func presentShareSheet() async {
             guard let client = model.client else { return }
-            let base = await client.baseURL
+            let base = await Self.externalBaseURL(of: client)
             guard let u = TriliumSharing.publicShareURL(baseURL: base, note: model.note) else { return }
             model.onPresentShareSheet(u)
         }

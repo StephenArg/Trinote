@@ -63,7 +63,13 @@ final class ImageCachePrefetcher {
         }
 
         let maxImageBytes = OfflineCacheSettings.load(profileId: profileId).maxMediaBodyBytes
-        let serverBase = await client.baseURL
+        // The External URL, as the cache resolves server-hosted images (issue #6).
+        let serverBase: URL
+        if let triliumClient = client as? TriliumClient {
+            serverBase = triliumClient.externalBaseURL
+        } else {
+            serverBase = await client.baseURL
+        }
         do {
             let bodies = try persistence.cachedNoteBodies(serverProfileId: profileId)
             var refs: [(TriliumInlineImageCaching.Reference, String, [String])] = []

@@ -7,7 +7,7 @@ import Foundation
 
 // MARK: - Add to Today's Journal
 
-struct AddToJournalIntent: AppIntent {
+struct AddToJournalIntent: AppIntent, ForegroundContinuableIntent {
     static let title: LocalizedStringResource = LocalizedStringResource("Add to Today's Journal", comment: "Shortcuts action title")
     static let description = IntentDescription(
         LocalizedStringResource("Adds text to the end of today's journal note. Without a connection, the text is kept on this device and added when Trinote next connects.", comment: "Shortcuts action description: Add to Today's Journal")
@@ -27,19 +27,32 @@ struct AddToJournalIntent: AppIntent {
     )
     var addTime: Bool
 
+    @Parameter(
+        title: LocalizedStringResource("Workspace", comment: "Shortcuts parameter type: a Trilium workspace note"),
+        description: LocalizedStringResource("Adds to this workspace's own journal, or the main journal when it has none.", comment: "Shortcuts parameter description: Add to Today's Journal's Workspace")
+    )
+    var workspace: WorkspaceEntity?
+
     static var parameterSummary: some ParameterSummary {
         Summary("Add \(\.$text) to today's journal") {
             \.$addTime
+            \.$workspace
         }
     }
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
-        switch try await JournalShortcut.add(text: text, addTime: addTime) {
+        let capture = try await JournalShortcut.add(text: text, addTime: addTime, workspaceNoteId: workspace?.id)
+        switch capture.outcome {
         case .added(let noteTitle):
             return .result(
                 value: noteTitle,
                 dialog: IntentDialog(LocalizedStringResource("Added to today's journal.", comment: "Shortcuts: text was added to the journal note"))
+            )
+        case .savedOnDevice(.journalNoteProtected):
+            throw unlockHandOverError(
+                entryId: capture.entryId,
+                dialog: IntentDialog(LocalizedStringResource("Today's journal note is protected. Continue in Trinote to unlock it and add the text.", comment: "Shortcuts: offer to open Trinote to unlock the protected journal note"))
             )
         case .savedOnDevice(let reason):
             return .result(value: "", dialog: IntentDialog(Self.savedOnDeviceMessage(reason)))
@@ -54,6 +67,95 @@ struct AddToJournalIntent: AppIntent {
             LocalizedStringResource("Saved on this device. It will be added to your journal when you unlock protected notes in Trinote.", comment: "Shortcuts: journal text kept on the device because the journal is protected and locked")
         default:
             LocalizedStringResource("Saved on this device. It will be added to your journal when Trinote next connects to your server.", comment: "Shortcuts: journal text kept on the device because the server couldn't be reached")
+        }
+    }
+}
+
+// MARK: - Append to Note
+
+struct AppendToNoteIntent: AppIntent, ForegroundContinuableIntent {
+    static let title: LocalizedStringResource = LocalizedStringResource("Append to Note", comment: "Shortcuts action title")
+    static let description = IntentDescription(
+        LocalizedStringResource("Adds text to the end of a text note. Without a connection, the text is kept on this device and added when Trinote next connects. A protected note is unlocked in Trinote.", comment: "Shortcuts action description: Append to Note")
+    )
+    static let openAppWhenRun = false
+
+    @Parameter(
+        title: LocalizedStringResource("Text", comment: "Shortcuts parameter: text to add or put in the note"),
+        inputOptions: String.IntentInputOptions(multiline: true),
+        requestValueDialog: IntentDialog(LocalizedStringResource("What would you like to add?", comment: "Shortcuts: asks for the text to append to the note"))
+    )
+    var text: String
+
+    @Parameter(
+        title: LocalizedStringResource("Note", comment: "Shortcuts parameter type: a Trilium note"),
+        requestValueDialog: IntentDialog(LocalizedStringResource("Which note?", comment: "Shortcuts: asks for the note to append to"))
+    )
+    var note: NoteEntity
+
+    @Parameter(
+        title: LocalizedStringResource("Workspace", comment: "Shortcuts parameter type: a Trilium workspace note"),
+        description: LocalizedStringResource("Lists only this workspace's notes when choosing the note.", comment: "Shortcuts parameter description: Append to Note's Workspace")
+    )
+    var workspace: WorkspaceEntity?
+
+    @Parameter(
+        title: LocalizedStringResource("Add Time", comment: "Shortcuts parameter: start the journal text with the current time"),
+        default: false
+    )
+    var addTime: Bool
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Append \(\.$text) to \(\.$note)") {
+            \.$workspace
+            \.$addTime
+        }
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        let title = note.title
+        let capture = try await JournalShortcut.add(
+            text: text,
+            addTime: addTime,
+            targetNoteId: note.id,
+            targetTitle: title
+        )
+        switch capture.outcome {
+        case .added(let noteTitle):
+            return .result(
+                value: noteTitle,
+                dialog: IntentDialog(LocalizedStringResource("Added to “\(title)”.", comment: "Shortcuts: text was appended to the note; the argument is its title"))
+            )
+        case .savedOnDevice(.noteProtected):
+            throw unlockHandOverError(
+                entryId: capture.entryId,
+                dialog: IntentDialog(LocalizedStringResource("“\(title)” is protected. Continue in Trinote to unlock it and add the text.", comment: "Shortcuts: offer to open Trinote to unlock the protected note; the argument is its title"))
+            )
+        case .savedOnDevice(let reason):
+            return .result(value: "", dialog: IntentDialog(Self.savedOnDeviceMessage(reason, title: title)))
+        }
+    }
+
+    static func savedOnDeviceMessage(_ reason: ShortcutError, title: String) -> LocalizedStringResource {
+        switch reason {
+        case .sessionExpired:
+            LocalizedStringResource("Saved on this device. Sign in again in Trinote and it will be added to “\(title)”.", comment: "Shortcuts: appended text kept on the device because the login expired; the argument is the note's title")
+        default:
+            LocalizedStringResource("Saved on this device. It will be added to “\(title)” when Trinote next connects to your server.", comment: "Shortcuts: appended text kept on the device because the server couldn't be reached; the argument is the note's title")
+        }
+    }
+}
+
+/// A protected note while protected notes are locked: the text is already saved on the device; Shortcuts offers to
+/// continue in Trinote, which asks for the document password in its own (hidden) field, adds the text and opens the
+/// note. Declining keeps the text for the next unlock.
+extension ForegroundContinuableIntent {
+    @MainActor
+    func unlockHandOverError(entryId: UUID, dialog: IntentDialog) -> Error {
+        needsToContinueInForegroundError(dialog) {
+            ExternalOpenInbox.post(.unlockForCapture(entryId))
+            await AppState.current?.handleExternalOpenRequests()
         }
     }
 }
@@ -138,6 +240,15 @@ struct TrinoteShortcuts: AppShortcutsProvider {
             ],
             shortTitle: LocalizedStringResource("Add to Journal", comment: "App Shortcut short title: Add to Today's Journal"),
             systemImageName: "book.pages"
+        )
+        AppShortcut(
+            intent: AppendToNoteIntent(),
+            phrases: [
+                "Append to a note in \(.applicationName)",
+                "Add to a \(.applicationName) note",
+            ],
+            shortTitle: LocalizedStringResource("Append to Note", comment: "Shortcuts action title"),
+            systemImageName: "text.append"
         )
         AppShortcut(
             intent: CreateNoteIntent(),
