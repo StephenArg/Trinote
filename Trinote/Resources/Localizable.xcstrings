@@ -169,7 +169,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“%@”及其所有子筆記將被永久刪除。此操作無法撤銷。"
+            "value" : "「%@」及其所有子筆記將被永久刪除。此動作無法復原。"
           }
         }
       }
@@ -252,7 +252,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "無法讀取“%@”。"
+            "value" : "無法讀取「%@」。"
           }
         }
       }
@@ -335,7 +335,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“%@”在筆記樹的其他位置還有克隆。從看板中移除它不會影響這些克隆。"
+            "value" : "「%@」在筆記樹的其他位置還有克隆。從看板中移除它不會影響這些克隆。"
           }
         }
       }
@@ -754,7 +754,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "新增當前網路"
+            "value" : "新增目前的網路"
           }
         }
       }
@@ -920,7 +920,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已新增到“%@”。"
+            "value" : "已新增到「%@」。"
           }
         }
       }
@@ -1999,7 +1999,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "單元格內容"
+            "value" : "儲存格內容"
           }
         }
       }
@@ -2165,7 +2165,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "清除單元格"
+            "value" : "清除儲存格"
           }
         }
       }
@@ -2912,7 +2912,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "檢測到的資訊"
+            "value" : "偵測到的資訊"
           }
         }
       }
@@ -3244,7 +3244,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "輸入文件密碼，將快捷指令的文字新增到今天的日誌筆記。"
+            "value" : "輸入文件密碼，將捷徑的文字新增到今天的日誌筆記。"
           }
         }
       }
@@ -3327,7 +3327,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "輸入文件密碼，將快捷指令的文字新增到“%@”。"
+            "value" : "輸入文件密碼，將捷徑的文字新增到「%@」。"
           }
         }
       }
@@ -3410,7 +3410,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "輸入文件密碼，以關閉“刪除受保護筆記需解鎖”。"
+            "value" : "輸入文件密碼，以關閉「刪除受保護筆記需解鎖」。"
           }
         }
       }
@@ -3902,13 +3902,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "提升笔记"
+            "value" : "聚焦笔记"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "提升筆記"
+            "value" : "聚焦筆記"
           }
         }
       }
@@ -3985,13 +3985,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已提升的笔记"
+            "value" : "聚焦的笔记"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已提升的筆記"
+            "value" : "聚焦的筆記"
           }
         }
       }
@@ -4323,7 +4323,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "iOS 不會告知應用 VPN 是否開啟，因此 Trinote 通過手機的網路連線來推測。當內網位址沒有回應時，會使用外網位址。"
+            "value" : "iOS 不會告知 App 是否開啟了 VPN，因此 Trinote 透過手機的網路連線來推測。當內網位址沒有回應時，會使用外網位址。"
           }
         }
       }
@@ -4489,7 +4489,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "開啟後，編輯、箭頭和儲存按鈕在滾動或輸入時不會隱藏。"
+            "value" : "開啟後，編輯、箭頭和儲存按鈕在捲動或輸入時不會隱藏。"
           }
         }
       }
@@ -5153,7 +5153,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "沒有匹配的筆記。"
+            "value" : "沒有相符的筆記。"
           }
         }
       }
@@ -5479,13 +5479,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "关闭时：有笔记处于提升状态时，“添加笔记”会询问新笔记的放置位置。"
+            "value" : "关闭时：有笔记处于聚焦状态时，“添加笔记”会询问新笔记的放置位置。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "關閉時：有筆記處於提升狀態時，“新增筆記”會詢問新筆記的放置位置。"
+            "value" : "關閉時：有筆記處於聚焦狀態時，「新增筆記」會詢問新筆記的放置位置。"
           }
         }
       }
@@ -5568,7 +5568,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在這些網路上，Trinote 會先嘗試內網位址。iOS 只會把 Wi-Fi 網路名稱提供給有定位權限的應用；Trinote 不會將它用於其他用途。"
+            "value" : "在這些網路上，Trinote 會先嘗試內網位址。iOS 只會把 Wi-Fi 網路名稱提供給有定位權限的 App；Trinote 不會將它用於其他用途。"
           }
         }
       }
@@ -6232,7 +6232,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "電話號碼、地址與物流追蹤"
+            "value" : "電話號碼、地址與包裹追蹤"
           }
         }
       }
@@ -6730,7 +6730,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "受保護的筆記已解鎖。快捷指令的文字會在 Trinote 下次連線伺服器時新增。"
+            "value" : "受保護的筆記已解鎖。捷徑的文字會在 Trinote 下次連線伺服器時新增。"
           }
         }
       }
@@ -7056,13 +7056,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "遵循已提升的笔记"
+            "value" : "遵循聚焦的笔记"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "遵循已提升的筆記"
+            "value" : "遵循聚焦的筆記"
           }
         }
       }
@@ -7145,7 +7145,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在無法連線伺服器、登入已過期或受保護筆記處於鎖定狀態時，由“新增到今日日誌”或“追加到筆記”儲存。日誌文字會加到記錄它的那一天。"
+            "value" : "在無法連線伺服器、登入已過期或受保護筆記處於鎖定狀態時，由「新增到今日日誌」或「追加到筆記」儲存。日誌文字會加到記錄它的那一天。"
           }
         }
       }
@@ -7311,7 +7311,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已儲存在本機。Trinote 下次連線伺服器時會新增到“%@”。"
+            "value" : "已儲存在本機。Trinote 下次連線伺服器時會新增到「%@」。"
           }
         }
       }
@@ -7394,7 +7394,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已儲存在本機。在 Trinote 中重新登入後，會新增到“%@”。"
+            "value" : "已儲存在本機。在 Trinote 中重新登入後，會新增到「%@」。"
           }
         }
       }
@@ -7892,7 +7892,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "待新增的快捷指令文字"
+            "value" : "待新增的捷徑文字"
           }
         }
       }
@@ -8799,13 +8799,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "拆分"
+            "value" : "分屏"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "拆分"
+            "value" : "分割檢視"
           }
         }
       }
@@ -9718,7 +9718,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "手機當前未連線 Wi-Fi 網路。"
+            "value" : "手機目前未連線 Wi-Fi 網路。"
           }
         }
       }
@@ -9884,7 +9884,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "伺服器結束了此次會話，通常意味著密碼已更改。請重新登入以繼續同步。在重新登入之前，你的筆記會保留在本機。"
+            "value" : "伺服器結束了此次工作階段，通常表示密碼已更改。請重新登入以繼續同步。在重新登入之前，你的筆記會保留在本機。"
           }
         }
       }
@@ -10963,7 +10963,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "無法顯示此幻燈片。"
+            "value" : "無法顯示此投影片。"
           }
         }
       }
@@ -11129,7 +11129,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "到“%@”"
+            "value" : "到「%@」"
           }
         }
       }
@@ -11295,7 +11295,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Trinote 只有大致位置權限，因此 iOS 會隱藏 Wi-Fi 網路名稱，Trinote 將使用外網位址。請在“設定”中為 Trinote 開啟“精確位置”。"
+            "value" : "Trinote 只有大致位置權限，因此 iOS 會隱藏 Wi-Fi 網路名稱，Trinote 將使用外網位址。請在「設定」中為 Trinote 開啟「精確位置」。"
           }
         }
       }
@@ -11378,7 +11378,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Trinote 在“快捷指令”App 中的操作：新增到今日日誌（可選擇新增到某個工作區自己的日誌）、追加到筆記、建立筆記和開啟今日日誌。要用操作按鈕新增到日誌，請選擇“設定”→“操作按鈕”→“快捷指令”，然後選擇“新增到今日日誌”。"
+            "value" : "Trinote 在「捷徑」App 中的動作：新增到今日日誌（可選擇新增到某個工作區自己的日誌）、追加到筆記、建立筆記和開啟今日日誌。要用動作按鈕新增到日誌，請選擇「設定」→「動作按鈕」→「捷徑」，然後選擇「新增到今日日誌」。"
           }
         }
       }
@@ -11461,7 +11461,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "閱讀筆記時，為電話號碼、地址和快遞單號加上下劃線。點按電話號碼可撥號，點按地址可在地圖中開啟，點按快遞單號可開啟承運商的查詢頁面。"
+            "value" : "閱讀筆記時，為電話號碼、地址和包裹追蹤號碼加上底線。點一下電話號碼可撥號，點一下地址可在「地圖」中開啟，點一下追蹤號碼可開啟貨運業者的追蹤頁面。"
           }
         }
       }
@@ -12540,7 +12540,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "開啟“刪除受保護筆記需解鎖”後，刪除受保護的筆記或含受保護子筆記的筆記時，若受保護筆記處於鎖定狀態，會要求輸入文件密碼。關閉該選項需要先解鎖。此設定僅對當前伺服器生效。"
+            "value" : "開啟「刪除受保護筆記需解鎖」後，刪除受保護的筆記或含受保護子筆記的筆記時，若受保護筆記處於鎖定狀態，會要求輸入文件密碼。關閉該選項需要先解鎖。此設定僅對目前的伺服器生效。"
           }
         }
       }
@@ -12872,7 +12872,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "開啟“迴圈切換”後，在最後一篇筆記上點 › 會開啟第一篇，在第一篇上點 ‹ 會開啟最後一篇。關閉時，兩端的箭頭會變為灰色。"
+            "value" : "開啟「迴圈切換」後，在最後一篇筆記上點 › 會開啟第一篇，在第一篇上點 ‹ 會開啟最後一篇。關閉時，兩端的箭頭會變為灰色。"
           }
         }
       }
@@ -14331,7 +14331,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ 筆記無法顯示該筆記的當前內容。下次儲存筆記時內容會被替換。"
+            "value" : "%@ 筆記無法顯示該筆記的目前內容。下次儲存筆記時內容會被替換。"
           }
         }
       }
@@ -14746,7 +14746,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "點按可在“無”與該狀態之間切換；被判定為已完成的條目會回到“無”。長按核取方塊可選擇任意狀態。此選擇僅儲存在本機。"
+            "value" : "點一下可在「無」與該狀態之間切換；被判定為已完成的項目會回到「無」。按住核取方塊可選擇任意狀態。此選擇僅儲存在本機。"
           }
         }
       }
@@ -14912,7 +14912,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "關於“%@”。AI 可以讀取和編輯此筆記。"
+            "value" : "關於「%@」。AI 可以讀取和編輯此筆記。"
           }
         }
       }
@@ -14989,13 +14989,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "有效"
+            "value" : "当前"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "有效"
+            "value" : "目前"
           }
         }
       }
@@ -15327,7 +15327,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "向“%@”新增筆記"
+            "value" : "向「%@」新增筆記"
           }
         }
       }
@@ -15410,7 +15410,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "請在 Trilium 的“選項”→“AI”中新增服務商以開始聊天。"
+            "value" : "請在 Trilium 的「選項」→「AI」中新增服務商以開始聊天。"
           }
         }
       }
@@ -15908,7 +15908,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "新增新列"
+            "value" : "新增欄"
           }
         }
       }
@@ -16157,7 +16157,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "請在 Trilium 的“選項”→“AI”中新增或編輯服務商。"
+            "value" : "請在 Trilium 的「選項」→「AI」中新增或編輯服務商。"
           }
         }
       }
@@ -16738,7 +16738,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "新增到收件箱"
+            "value" : "新增到收件匣"
           }
         }
       }
@@ -18232,7 +18232,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "請在“設定”中允許 Trinote 使用定位，以在地圖上顯示你的位置。"
+            "value" : "請在「設定」中允許 Trinote 使用定位，以在地圖上顯示你的位置。"
           }
         }
       }
@@ -19394,7 +19394,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "應用於此筆記及其在筆記樹中的所有下級內容。"
+            "value" : "套用於此筆記及其在筆記樹中的所有下層內容。"
           }
         }
       }
@@ -19560,7 +19560,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "歸檔列"
+            "value" : "封存欄"
           }
         }
       }
@@ -19643,7 +19643,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已歸檔"
+            "value" : "已封存"
           }
         }
       }
@@ -21469,7 +21469,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "開啟後，編輯時點“返回”會儲存筆記，而不是保留草稿。在 iPad 上，從側邊欄開啟其他筆記時也會儲存。自動儲存始終如此。"
+            "value" : "開啟後，編輯時點「返回」會儲存筆記，而不是保留草稿。在 iPad 上，從側邊欄開啟其他筆記時也會儲存。自動儲存始終如此。"
           }
         }
       }
@@ -22465,7 +22465,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "瀏覽內建關係"
+            "value" : "瀏覽內建關聯"
           }
         }
       }
@@ -22880,7 +22880,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "內建關係"
+            "value" : "內建關聯"
           }
         }
       }
@@ -23372,13 +23372,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "通话"
+            "value" : "拨打"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "通話"
+            "value" : "撥打"
           }
         }
       }
@@ -23544,7 +23544,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "無法附加“%@”：僅支援傳送圖片、PDF 和文字檔案。"
+            "value" : "無法附加「%@」：僅支援傳送圖片、PDF 和文字檔案。"
           }
         }
       }
@@ -24202,13 +24202,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "取消移除描述文件"
+            "value" : "取消"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "取消移除描述檔案"
+            "value" : "取消"
           }
         }
       }
@@ -24540,7 +24540,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "卡片會按此標籤的每個值放入相應列。以 ~ 開頭則按關係分組。"
+            "value" : "卡片會依此標籤的每個值放入對應的欄。以 ~ 開頭則依關聯分組。"
           }
         }
       }
@@ -25619,7 +25619,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "聊天會保留在 Trilium 隱藏的“AI 聊天記錄”資料夾中，直到你保留其中一則。"
+            "value" : "聊天會保留在 Trilium 隱藏的「AI 聊天記錄」資料夾中，直到你保留其中一則。"
           }
         }
       }
@@ -25951,7 +25951,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "請在“設定”→“導航標籤”中選擇一篇筆記。"
+            "value" : "請在「設定」→「導航標籤」中選擇一篇筆記。"
           }
         }
       }
@@ -26532,7 +26532,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "選擇“新增筆記”標籤頁建立筆記的位置。"
+            "value" : "選擇「新增筆記」標籤頁建立筆記的位置。"
           }
         }
       }
@@ -26698,7 +26698,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "選擇筆記的移動位置。展開資料夾後，點按一篇筆記將其選為新的父級。"
+            "value" : "選擇筆記的移動位置。展開資料夾後，點一下筆記即可將其選為新的父級。"
           }
         }
       }
@@ -26781,7 +26781,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "選擇副本的放置位置。用筆記樹展開資料夾，然後點按一篇筆記將其選為父級。"
+            "value" : "選擇副本的放置位置。用筆記樹展開資料夾，然後點一下筆記即可將其選為父級。"
           }
         }
       }
@@ -28773,7 +28773,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "註釋掉這些行"
+            "value" : "將這些行設為註解"
           }
         }
       }
@@ -32259,7 +32259,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "無法附加“%1$@”：%2$@"
+            "value" : "無法附加「%1$@」：%2$@"
           }
         }
       }
@@ -33753,7 +33753,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在“%@”下建立 %lld 個副本？"
+            "value" : "在「%@」下建立 %lld 個副本？"
           }
         }
       }
@@ -34085,7 +34085,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "創建於“%@”"
+            "value" : "建立於「%@」"
           }
         }
       }
@@ -34334,7 +34334,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在你的收件箱、今日日誌筆記或筆記樹頂部建立文字筆記，並在 Trinote 中開啟編輯。"
+            "value" : "在你的收件匣、今日日誌筆記或筆記樹頂部建立文字筆記，並在 Trinote 中開啟編輯。"
           }
         }
       }
@@ -34500,7 +34500,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "當前"
+            "value" : "目前"
           }
         }
       }
@@ -35579,7 +35579,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "儀表盤"
+            "value" : "儀表板"
           }
         }
       }
@@ -41970,7 +41970,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "請輸入你在 Trilium 中用於受保護筆記的同一個文件密碼。它會一直有效，直到你登出或伺服器結束會話。"
+            "value" : "請輸入你在 Trilium 中用於受保護筆記的同一個文件密碼。它會一直有效，直到你登出或伺服器結束工作階段。"
           }
         }
       }
@@ -42219,7 +42219,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "每個筆記本初始都僅線上可用；請在“設定”→“已快取筆記本”中開啟需要的筆記本。線上時，無論設定如何，筆記樹都會顯示所有筆記。"
+            "value" : "每個筆記本初始都僅線上可用；請在「設定」→「已快取筆記本」中開啟需要的筆記本。線上時，無論設定如何，筆記樹都會顯示所有筆記。"
           }
         }
       }
@@ -42551,7 +42551,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "展開行"
+            "value" : "展開列"
           }
         }
       }
@@ -42800,7 +42800,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "展開該列"
+            "value" : "展開此欄"
           }
         }
       }
@@ -44460,7 +44460,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "全屏"
+            "value" : "全螢幕"
           }
         }
       }
@@ -44786,13 +44786,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "地理位置图"
+            "value" : "地理地图"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "地理位置圖"
+            "value" : "地理地圖"
           }
         }
       }
@@ -46535,7 +46535,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "開啟後，浮動儲存按鈕會隱藏。要關閉編輯器，請使用 ⋯ 選單中的“儲存”或點“返回”。"
+            "value" : "開啟後，浮動儲存按鈕會隱藏。要關閉編輯器，請使用 ⋯ 選單中的「儲存」或點「返回」。"
           }
         }
       }
@@ -47193,13 +47193,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "如果 Safari 提示“无匹配的处理程序”"
+            "value" : "如果 Safari 提示“No handler matched”"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "如果 Safari 提示“無匹配的處理常式”"
+            "value" : "如果 Safari 顯示「No handler matched」"
           }
         }
       }
@@ -47780,7 +47780,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "收件箱"
+            "value" : "收件匣"
           }
         }
       }
@@ -48610,7 +48610,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "反向關係"
+            "value" : "反向關聯"
           }
         }
       }
@@ -49025,7 +49025,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "保持列摺疊"
+            "value" : "保持此欄摺疊"
           }
         }
       }
@@ -49268,13 +49268,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "保留离线"
+            "value" : "离线保存"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "保留離線"
+            "value" : "離線儲存"
           }
         }
       }
@@ -51515,7 +51515,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "列表"
+            "value" : "清單"
           }
         }
       }
@@ -51847,7 +51847,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "正在載入匹配項…"
+            "value" : "正在載入相符項目…"
           }
         }
       }
@@ -52432,7 +52432,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "長按筆記樹中的筆記，選擇“新增到收藏”即可新增到這裡。"
+            "value" : "長按筆記樹中的筆記，選擇「新增到收藏」即可新增到這裡。"
           }
         }
       }
@@ -52930,7 +52930,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "匹配項"
+            "value" : "相符項目"
           }
         }
       }
@@ -54424,7 +54424,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "將“%@”移到“%@”下？該筆記會在筆記樹中的新位置顯示。"
+            "value" : "將「%@」移到「%@」下？該筆記會在筆記樹中的新位置顯示。"
           }
         }
       }
@@ -54673,7 +54673,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "移動到“%@”"
+            "value" : "移動到「%@」"
           }
         }
       }
@@ -56499,7 +56499,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "下一個匹配項"
+            "value" : "下一個相符項目"
           }
         }
       }
@@ -56665,7 +56665,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "接下來在筆記樹中選擇父級。%lld 個副本會建立為該筆記的子筆記，也可以將它們放在“筆記”下的頂層。"
+            "value" : "接下來在筆記樹中選擇父級。%lld 個副本會建立為該筆記的子筆記，也可以將它們放在「筆記」下的頂層。"
           }
         }
       }
@@ -57412,7 +57412,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已載入的文字中沒有匹配行（預覽使用純文字；很長的筆記可能與頁面內尋找略有差異）。"
+            "value" : "已載入的文字中沒有相符的行（預覽使用純文字；很長的筆記可能與頁面內尋找略有差異）。"
           }
         }
       }
@@ -57661,7 +57661,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你的服務商沒有選中任何模型。請在 Trilium 的“選項”→“AI”中選擇。"
+            "value" : "你的服務商沒有選取任何模型。請在 Trilium 的「選項」→「AI」中選擇。"
           }
         }
       }
@@ -57827,7 +57827,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "無置頂筆記"
+            "value" : "無釘選的筆記"
           }
         }
       }
@@ -58657,7 +58657,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "沒有匹配的符號。"
+            "value" : "沒有相符的符號。"
           }
         }
       }
@@ -59902,7 +59902,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "筆記標題：%@。點按可編輯。"
+            "value" : "筆記標題：%@。點一下即可編輯。"
           }
         }
       }
@@ -61894,7 +61894,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "單指滾動，不會寫入任何內容。"
+            "value" : "單指捲動，不會寫入任何內容。"
           }
         }
       }
@@ -62724,7 +62724,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "會開啟 Safari 進行 Authelia、Authentik、Keycloak 等服務商的登入（面容 ID 和安全金鑰可用）。筆記載入完成後，返回此處並點“繼續”。"
+            "value" : "會開啟 Safari 進行 Authelia、Authentik、Keycloak 等服務商的登入（Face ID 和安全金鑰可用）。筆記載入完成後，返回此處並點「繼續」。"
           }
         }
       }
@@ -63714,13 +63714,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "拥有的属性"
+            "value" : "自有属性"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "擁有的屬性"
+            "value" : "自有屬性"
           }
         }
       }
@@ -64799,7 +64799,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "永久刪除 %lld 篇筆記及其所有子筆記？此操作難以撤銷。"
+            "value" : "永久刪除 %lld 篇筆記及其所有子筆記？此動作難以復原。"
           }
         }
       }
@@ -65214,7 +65214,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "置頂筆記"
+            "value" : "釘選筆記"
           }
         }
       }
@@ -65380,7 +65380,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已置頂的筆記"
+            "value" : "釘選的筆記"
           }
         }
       }
@@ -65463,7 +65463,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "當前無法搜尋地點。請檢查網路連線後重試。"
+            "value" : "目前無法搜尋地點。請檢查網路連線後重試。"
           }
         }
       }
@@ -65882,7 +65882,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "上一個匹配項"
+            "value" : "上一個相符項目"
           }
         }
       }
@@ -66042,13 +66042,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已提升"
+            "value" : "升级"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已提升"
+            "value" : "升級"
           }
         }
       }
@@ -66125,13 +66125,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "提升属性"
+            "value" : "升级属性"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "提升屬性"
+            "value" : "升級屬性"
           }
         }
       }
@@ -66208,13 +66208,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "提升属性会作为字段显示在每个拥有它们的笔记顶部。“多值”允许一篇笔记保存多个值。"
+            "value" : "升级属性会作为字段显示在每个拥有它们的笔记顶部。“多值”允许一篇笔记保存多个值。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "提升屬性會作為欄位顯示在每個擁有它們的筆記頂部。“多值”允許一篇筆記儲存多個值。"
+            "value" : "升級屬性會作為欄位顯示在每個擁有它們的筆記頂部。「多值」允許一篇筆記儲存多個值。"
           }
         }
       }
@@ -66795,7 +66795,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "受保護的筆記會在你上次開啟或儲存後 %@ 鎖定，逾時時間在 Trilium“選項”→“密碼”中設定，即使你離開或關閉 Trinote。"
+            "value" : "受保護的筆記會在你上次開啟或儲存後 %@ 鎖定，逾時時間在 Trilium「選項」→「密碼」中設定，即使你離開或關閉 Trinote。"
           }
         }
       }
@@ -66878,7 +66878,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "受保護的筆記會在 Trilium“選項”→“密碼”中設定的逾時時間後鎖定，即使你離開或關閉 Trinote。"
+            "value" : "受保護的筆記會在 Trilium「選項」→「密碼」中設定的逾時時間後鎖定，即使你離開或關閉 Trinote。"
           }
         }
       }
@@ -68123,7 +68123,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "關係"
+            "value" : "關聯"
           }
         }
       }
@@ -68206,7 +68206,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "關係定義"
+            "value" : "關聯定義"
           }
         }
       }
@@ -68289,7 +68289,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "關係圖"
+            "value" : "關聯圖"
           }
         }
       }
@@ -71194,7 +71194,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Safari 會開啟你的 SSO 登入頁。請在其中完成面容 ID 或服務商登入。筆記載入完成後，返回此處並點“繼續”。"
+            "value" : "Safari 會開啟你的 SSO 登入頁。請在其中完成 Face ID 或服務商登入。筆記載入完成後，返回此處並點「繼續」。"
           }
         }
       }
@@ -71277,7 +71277,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "與 Trilium 網頁版相同的登入方式（會話，而非 ETAPI）"
+            "value" : "與 Trilium 網頁版相同的登入方式（工作階段，而非 ETAPI）"
           }
         }
       }
@@ -71526,7 +71526,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在無法連線伺服器、登入已過期或受保護筆記處於鎖定狀態時，由“新增到今日日誌”儲存。每條都會加到記錄它的那一天日誌中。"
+            "value" : "在無法連線伺服器、登入已過期或受保護筆記處於鎖定狀態時，由「新增到今日日誌」儲存。每條都會加到記錄它的那一天日誌中。"
           }
         }
       }
@@ -72190,7 +72190,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "單指滾動"
+            "value" : "單指捲動"
           }
         }
       }
@@ -72937,7 +72937,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "線上搜尋“%@”"
+            "value" : "線上搜尋「%@」"
           }
         }
       }
@@ -73352,7 +73352,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在伺服器上搜索、讀取和編輯你的筆記。"
+            "value" : "在伺服器上搜尋、讀取和編輯你的筆記。"
           }
         }
       }
@@ -76340,7 +76340,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "快捷指令"
+            "value" : "捷徑"
           }
         }
       }
@@ -76506,7 +76506,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在筆記行上顯示 +"
+            "value" : "在筆記列上顯示 +"
           }
         }
       }
@@ -76672,7 +76672,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "顯示已歸檔"
+            "value" : "顯示已封存"
           }
         }
       }
@@ -76755,7 +76755,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "顯示“全部摺疊”按鈕"
+            "value" : "顯示「全部摺疊」按鈕"
           }
         }
       }
@@ -77336,7 +77336,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "僅顯示前幾個匹配項。輸入更多名稱可縮小範圍。"
+            "value" : "僅顯示前幾個相符項目。輸入更多名稱可縮小範圍。"
           }
         }
       }
@@ -78741,13 +78741,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "来源"
+            "value" : "源代码"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "來源"
+            "value" : "原始碼"
           }
         }
       }
@@ -78907,13 +78907,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "表格"
+            "value" : "电子表格"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "表格"
+            "value" : "試算表"
           }
         }
       }
@@ -81237,7 +81237,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "點按標籤以選擇其圖示。"
+            "value" : "點一下標籤以選擇其圖示。"
           }
         }
       }
@@ -81320,7 +81320,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "點按“編輯”可重新排序或移除。“筆記”會保留，標籤欄最多容納五個標籤。“設定”也可在“筆記”螢幕的 … 選單中找到。"
+            "value" : "點一下「編輯」可重新排序或移除。「筆記」會保留，標籤欄最多容納五個標籤。「設定」也可在「筆記」螢幕的 … 選單中找到。"
           }
         }
       }
@@ -81403,7 +81403,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "點按“編輯”可重新排序或移除。“筆記”會保留。標籤超過五個時，iPhone 會把其餘的放在“更多”標籤下。每個位置也都在“筆記”螢幕的“前往”選單中。"
+            "value" : "點一下「編輯」可重新排序或移除。「筆記」會保留。標籤超過五個時，iPhone 會把其餘的放在「更多」標籤下。每個位置也都在「筆記」螢幕的「前往」選單中。"
           }
         }
       }
@@ -81486,7 +81486,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "點按可選中物件，或圍繞它畫圈選擇。"
+            "value" : "點一下物件即可選取，或將它圈起來。"
           }
         }
       }
@@ -81569,7 +81569,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "點按要放置文字的位置，或點按文字框以修改它。"
+            "value" : "點一下要放置文字的位置，或點一下文字框以修改它。"
           }
         }
       }
@@ -81652,7 +81652,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "點按核取方塊時設定"
+            "value" : "點一下核取方塊時設定"
           }
         }
       }
@@ -82399,7 +82399,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“新增筆記”標籤頁隨後會直接建立此類筆記，不再詢問。可在“設定”→“導航標籤”中更改。"
+            "value" : "「新增筆記」標籤頁隨後會直接建立此類筆記，不再詢問。可在「設定」→「導航標籤」中更改。"
           }
         }
       }
@@ -82565,7 +82565,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "無法讀取看板的配置。"
+            "value" : "無法讀取看板的設定。"
           }
         }
       }
@@ -82648,7 +82648,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "當列中的卡片數超過上限時，卡片計數會變成紅色。"
+            "value" : "當欄中的卡片數超過上限時，卡片計數會變成紅色。"
           }
         }
       }
@@ -82980,7 +82980,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "手寫內容會以筆跡資料的形式顯示。將型別改回“手寫”即可再次檢視。"
+            "value" : "手寫內容會以筆跡資料的形式顯示。將型別改回「手寫」即可再次檢視。"
           }
         }
       }
@@ -83229,7 +83229,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "識別符號會儲存在你的筆記中；請使用字母、數字、“-”和“_”，並以“_”開頭，以免與 Trilium 之後新增的狀態衝突。Markdown 符號會將該狀態寫為 - [符號]。"
+            "value" : "識別符號會儲存在你的筆記中；請使用字母、數字、「-」和「_」，並以「_」開頭，以免與 Trilium 之後新增的狀態衝突。Markdown 符號會將該狀態寫為 - [符號]。"
           }
         }
       }
@@ -83312,7 +83312,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "識別符號只能包含字母、數字、“-”和“_”。"
+            "value" : "識別符號只能包含字母、數字、「-」和「_」。"
           }
         }
       }
@@ -83395,7 +83395,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "無法新增圖片“%@”。"
+            "value" : "無法新增圖片「%@」。"
           }
         }
       }
@@ -83482,7 +83482,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Trilium 上缺少 JS 後端處理常式。請建立該筆記，新增下方標籤，貼上指令碼，然後點“繼續”。"
+            "value" : "Trilium 上缺少 JS 後端處理常式。請建立該筆記，新增下方標籤，貼上指令碼，然後點「繼續」。"
           }
         }
       }
@@ -83565,7 +83565,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Markdown 符號必須是單個字元，且不能是“[”“]”、空格或“x”。"
+            "value" : "Markdown 符號必須是單個字元，且不能是「[」「]」、空格或「x」。"
           }
         }
       }
@@ -83980,7 +83980,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此關係指向的筆記。"
+            "value" : "此關聯指向的筆記。"
           }
         }
       }
@@ -84478,7 +84478,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "無法新增 PDF“%@”。"
+            "value" : "無法新增 PDF「%@」。"
           }
         }
       }
@@ -84561,7 +84561,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "無法開啟 PDF“%@”進行批註。"
+            "value" : "無法開啟 PDF「%@」進行批註。"
           }
         }
       }
@@ -84976,7 +84976,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“置頂筆記”標籤頁會顯示此筆記，其標題就是標籤名稱。"
+            "value" : "「釘選的筆記」標籤頁會顯示此筆記，其標題就是標籤名稱。"
           }
         }
       }
@@ -85059,7 +85059,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未新增該關係，因為找不到它指向的目標筆記。"
+            "value" : "未新增該關聯，因為找不到它指向的目標筆記。"
           }
         }
       }
@@ -85806,7 +85806,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "它們儲存在你的 Trilium 伺服器上，順序與長按核取方塊彈出的選單一致。“無”和“已完成”為內建狀態，只能更改它們的位置。Trilium 桌面版和網頁版會在重啟後顯示更改。"
+            "value" : "它們儲存在你的 Trilium 伺服器上，順序與長按核取方塊彈出的選單一致。「無」和「已完成」為內建狀態，只能更改它們的位置。Trilium 桌面版和網頁版會在重啟後顯示更改。"
           }
         }
       }
@@ -85889,7 +85889,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "這些設定儲存在你的 Trilium 伺服器上（“選項”→“AI”）。服務商及其 API 金鑰也在那裡管理。"
+            "value" : "這些設定儲存在你的 Trilium 伺服器上（「選項」→「AI」）。服務商及其 API 金鑰也在那裡管理。"
           }
         }
       }
@@ -85972,7 +85972,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "開啟時它們會重新下載。選擇“保留”只會停止新的下載。"
+            "value" : "開啟時它們會重新下載。選擇「保留」只會停止新的下載。"
           }
         }
       }
@@ -86138,7 +86138,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "回答前思考更久；推理過程會以“思考過程”顯示。"
+            "value" : "回答前思考更久；推理過程會以「思考過程」顯示。"
           }
         }
       }
@@ -86470,7 +86470,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此屬性已在另一臺裝置上更改。列表現在顯示筆記當前的內容。"
+            "value" : "此屬性已在另一部裝置上更改。清單現在顯示筆記目前的內容。"
           }
         }
       }
@@ -86640,7 +86640,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此聊天會被移到 Trilium 的回收站。"
+            "value" : "此聊天會被移到 Trilium 的垃圾桶。"
           }
         }
       }
@@ -86972,7 +86972,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "這是 Trilium 的內建狀態之一，只能更改其在列表中的位置。"
+            "value" : "這是 Trilium 的內建狀態之一，只能更改其在清單中的位置。"
           }
         }
       }
@@ -88304,7 +88304,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "這會刪除“%@”及其所有子筆記。此操作難以撤銷。"
+            "value" : "這會刪除「%@」及其所有子筆記。此動作難以復原。"
           }
         }
       }
@@ -88470,7 +88470,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "這會移除該伺服器配置並登出。伺服器上的筆記不受影響。"
+            "value" : "這會移除此伺服器設定檔並登出。伺服器上的筆記不受影響。"
           }
         }
       }
@@ -88885,7 +88885,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在“%@”左側"
+            "value" : "在「%@」左側"
           }
         }
       }
@@ -89051,7 +89051,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在“%@”右側"
+            "value" : "在「%@」右側"
           }
         }
       }
@@ -89636,7 +89636,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "頂層（“筆記”下）"
+            "value" : "頂層（「筆記」下）"
           }
         }
       }
@@ -90383,7 +90383,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Trilium 會為筆記本身保留這些內容：連結預覽圖片、檢視設定、筆記自身的預覽。“全部移除”會保留它們。"
+            "value" : "Trilium 會為筆記本身保留這些內容：連結預覽圖片、檢視設定、筆記自身的預覽。「全部移除」會保留它們。"
           }
         }
       }
@@ -91213,7 +91213,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Trinote 在“快捷指令”App 中的操作：新增到今日日誌、建立筆記和開啟今日日誌。要用操作按鈕新增到日誌，請選擇“設定”→“操作按鈕”→“快捷指令”，然後選擇“新增到今日日誌”。"
+            "value" : "Trinote 在「捷徑」App 中的動作：新增到今日日誌、建立筆記和開啟今日日誌。要用動作按鈕新增到日誌，請選擇「設定」→「動作按鈕」→「捷徑」，然後選擇「新增到今日日誌」。"
           }
         }
       }
@@ -91711,7 +91711,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "取消歸檔列"
+            "value" : "解除封存欄"
           }
         }
       }
@@ -91794,7 +91794,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "撤銷"
+            "value" : "還原"
           }
         }
       }
@@ -91960,7 +91960,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "解鎖筆記以預覽正文中的匹配項。"
+            "value" : "解鎖筆記以預覽內文中的相符項目。"
           }
         }
       }
@@ -94782,7 +94782,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "設定預設值後，“新增筆記”標籤頁會直接在該處建立筆記。不設定時每次都會詢問，且選擇器可以記住你的選擇。"
+            "value" : "設定預設值後，「新增筆記」標籤頁會直接在該處建立筆記。不設定時每次都會詢問，且選擇器可以記住你的選擇。"
           }
         }
       }
@@ -94865,7 +94865,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "設定預設值後，“新增筆記”標籤頁會直接在該處建立這類筆記。設為“每次詢問”時會詢問，且每個選擇器都可以記住你的選擇。"
+            "value" : "設定預設值後，「新增筆記」標籤頁會直接在該處建立這類筆記。設為「每次詢問」時會詢問，且每個選擇器都可以記住你的選擇。"
           }
         }
       }
@@ -94948,7 +94948,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "只顯示“筆記”時，標籤欄會隱藏。“設定”位於“筆記”螢幕的 … 選單中。"
+            "value" : "只顯示「筆記」時，標籤欄會隱藏。「設定」位於「筆記」螢幕的 … 選單中。"
           }
         }
       }
@@ -95695,7 +95695,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "當前無法獲取你的位置。請稍後重試。"
+            "value" : "目前無法取得你的位置。請稍後重試。"
           }
         }
       }
@@ -95944,7 +95944,7 @@
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“%@”受保護。請在 Trinote 中繼續解鎖並新增文字。"
+            "value" : "「%@」受保護。請在 Trinote 中繼續解鎖並新增文字。"
           }
         }
       }
