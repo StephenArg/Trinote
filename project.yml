@@ -15,6 +15,7 @@ options:
     - cs
     - pl
     - zh-Hans
+    - zh-Hant
   deploymentTarget:
     iOS: "18.0"
   xcodeVersion: "16.0"
