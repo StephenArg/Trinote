@@ -128,6 +128,10 @@ private struct NoteDeleteConfirmationAlertPresenter: UIViewControllerRepresentab
     }
 
     final class Controller: UIViewController {
+        /// Waits for a sheet or popover that is still closing (the note ⋯ menu's Delete) before giving up: about 3 s.
+        private static let maxPresentAttempts = 60
+        private var presentRetryScheduled = false
+
         func sync(isPresented: Bool, coordinator: Coordinator) {
             if isPresented {
                 presentIfNeeded(coordinator: coordinator)
@@ -136,26 +140,48 @@ private struct NoteDeleteConfirmationAlertPresenter: UIViewControllerRepresentab
             }
         }
 
-        private func presentIfNeeded(coordinator: Coordinator) {
-            guard presentedViewController == nil, coordinator.alert == nil else { return }
-            let presentBlock = { [weak self] in
-                guard let self, self.presentedViewController == nil, coordinator.alert == nil else { return }
-                guard let parent = coordinator.parent else { return }
-                let alert = Self.makeAlert(parent: parent, coordinator: coordinator)
-                coordinator.alert = alert
-                self.present(alert, animated: true)
+        /// The controller to present the alert from: this one once nothing else is presented, or nil while something
+        /// is (the note ⋯ sheet still closing, the tree's long-press menu going away). Presenting then fails silently or
+        /// goes away with that menu, and a later SwiftUI presentation, such as the ⋯ menu opening again, would knock a
+        /// late alert away and stay stuck as open. Only after waiting the full time does it present above whatever is
+        /// still showing.
+        private func presentationAnchor(waitedLongEnough: Bool) -> UIViewController? {
+            guard let presented = presentedViewController else { return self }
+            guard waitedLongEnough else { return nil }
+            var top = presented
+            while let next = top.presentedViewController { top = next }
+            return top.isBeingDismissed || top.isBeingPresented ? nil : top
+        }
+
+        private func presentIfNeeded(coordinator: Coordinator, attempt: Int = 0) {
+            guard coordinator.alert == nil, !presentRetryScheduled else { return }
+            guard coordinator.parent?.isPresented == true else { return }
+            guard view.window != nil,
+                  let anchor = presentationAnchor(waitedLongEnough: attempt >= Self.maxPresentAttempts / 2)
+            else {
+                guard attempt < Self.maxPresentAttempts else {
+                    // Never got a chance to show: turn the request off so the next Delete starts clean.
+                    coordinator.parent?.isPresented = false
+                    return
+                }
+                presentRetryScheduled = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                    guard let self else { return }
+                    self.presentRetryScheduled = false
+                    self.presentIfNeeded(coordinator: coordinator, attempt: attempt + 1)
+                }
+                return
             }
-            if view.window != nil {
-                presentBlock()
-            } else {
-                DispatchQueue.main.async(execute: presentBlock)
-            }
+            guard let parent = coordinator.parent else { return }
+            let alert = Self.makeAlert(parent: parent, coordinator: coordinator)
+            coordinator.alert = alert
+            anchor.present(alert, animated: true)
         }
 
         private func dismissIfNeeded(coordinator: Coordinator) {
             guard let alert = coordinator.alert else { return }
             coordinator.alert = nil
-            if presentedViewController === alert {
+            if alert.presentingViewController != nil, !alert.isBeingDismissed {
                 alert.dismiss(animated: true)
             }
         }
@@ -164,11 +190,25 @@ private struct NoteDeleteConfirmationAlertPresenter: UIViewControllerRepresentab
             parent: NoteDeleteConfirmationAlertPresenter,
             coordinator: Coordinator
         ) -> UIAlertController {
-            let alert = UIAlertController(
+            let alert = DeleteConfirmationAlertController(
                 title: parent.title,
                 message: parent.message,
                 preferredStyle: .alert
             )
+            // Closed by something other than its buttons (another presentation took its place): turn the request
+            // off, so the next Delete shows it again instead of finding it still "presented". UIKit runs a button's
+            // handler only after the alert has left the screen, so this waits a moment and acts only if no handler
+            // ran (each clears `coordinator.alert`); resetting at once would cancel a tapped Delete, whose onConfirm
+            // reads the note the caller keeps until then (the tree's long-press delete).
+            alert.onDisappear = { [weak coordinator, weak alert] in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    guard let coordinator, let alert, coordinator.alert === alert else { return }
+                    coordinator.alert = nil
+                    coordinator.parent?.erasePermanently = false
+                    coordinator.parent?.onCancel()
+                    coordinator.parent?.isPresented = false
+                }
+            }
 
             alert.addTextField { textField in
                 textField.delegate = coordinator
@@ -225,6 +265,16 @@ private struct NoteDeleteConfirmationAlertPresenter: UIViewControllerRepresentab
             ))
             return alert
         }
+    }
+}
+
+/// Reports leaving the screen, so the presenter can tell when the alert was closed by something other than its buttons.
+private final class DeleteConfirmationAlertController: UIAlertController {
+    var onDisappear: (() -> Void)?
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        onDisappear?()
     }
 }
 
