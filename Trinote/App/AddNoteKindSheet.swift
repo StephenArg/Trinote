@@ -43,6 +43,9 @@ struct AddNoteKindSheet: View {
                         supportsDashboard: TriliumServerCompatibility.supportsDashboardView(appState.serverAppInfo),
                         supportsHandwriting: TriliumServerCompatibility.supportsHandwriting(appState.serverAppInfo)
                     )
+                    if kind == .type(.code) {
+                        NewNoteCodeLanguageRow()
+                    }
                 }
 
                 NewNoteTemplateSection(choice: $templateChoice)

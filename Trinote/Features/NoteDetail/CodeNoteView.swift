@@ -38,6 +38,14 @@ struct CodeNoteView: View {
     var taskStates: TaskStateWebConfig = .plain
     /// Matches text-note checkbox toggles: lets `HTMLNoteView` skip a full reload when only a task state changed.
     var checkboxOnlyRevision: Int = 0
+    /// The Run button's title (Trilium's `#executeTitle`, else "Run"); the button shows only with `onRun`.
+    var runTitle: String?
+    /// Runs the note (script notes only).
+    var onRun: (() -> Void)?
+    /// When nothing follows this view on the page: the page's own space after it (the floating buttons' clearance,
+    /// which takes the body's background too). The body then reaches down to the bottom of the screen. Nil keeps the
+    /// body as tall as its text.
+    var fillReserve: CGFloat?
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var bodyWidth: CGFloat = 0
@@ -73,6 +81,12 @@ struct CodeNoteView: View {
         isMarkdown ? markdownMode : .source
     }
 
+    /// The body's least height when it fills the screen: the visible space below the controls, less what follows.
+    private var bodyFillHeight: CGFloat {
+        guard let fillReserve, spaceBelow > 1 else { return 0 }
+        return max(0, spaceBelow - controlsHeight - fillReserve)
+    }
+
     /// Split's height: the visible space below the controls, so the two halves fit on screen together.
     private var splitHeight: CGFloat {
         guard spaceBelow > 1 else { return 480 }
@@ -98,6 +112,15 @@ struct CodeNoteView: View {
                     .accessibilityLabel(String(localized: "Code language", comment: "Accessibility: code note language pill"))
                     .accessibilityHint(String(localized: "Changes the note’s language", comment: "Accessibility hint for language pill"))
                     Spacer()
+                    if let onRun {
+                        Button(action: onRun) {
+                            Label(runTitle ?? String(localized: "Run", comment: "Button that runs a script note"), systemImage: "play.fill")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .accessibilityHint(String(localized: "Runs the script and shows its output", comment: "Accessibility hint for the Run button"))
+                    }
                     Button {
                         UIPasteboard.general.string = content
                     } label: {
@@ -124,6 +147,8 @@ struct CodeNoteView: View {
             switch shownMode {
             case .preview:
                 renderedView(findControl: findControl)
+                    .frame(minHeight: bodyFillHeight, alignment: .top)
+                    .background(Color(.secondarySystemGroupedBackground))
             case .source:
                 sourceView(findControl: findControl)
             case .split:
@@ -140,7 +165,7 @@ struct CodeNoteView: View {
             }
         }
         .background {
-            if shownMode == .split {
+            if shownMode == .split || fillReserve != nil {
                 NoteSpaceBelowReader { space in
                     if abs(space - spaceBelow) > 0.5 { spaceBelow = space }
                 }
@@ -233,7 +258,7 @@ struct CodeNoteView: View {
             findControl: findControl
         )
         .frame(maxWidth: .infinity)
-        .frame(height: fillsHeight ? nil : viewportHeight)
+        .frame(height: fillsHeight ? nil : max(viewportHeight, bodyFillHeight))
         .frame(maxHeight: fillsHeight ? .infinity : nil)
         .background {
             GeometryReader { g in
@@ -275,7 +300,9 @@ struct CodeNoteView: View {
 
 // MARK: - Language picker
 
-private struct CodeNoteLanguagePickerSheet: View {
+/// The language list as its own sheet: full height from the start, and it stays put while the list scrolls (Cancel
+/// closes it).
+struct CodeNoteLanguagePickerSheet: View {
     let currentMime: String
     var onSelect: (String) -> Void
 
@@ -292,7 +319,38 @@ private struct CodeNoteLanguagePickerSheet: View {
                     }
                 }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.large])
+        .presentationDragIndicator(.hidden)
+        .interactiveDismissDisabled()
+    }
+}
+
+/// The New Note sheets' Language row, shown when the type is Code: the language new code notes get, kept for the
+/// next one.
+struct NewNoteCodeLanguageRow: View {
+    @AppStorage(NewCodeNoteLanguage.storageKey) private var mime = NewCodeNoteLanguage.plainText
+    @State private var showsPicker = false
+
+    var body: some View {
+        LabeledContent(String(localized: "Language", comment: "Code note language picker title")) {
+            Button {
+                showsPicker = true
+            } label: {
+                HStack(spacing: 4) {
+                    Text(CodeNoteLanguage.displayTitle(for: mime))
+                        .foregroundStyle(.primary)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .sheet(isPresented: $showsPicker) {
+            CodeNoteLanguagePickerSheet(currentMime: mime) { picked in
+                mime = picked
+                showsPicker = false
+            }
+        }
     }
 }
 

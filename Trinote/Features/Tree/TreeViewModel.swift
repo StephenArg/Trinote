@@ -1024,7 +1024,7 @@ final class TreeViewModel {
         let resolvedTitle = NoteCreationTitle.resolved(from: title)
         guard let profileId = serverProfileId, appState.isAuthenticated else { return nil }
 
-        let mime = kind.creationMime
+        let mime = kind.creationMime(codeMime: NewCodeNoteLanguage.mime())
         let initial = kind.creationInitialContent
         let storageType = kind.triliumStorageType
         let attrs = kind.creationInitialAttributes

@@ -1,0 +1,818 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Trinote script runner</title>
+</head>
+<body>
+<script>
+'use strict';
+
+// Runs code notes for the Run button (ScriptRunner.swift). Every run gets a fresh Web Worker, built from a Blob of
+// the runtime's own script (handed over by Swift once per page life) followed by `workerMain` below, so Stop ends any
+// script, an endless loop included, and nothing one run leaves behind reaches the next. The worker never fetches a
+// file:// address: WKWebView refuses that, and runs no module workers on file:// pages either.
+//
+// Page → Swift (`webkit.messageHandlers.scriptRunner`): {type: 'ready'} once, then per run, with `runId`:
+//   output {stream, text} · truncated · api {callId, name, args} · done {value} · failed {message} · stopped
+
+function workerMain() {
+    'use strict';
+
+    const MAX_OUTPUT = 1000000;
+
+    let inputLines = [];
+    let sent = 0;
+    let truncated = false;
+
+    // MARK: Output
+
+    // Each piece goes to the page at once: a script that loops without end right after printing would otherwise keep
+    // its last lines here. The page batches them for Swift.
+    function emit(stream, text) {
+        if (truncated || text === undefined || text === null) return;
+        text = String(text);
+        if (!text) return;
+        if (sent + text.length > MAX_OUTPUT) {
+            text = text.slice(0, Math.max(0, MAX_OUTPUT - sent));
+            truncated = true;
+        }
+        sent += text.length;
+        if (text) postMessage({ type: 'output', stream, text });
+        if (truncated) postMessage({ type: 'truncated' });
+    }
+
+    // Emscripten fetches its .wasm, and a worker on a file:// page may fetch neither file:// nor its own blob:
+    // addresses. The runtime is told to load this name, which is answered with the bytes Swift handed over.
+    const wasmName = 'trinote-runtime.wasm';
+    function serveWasm(bytes) {
+        const original = self.fetch ? self.fetch.bind(self) : null;
+        self.fetch = function (input, init) {
+            const url = typeof input === 'string' ? input : (input && input.url) || String(input);
+            if (url === wasmName || url.endsWith('/' + wasmName)) {
+                return Promise.resolve(new Response(bytes, { status: 200, headers: { 'Content-Type': 'application/wasm' } }));
+            }
+            if (!original) return Promise.reject(new TypeError('fetch is not available'));
+            return original(input, init);
+        };
+        return wasmName;
+    }
+
+    // MARK: Input (the run sheet's Input text, line by line)
+
+    function nextInputLine() {
+        return inputLines.length ? inputLines.shift() : null;
+    }
+
+    function splitInput(text) {
+        if (!text) return [];
+        const lines = String(text).split('\n').map((line) => line.replace(/\r$/, ''));
+        if (lines.length && lines[lines.length - 1] === '') lines.pop();
+        return lines;
+    }
+
+    // MARK: Showing values
+
+    function replacer() {
+        const seen = new WeakSet();
+        return function (key, value) {
+            if (typeof value === 'bigint') return value.toString() + 'n';
+            if (typeof value === 'function') return '[Function' + (value.name ? ': ' + value.name : '') + ']';
+            if (typeof value === 'symbol') return value.toString();
+            if (value === undefined) return '[undefined]';
+            if (value instanceof Map) return Object.fromEntries(value);
+            if (value instanceof Set) return Array.from(value);
+            if (value instanceof Error) return value.name + ': ' + value.message;
+            if (value && typeof value === 'object') {
+                if (seen.has(value)) return '[Circular]';
+                seen.add(value);
+            }
+            return value;
+        };
+    }
+
+    function describe(value, pretty) {
+        if (typeof value === 'string') return value;
+        if (value === undefined) return 'undefined';
+        if (value === null) return 'null';
+        if (typeof value === 'function') return '[Function' + (value.name ? ': ' + value.name : '') + ']';
+        if (typeof value === 'bigint') return value.toString() + 'n';
+        if (typeof value === 'symbol') return value.toString();
+        if (value instanceof Error) return describeError(value);
+        if (typeof value !== 'object') return String(value);
+        try {
+            const json = JSON.stringify(value, replacer(), pretty ? 2 : undefined);
+            return json === undefined ? String(value) : json;
+        } catch (e) {
+            return String(value);
+        }
+    }
+
+    function errorLine(error) {
+        if (error && typeof error.line === 'number' && error.line > 0) return error.line;
+        const stack = error && typeof error.stack === 'string' ? error.stack : '';
+        const match = /(?:eval code|anonymous)[^\n]*?:(\d+):\d+/.exec(stack);
+        return match ? Number(match[1]) : null;
+    }
+
+    function describeError(error) {
+        if (error && typeof error === 'object' && 'message' in error) {
+            const name = error.name || 'Error';
+            let text = name + ': ' + error.message;
+            const line = errorLine(error);
+            if (line !== null && !/\bline \d+/.test(text)) text += ' (line ' + line + ')';
+            if (/\b(document|window|\$|jQuery)\b/.test(String(error.message)) && name === 'ReferenceError') {
+                text += '\n' + pageHint;
+            }
+            return text;
+        }
+        return 'Error: ' + describe(error);
+    }
+
+    let pageHint = 'Scripts run without a page here: there is no document, window or jQuery.';
+
+    // MARK: Timers (the run ends when the script's code has finished and no timer is left)
+
+    const setTimeoutOriginal = self.setTimeout.bind(self);
+    const clearTimeoutOriginal = self.clearTimeout.bind(self);
+    const setIntervalOriginal = self.setInterval.bind(self);
+    const clearIntervalOriginal = self.clearInterval.bind(self);
+    const liveTimers = new Set();
+    let timersSettled = null;
+
+    function timerEnded(id) {
+        liveTimers.delete(id);
+        if (liveTimers.size === 0 && timersSettled) {
+            const settle = timersSettled;
+            timersSettled = null;
+            settle();
+        }
+    }
+
+    function reportUncaught(error) {
+        emit('stderr', 'Uncaught ' + describeError(error) + '\n');
+    }
+
+    self.setTimeout = function (handler, delay, ...args) {
+        const id = setTimeoutOriginal(() => {
+            try {
+                if (typeof handler === 'function') handler(...args);
+                else (0, eval)(String(handler));
+            } catch (e) {
+                reportUncaught(e);
+            } finally {
+                timerEnded(id);
+            }
+        }, delay);
+        liveTimers.add(id);
+        return id;
+    };
+    self.clearTimeout = function (id) {
+        clearTimeoutOriginal(id);
+        timerEnded(id);
+    };
+    self.setInterval = function (handler, delay, ...args) {
+        const id = setIntervalOriginal(() => {
+            try {
+                if (typeof handler === 'function') handler(...args);
+                else (0, eval)(String(handler));
+            } catch (e) {
+                reportUncaught(e);
+            }
+        }, delay);
+        liveTimers.add(id);
+        return id;
+    };
+    self.clearInterval = function (id) {
+        clearIntervalOriginal(id);
+        timerEnded(id);
+    };
+
+    function timersDone() {
+        if (liveTimers.size === 0) return Promise.resolve();
+        return new Promise((resolve) => { timersSettled = resolve; });
+    }
+
+    self.addEventListener('unhandledrejection', (event) => {
+        event.preventDefault();
+        emit('stderr', 'Unhandled promise rejection: ' + describeError(event.reason) + '\n');
+    });
+
+    // MARK: console / prompt / alert
+
+    function installConsole() {
+        const line = (stream) => (...args) => emit(stream, args.map((a) => describe(a, false)).join(' ') + '\n');
+        const counts = new Map();
+        const timers = new Map();
+        self.console = {
+            log: line('stdout'),
+            info: line('stdout'),
+            debug: line('stdout'),
+            trace: line('stdout'),
+            dir: line('stdout'),
+            table: (data) => emit('stdout', describe(data, true) + '\n'),
+            warn: line('stderr'),
+            error: line('stderr'),
+            assert: (condition, ...args) => {
+                if (!condition) line('stderr')('Assertion failed' + (args.length ? ':' : ''), ...args);
+            },
+            count: (label = 'default') => {
+                const n = (counts.get(label) || 0) + 1;
+                counts.set(label, n);
+                emit('stdout', label + ': ' + n + '\n');
+            },
+            time: (label = 'default') => timers.set(label, Date.now()),
+            timeEnd: (label = 'default') => {
+                if (!timers.has(label)) return;
+                emit('stdout', label + ': ' + (Date.now() - timers.get(label)) + ' ms\n');
+                timers.delete(label);
+            },
+            group: line('stdout'),
+            groupEnd: () => {},
+        };
+        self.prompt = (message, defaultValue) => {
+            const answer = nextInputLine();
+            emit('stdout', (message !== undefined ? String(message) + ' ' : '') + (answer === null ? '' : answer) + '\n');
+            return answer === null ? (defaultValue === undefined ? null : String(defaultValue)) : answer;
+        };
+        self.alert = (message) => emit('stdout', String(message === undefined ? '' : message) + '\n');
+        self.confirm = (message) => {
+            const answer = nextInputLine();
+            emit('stdout', String(message === undefined ? '' : message) + ' ' + (answer === null ? '' : answer) + '\n');
+            return answer !== null && /^(y|yes|true|ok|1)$/i.test(answer.trim());
+        };
+    }
+
+    // MARK: Native calls (Trilium frontend api)
+
+    let nextCallId = 1;
+    const waitingCalls = new Map();
+
+    function callNative(name, args) {
+        const callId = nextCallId++;
+        return new Promise((resolve, reject) => {
+            waitingCalls.set(callId, { resolve, reject });
+            postMessage({ type: 'api', callId, name, args: args === undefined ? null : JSON.parse(JSON.stringify(args)) });
+        });
+    }
+
+    function answerNative(message) {
+        const call = waitingCalls.get(message.callId);
+        if (!call) return;
+        waitingCalls.delete(message.callId);
+        if (message.ok) call.resolve(message.value === undefined ? null : message.value);
+        else call.reject(new Error(message.value || 'Failed'));
+    }
+
+    // MARK: JavaScript
+
+    async function evaluate(code) {
+        let value;
+        try {
+            value = (0, eval)(code);
+        } catch (e) {
+            if (!(e instanceof SyntaxError) || !/\bawait\b/.test(code)) throw e;
+            // Top-level await: run it as the body of an async function (a returned value is then the result).
+            const AsyncFunction = (async function () {}).constructor;
+            value = await new AsyncFunction(code)();
+        }
+        if (value && typeof value.then === 'function') value = await value;
+        return value;
+    }
+
+    async function runJavaScript(request) {
+        installConsole();
+        return await evaluate(request.code);
+    }
+
+    // MARK: Python (MicroPython)
+
+    const pythonPrelude = [
+        'import builtins, sys',
+        'def _trinote_input(prompt=""):',
+        '    line = sys.stdin.readline()',
+        '    if not line:',
+        '        raise EOFError("no more input: add lines to Input and run again")',
+        '    if line.endswith("\\n"):',
+        '        line = line[:-1]',
+        '    print(str(prompt) + line)',
+        '    return line',
+        'builtins.input = _trinote_input',
+        'del _trinote_input',
+    ].join('\n');
+
+    function pythonTraceback(message) {
+        return String(message)
+            .split('\n')
+            .filter((line) => !/in _trinote_input\s*$/.test(line))
+            .join('\n')
+            .replace(/\s+$/, '');
+    }
+
+    async function runPython(request, wasm) {
+        await globalThis.__trinoteMicroPythonReady;
+        const url = serveWasm(wasm);
+        const encoder = new TextEncoder();
+        let bytes = [];
+        const stdin = () => {
+            if (!bytes.length) {
+                const line = nextInputLine();
+                if (line === null) return null;
+                bytes = Array.from(encoder.encode(line + '\n'));
+            }
+            return bytes.shift();
+        };
+        const mp = await loadMicroPython({
+            url,
+            stdin,
+            stdout: (line) => emit('stdout', line + '\n'),
+            stderr: (line) => emit('stderr', line + '\n'),
+            heapsize: 16 * 1024 * 1024,
+        });
+        await mp.runPythonAsync(pythonPrelude);
+        const decoder = new TextDecoder();
+        try {
+            await mp.runPythonAsync(request.code);
+        } catch (e) {
+            const error = new Error(pythonTraceback(e && e.message ? e.message : e));
+            error.isPython = true;
+            throw error;
+        } finally {
+            // A last line without a newline (print(x, end="")) is still in MicroPython's line buffer.
+            const module = mp._module || {};
+            if (module._stdoutBuffer && module._stdoutBuffer.length) {
+                emit('stdout', decoder.decode(new Uint8Array(module._stdoutBuffer)));
+                module._stdoutBuffer = [];
+            }
+            if (module._stderrBuffer && module._stderrBuffer.length) {
+                emit('stderr', decoder.decode(new Uint8Array(module._stderrBuffer)));
+                module._stderrBuffer = [];
+            }
+        }
+        return undefined;
+    }
+
+    // MARK: Lua (wasmoon)
+
+    const luaPrelude = [
+        'local write, write_err, readline = __trinote_write, __trinote_write_err, __trinote_readline',
+        '__trinote_write, __trinote_write_err, __trinote_readline = nil, nil, nil',
+        'local function joined(sep, ...)',
+        '  local parts = {}',
+        '  for i = 1, select("#", ...) do parts[i] = tostring((select(i, ...))) end',
+        '  return table.concat(parts, sep)',
+        'end',
+        'function print(...) write(joined("\\t", ...) .. "\\n") end',
+        'local stdout = setmetatable({}, { __index = {',
+        '  write = function(self, ...) write(joined("", ...)); return self end,',
+        '  flush = function(self) return self end,',
+        '  close = function() return true end,',
+        '  setvbuf = function() return true end,',
+        '} })',
+        'local stderr = setmetatable({}, { __index = {',
+        '  write = function(self, ...) write_err(joined("", ...)); return self end,',
+        '  flush = function(self) return self end,',
+        '} })',
+        'local function read_one(fmt)',
+        '  if type(fmt) == "string" then fmt = fmt:gsub("^%*", "") end',
+        '  if fmt == "a" then',
+        '    local lines = {}',
+        '    while true do',
+        '      local line = readline()',
+        '      if line == nil then break end',
+        '      lines[#lines + 1] = line',
+        '    end',
+        '    return table.concat(lines, "\\n")',
+        '  end',
+        '  local line = readline()',
+        '  if line == nil then return nil end',
+        '  write(line .. "\\n")',
+        '  if fmt == "n" then return tonumber(line) end',
+        '  if fmt == "L" then return line .. "\\n" end',
+        '  return line',
+        'end',
+        'io.write = function(...) write(joined("", ...)); return stdout end',
+        'io.read = function(...)',
+        '  local n = select("#", ...)',
+        '  if n == 0 then return read_one("l") end',
+        '  local results = {}',
+        '  for i = 1, n do results[i] = read_one((select(i, ...))) end',
+        '  return table.unpack(results, 1, n)',
+        'end',
+        'io.lines = function() return function() return readline() end end',
+        'io.stdout, io.stderr = stdout, stderr',
+    ].join('\n');
+
+    async function runLua(request, wasm) {
+        const factory = new wasmoon.LuaFactory(serveWasm(wasm));
+        const lua = await factory.createEngine();
+        lua.global.set('__trinote_write', (text) => emit('stdout', text));
+        lua.global.set('__trinote_write_err', (text) => emit('stderr', text));
+        lua.global.set('__trinote_readline', () => {
+            const line = nextInputLine();
+            return line === null ? undefined : line;
+        });
+        lua.global.set('__trinote_source', request.code);
+        await lua.doString(luaPrelude);
+        const value = await lua.doString([
+            'local source = __trinote_source',
+            '__trinote_source = nil',
+            'local chunk, err = load(source, "=note")',
+            'if not chunk then error(err, 0) end',
+            'return chunk()',
+        ].join('\n'));
+        // Tables come back as proxies into the Lua state; only plain values are shown.
+        if (value === null || ['string', 'number', 'boolean'].includes(typeof value)) return value;
+        return undefined;
+    }
+
+    // MARK: Trilium frontend scripts
+
+    function formatDateISO(date) {
+        const pad = (n) => String(n).padStart(2, '0');
+        return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate());
+    }
+
+    function randomString(length) {
+        const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+        let text = '';
+        for (let i = 0; i < length; i++) text += chars.charAt(Math.floor(Math.random() * chars.length));
+        return text;
+    }
+
+    function formatSize(size) {
+        size = Math.max(Math.round(size / 1024), 1);
+        if (size < 1024) return size + ' KiB';
+        return Math.round(size / 102.4) / 10 + ' MiB';
+    }
+
+    function unsupported(what) {
+        const fail = function () {
+            throw new Error(what + " isn't available in Trinote");
+        };
+        Object.defineProperty(fail, 'name', { value: what });
+        return fail;
+    }
+
+    async function runTriliumFrontend(request) {
+        installConsole();
+        pageHint = "Trilium frontend scripts run here without Trilium's page: no document, window, jQuery or widgets.";
+        const context = request.context || {};
+        const bundle = request.bundle || {};
+        const options = context.options || {};
+
+        class TriliumNote {
+            constructor(data) {
+                this.noteId = data.noteId;
+                this.title = data.title;
+                this.type = data.type;
+                this.mime = data.mime;
+                this.isProtected = !!data.isProtected;
+                this.dateCreated = data.dateCreated || null;
+                this.dateModified = data.dateModified || null;
+                this.attributes = (data.attributes || []).map((a) => ({
+                    type: a.type, name: a.name, value: a.value, isInheritable: !!a.isInheritable, noteId: a.noteId,
+                }));
+                this.children = (data.childNoteIds || []).slice();
+                this.parents = (data.parentNoteIds || []).slice();
+            }
+            async getContent() { return await callNative('getNoteContent', { noteId: this.noteId }); }
+            getAttributes(type, name) {
+                return this.attributes.filter((a) => (!type || a.type === type) && (!name || a.name === name));
+            }
+            getOwnedAttributes(type, name) {
+                return this.getAttributes(type, name).filter((a) => !a.noteId || a.noteId === this.noteId);
+            }
+            getAttribute(type, name) { return this.getAttributes(type, name)[0] || null; }
+            getLabels(name) { return this.getAttributes('label', name); }
+            getRelations(name) { return this.getAttributes('relation', name); }
+            getOwnedLabels(name) { return this.getOwnedAttributes('label', name); }
+            getOwnedRelations(name) { return this.getOwnedAttributes('relation', name); }
+            getLabel(name) { return this.getAttribute('label', name); }
+            getRelation(name) { return this.getAttribute('relation', name); }
+            getLabelValue(name) { const a = this.getLabel(name); return a ? a.value : null; }
+            getRelationValue(name) { const a = this.getRelation(name); return a ? a.value : null; }
+            getOwnedLabelValue(name) { const a = this.getOwnedLabels(name)[0]; return a ? a.value : null; }
+            hasLabel(name) { return !!this.getLabel(name); }
+            hasRelation(name) { return !!this.getRelation(name); }
+            hasOwnedLabel(name) { return this.getOwnedLabels(name).length > 0; }
+            hasAttribute(type, name) { return !!this.getAttribute(type, name); }
+            isLabelTruthy(name) {
+                const label = this.getLabel(name);
+                return !!label && label.value !== 'false';
+            }
+            getChildNoteIds() { return this.children.slice(); }
+            getParentNoteIds() { return this.parents.slice(); }
+            hasChildren() { return this.children.length > 0; }
+            async getChildNotes() { return await api.getNotes(this.children, true); }
+            async getParentNotes() { return await api.getNotes(this.parents, true); }
+            async getRelationTarget(name) {
+                const id = this.getRelationValue(name);
+                return id ? await api.getNote(id) : null;
+            }
+            isJavaScript() { return /^(application\/(x-)?javascript|text\/javascript)/.test(this.mime || ''); }
+            isHtml() { return (this.type === 'code' || this.type === 'file' || this.type === 'render') && this.mime === 'text/html'; }
+            getScriptEnv() {
+                if (/env=frontend/.test(this.mime || '')) return 'frontend';
+                if (/env=backend/.test(this.mime || '')) return 'backend';
+                return null;
+            }
+            toString() { return 'Note(noteId=' + this.noteId + ', title=' + this.title + ')'; }
+        }
+
+        const toNote = (data) => (data ? new TriliumNote(data) : null);
+        const notes = {};
+        for (const [noteId, data] of Object.entries(context.notes || {})) notes[noteId] = toNote(data);
+        const startNote = notes[bundle.noteId] || toNote(context.startNote);
+
+        function makeApi(currentNote) {
+            const target = {
+                startNote,
+                currentNote,
+                originEntity: null,
+                $container: null,
+                dayjs: globalThis.dayjs,
+                log: (...args) => emit('log', args.map((a) => describe(a, false)).join(' ') + '\n'),
+                showMessage: (message) => emit('message', describe(message, false) + '\n'),
+                showError: (message) => emit('stderr', describe(message, false) + '\n'),
+                showInfoDialog: async (message) => { await callNative('alert', { message: describe(message, false) }); },
+                showConfirmDialog: async (message) => await callNative('confirm', { message: describe(message, false) }),
+                showPromptDialog: async (props) => {
+                    const p = typeof props === 'string' ? { message: props } : (props || {});
+                    return await callNative('prompt', {
+                        title: p.title ? String(p.title) : null,
+                        message: p.message ? String(p.message) : null,
+                        defaultValue: p.defaultValue !== undefined && p.defaultValue !== null ? String(p.defaultValue) : null,
+                    });
+                },
+                runOnBackend: async (func, params = []) => await runOnBackend(func, params, true, currentNote),
+                runAsyncOnBackendWithManualTransactionHandling: async (func, params = []) => await runOnBackend(func, params, false, currentNote),
+                isBackendScriptingEnabled: () => options.backendScriptingEnabled !== false,
+                isSqlConsoleEnabled: () => options.sqlConsoleEnabled !== false,
+                getNote: async (noteId) => {
+                    const [data] = await callNative('getNotes', { noteIds: [noteId] });
+                    return toNote(data);
+                },
+                getNotes: async (noteIds, silentNotFoundError = false) => {
+                    const found = await callNative('getNotes', { noteIds: noteIds || [] });
+                    const result = [];
+                    (noteIds || []).forEach((noteId, i) => {
+                        if (found[i]) result.push(toNote(found[i]));
+                        else if (!silentNotFoundError) throw new Error("Can't find note " + noteId);
+                    });
+                    return result;
+                },
+                searchForNotes: async (query) => (await callNative('search', { query: String(query) })).map(toNote),
+                searchForNote: async (query) => {
+                    const found = await callNative('search', { query: String(query) });
+                    return found.length ? toNote(found[0]) : null;
+                },
+                activateNote: async (notePath) => { await callNative('openNote', { notePath: String(notePath || '') }); },
+                activateNewNote: async (notePath) => { await callNative('openNote', { notePath: String(notePath || '') }); },
+                openTabWithNote: async (notePath) => { await callNative('openNote', { notePath: String(notePath || '') }); },
+                openSplitWithNote: async (notePath) => { await callNative('openNote', { notePath: String(notePath || '') }); },
+                createNote: async (parentNotePath, opts = {}) => {
+                    const created = await callNative('createNote', {
+                        parentNotePath: String(parentNotePath || ''),
+                        title: opts.title !== undefined ? String(opts.title) : null,
+                        content: opts.content !== undefined ? String(opts.content) : null,
+                        type: opts.type ? String(opts.type) : null,
+                        mime: opts.mime ? String(opts.mime) : null,
+                        activate: opts.activate === true,
+                    });
+                    return { note: toNote(created), branch: undefined };
+                },
+                getTodayNote: async () => toNote(await callNative('dateNote', { kind: 'day', date: formatDateISO(new Date()) })),
+                getDayNote: async (date) => toNote(await callNative('dateNote', { kind: 'day', date: String(date) })),
+                getWeekFirstDayNote: async (date) => toNote(await callNative('dateNote', { kind: 'weekFirstDay', date: String(date) })),
+                getWeekNote: async (week) => toNote(await callNative('dateNote', { kind: 'week', date: String(week) })),
+                getMonthNote: async (month) => toNote(await callNative('dateNote', { kind: 'month', date: String(month) })),
+                getQuarterNote: async (quarter) => toNote(await callNative('dateNote', { kind: 'quarter', date: String(quarter) })),
+                getYearNote: async (year) => toNote(await callNative('dateNote', { kind: 'year', date: String(year) })),
+                reloadNotes: async () => { await callNative('sync', {}); },
+                waitUntilSynced: async () => { await callNative('sync', {}); },
+                getActiveContextNote: () => startNote,
+                getActiveContextNotePath: () => context.notePath || (startNote ? startNote.noteId : null),
+                getInstanceName: () => context.instanceName || null,
+                formatDateISO,
+                parseDate: (text) => new Date(Date.parse(text)),
+                randomString,
+                formatSize,
+                formatNoteSize: formatSize,
+            };
+            return new Proxy(target, {
+                get(object, property) {
+                    if (property in object) return object[property];
+                    if (typeof property === 'symbol' || property === 'then' || property === 'toJSON') return undefined;
+                    return unsupported('api.' + String(property));
+                },
+            });
+        }
+
+        async function runOnBackend(func, params, transactional, currentNote) {
+            if (!Array.isArray(params)) throw new Error('Parameters to runOnBackend must be an array');
+            const script = typeof func === 'function' ? func.toString() : String(func);
+            const prepared = params.map((p) => (typeof p === 'function' ? '!@#Function: ' + p.toString() : p));
+            return await callNative('runOnBackend', {
+                script,
+                params: prepared,
+                transactional,
+                currentNoteId: currentNote ? currentNote.noteId : null,
+            });
+        }
+
+        const allNotes = Object.values(notes).filter(Boolean);
+        const apiContext = {
+            modules: {},
+            notes,
+            apis: {},
+            require: (moduleNoteIds) => (moduleName) => {
+                const note = allNotes.find((n) => moduleNoteIds.includes(n.noteId) && n.title === moduleName);
+                if (!note) throw new Error('Could not find module note ' + moduleName);
+                return apiContext.modules[note.noteId].exports;
+            },
+        };
+        for (const note of allNotes) apiContext.apis[note.noteId] = makeApi(note);
+        if (startNote && !apiContext.apis[startNote.noteId]) apiContext.apis[startNote.noteId] = makeApi(startNote);
+        const api = apiContext.apis[startNote ? startNote.noteId : ''] || makeApi(startNote);
+
+        self.$ = self.jQuery = unsupported('jQuery');
+        const run = (0, eval)('(function () { const apiContext = this; return (async function () {' + bundle.script + '\r\n})(); })');
+        const value = await run.call(apiContext);
+        // Without a `return`, the bundle hands back the root note's (usually empty) module exports: no result.
+        const rootModule = apiContext.modules[bundle.noteId];
+        return rootModule && value === rootModule.exports ? undefined : value;
+    }
+
+    // MARK: Start
+
+    self.onmessage = async (event) => {
+        const message = event.data || {};
+        if (message.type === 'reply') {
+            answerNative(message);
+            return;
+        }
+        if (message.type !== 'start') return;
+        inputLines = splitInput(message.request.input);
+        try {
+            let value;
+            switch (message.request.language) {
+                case 'javascript': value = await runJavaScript(message.request); break;
+                case 'python': value = await runPython(message.request, message.wasm); break;
+                case 'lua': value = await runLua(message.request, message.wasm); break;
+                case 'trilium-frontend': value = await runTriliumFrontend(message.request); break;
+                default: throw new Error('Unknown language ' + message.request.language);
+            }
+            await timersDone();
+            postMessage({ type: 'done', value: value === undefined ? null : describe(value, true) });
+        } catch (e) {
+            const text = e && e.isPython ? e.message : describeError(e);
+            postMessage({ type: 'failed', message: text });
+        }
+    };
+}
+
+(function () {
+    const post = (message) => {
+        try {
+            window.webkit.messageHandlers.scriptRunner.postMessage(message);
+        } catch (e) {
+            // Not inside the app (opened in a desktop browser while testing).
+        }
+    };
+
+    const runtimes = {};
+    const runs = new Map();
+    const needs = {
+        javascript: [],
+        python: ['micropython'],
+        lua: ['wasmoon'],
+        'trilium-frontend': ['dayjs'],
+    };
+    const workerSource = '(' + workerMain.toString() + ')();';
+
+    function bytesFromBase64(text) {
+        const binary = atob(text);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        return bytes;
+    }
+
+    const FLUSH_MS = 60;
+    const FLUSH_CHARACTERS = 32768;
+
+    // Output goes to Swift in batches: a script printing in a tight loop would otherwise send a message per line.
+    function flushOutput(runId) {
+        const run = runs.get(runId);
+        if (!run) return;
+        if (run.flushTimer !== null) {
+            clearTimeout(run.flushTimer);
+            run.flushTimer = null;
+        }
+        if (run.pending.length) post({ runId, type: 'output', stream: run.pendingStream, text: run.pending.join('') });
+        run.pending = [];
+        run.pendingLength = 0;
+        run.pendingStream = null;
+    }
+
+    function queueOutput(runId, stream, text) {
+        const run = runs.get(runId);
+        if (!run) return;
+        if (run.pendingStream !== null && run.pendingStream !== stream) flushOutput(runId);
+        run.pendingStream = stream;
+        run.pending.push(text);
+        run.pendingLength += text.length;
+        if (run.pendingLength >= FLUSH_CHARACTERS) {
+            flushOutput(runId);
+        } else if (run.flushTimer === null) {
+            run.flushTimer = setTimeout(() => flushOutput(runId), FLUSH_MS);
+        }
+    }
+
+    function finish(runId) {
+        const run = runs.get(runId);
+        if (!run) return;
+        flushOutput(runId);
+        runs.delete(runId);
+        run.worker.terminate();
+        URL.revokeObjectURL(run.url);
+    }
+
+    window.trinoteRunner = {
+        missingRuntimes(language) {
+            return (needs[language] || []).filter((name) => !runtimes[name]);
+        },
+
+        installRuntime(name, script, wasmBase64) {
+            runtimes[name] = { script, wasm: wasmBase64 ? bytesFromBase64(wasmBase64) : null };
+            return true;
+        },
+
+        start(runId, request) {
+            const required = needs[request.language];
+            if (!required) throw new Error('Unknown language ' + request.language);
+            const missing = required.filter((name) => !runtimes[name]);
+            if (missing.length) throw new Error('Runtime not loaded: ' + missing.join(', '));
+            const parts = [];
+            for (const name of required) parts.push(runtimes[name].script, '\n;\n');
+            parts.push(workerSource);
+            const url = URL.createObjectURL(new Blob(parts, { type: 'text/javascript' }));
+            const worker = new Worker(url);
+            runs.set(runId, { worker, url, pending: [], pendingLength: 0, pendingStream: null, flushTimer: null });
+            worker.onmessage = (event) => {
+                const message = event.data || {};
+                if (message.type === 'output') {
+                    queueOutput(runId, message.stream, message.text);
+                    return;
+                }
+                flushOutput(runId);
+                if (message.type === 'done' || message.type === 'failed') finish(runId);
+                post(Object.assign({}, message, { runId }));
+            };
+            worker.onerror = (event) => {
+                event.preventDefault();
+                const where = event.lineno ? ' (line ' + event.lineno + ')' : '';
+                finish(runId);
+                post({ runId, type: 'failed', message: (event.message || 'The script failed') + where });
+            };
+            const wasmSource = required.map((name) => runtimes[name].wasm).find(Boolean);
+            worker.postMessage({
+                type: 'start',
+                request: {
+                    language: request.language,
+                    code: request.code || '',
+                    input: request.input || '',
+                    bundle: request.bundleJSON ? JSON.parse(request.bundleJSON) : null,
+                    context: request.contextJSON ? JSON.parse(request.contextJSON) : null,
+                },
+                wasm: wasmSource ? wasmSource.slice() : null,
+            });
+            return true;
+        },
+
+        stop(runId) {
+            if (!runs.has(runId)) return false;
+            finish(runId);
+            post({ runId, type: 'stopped' });
+            return true;
+        },
+
+        reply(runId, callId, ok, valueJSON) {
+            const run = runs.get(runId);
+            if (!run) return false;
+            let value = null;
+            if (ok) {
+                value = valueJSON === null || valueJSON === undefined ? null : JSON.parse(valueJSON);
+            } else {
+                value = valueJSON;
+            }
+            run.worker.postMessage({ type: 'reply', callId, ok, value });
+            return true;
+        },
+    };
+
+    post({ type: 'ready' });
+})();
+</script>
+</body>
+</html>

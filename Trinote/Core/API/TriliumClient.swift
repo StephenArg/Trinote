@@ -200,6 +200,22 @@ protocol TriliumClientProtocol: Actor, Sendable {
     /// a link preview in `noteId`, whose attachments the server stores the pictures as.
     func fetchLinkPreviewMetadata(url: String, noteId: String) async throws -> LinkPreviewMetadata
 
+    // MARK: Scripts (Run button)
+
+    /// `POST /api/script/run/:noteId`: runs a backend script note as saved on the server; its `executionResult`.
+    /// A failure, scripting turned off included, is HTTP 500 `{message}`.
+    func runBackendScript(noteId: String) async throws -> JSONValue?
+    /// `POST /api/script/exec` (a frontend script's `api.runOnBackend`); throws `.rejected` with the server's error.
+    func executeScript(_ request: ScriptExecRequest) async throws -> JSONValue?
+    /// `POST /api/script/bundle/:noteId`: a frontend script with its child-note modules; `nil` for a note that
+    /// isn't a frontend script.
+    func getScriptBundle(noteId: String) async throws -> ScriptBundle?
+    /// `POST /api/sql/execute/:noteId`: runs a SQL console note as saved; throws `.rejected` with SQLite's error.
+    func executeSQLConsole(noteId: String) async throws -> [SQLConsoleResult]
+    /// `GET /api/special-notes/{weeks|months|quarters|years|week-first-day}/:value`: the journal's week, month,
+    /// quarter or year note (or a week's first day), made when missing. For frontend scripts' `api.getWeekNote` etc.
+    func getCalendarNote(kind: CalendarNoteKind, value: String) async throws -> NoteIdTitle
+
     // MARK: Sync — documented protocol (POST /api/sync/*)
 
     func syncCheck() async throws -> SyncCheckResponse
@@ -254,6 +270,14 @@ enum SyncPullAvailability: Equatable, Sendable {
 }
 
 extension TriliumClientProtocol {
+    func runBackendScript(noteId: String) async throws -> JSONValue? { throw APIError.notFound("/api/script/run") }
+    func executeScript(_ request: ScriptExecRequest) async throws -> JSONValue? { throw APIError.notFound("/api/script/exec") }
+    func getScriptBundle(noteId: String) async throws -> ScriptBundle? { throw APIError.notFound("/api/script/bundle") }
+    func executeSQLConsole(noteId: String) async throws -> [SQLConsoleResult] { throw APIError.notFound("/api/sql/execute") }
+    func getCalendarNote(kind: CalendarNoteKind, value: String) async throws -> NoteIdTitle {
+        throw APIError.notFound("/api/special-notes/\(kind.rawValue)")
+    }
+
     func syncPullAvailability() async -> SyncPullAvailability { .available }
     func setSyncPullCursor(_ cursor: Int64) async {}
     func getNotifications(after: String?) async throws -> TriliumNotificationPage { throw APIError.notFound("/api/notifications") }
@@ -2537,6 +2561,72 @@ actor TriliumClient: TriliumClientProtocol {
         try await getOfficePreview(path: "/api/notes/\(noteId)/office-preview")
     }
 
+    // MARK: - Scripts (Run button)
+
+    /// A script may run for minutes; the server sends nothing until it ends.
+    private static let scriptRunTimeout: TimeInterval = 600
+
+    func runBackendScript(noteId: String) async throws -> JSONValue? {
+        let request = try buildRequest(path: "/api/script/run/\(noteId)", method: "POST", queryParams: nil, csrf: true, jsonBody: false)
+        let (data, response) = try await dataForLongRunningRequest(request, timeout: Self.scriptRunTimeout)
+        try validateResponse(response, data: data)
+        struct Ran: Decodable { let executionResult: JSONValue? }
+        guard !data.isEmpty, let ran = try? decoder.decode(Ran.self, from: data) else { return nil }
+        return ran.executionResult
+    }
+
+    func executeScript(_ body: ScriptExecRequest) async throws -> JSONValue? {
+        var request = try buildRequest(path: "/api/script/exec", method: "POST", queryParams: nil, csrf: true, jsonBody: true)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try encoder.encode(body)
+        let (data, response) = try await dataForLongRunningRequest(request, timeout: Self.scriptRunTimeout)
+        try validateResponse(response, data: data)
+        struct Outcome: Decodable {
+            let success: Bool?
+            let executionResult: JSONValue?
+            let error: String?
+        }
+        guard !data.isEmpty else { return nil }
+        let outcome = try decoder.decode(Outcome.self, from: data)
+        if outcome.success == false {
+            throw APIError.rejected(outcome.error ?? String(localized: "The script failed on the server.", comment: "Run sheet: runOnBackend failed without a message"))
+        }
+        return outcome.executionResult
+    }
+
+    func getScriptBundle(noteId: String) async throws -> ScriptBundle? {
+        var request = try buildRequest(path: "/api/script/bundle/\(noteId)", method: "POST", queryParams: nil, csrf: true, jsonBody: true)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data("{}".utf8)
+        let (data, response) = try await session.data(for: request)
+        try validateResponse(response, data: data)
+        guard !data.isEmpty else { return nil }
+        do {
+            return try decoder.decode(ScriptBundle.self, from: data)
+        } catch {
+            throw APIError.decodingFailed("script bundle: \(error.localizedDescription)")
+        }
+    }
+
+    func getCalendarNote(kind: CalendarNoteKind, value: String) async throws -> NoteIdTitle {
+        struct CalendarNote: Decodable {
+            let noteId: String
+            let title: String?
+            let isProtected: Bool?
+            let type: String?
+        }
+        let encoded = value.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))) ?? value
+        let note: CalendarNote = try await get("/api/special-notes/\(kind.rawValue)/\(encoded)", csrf: true)
+        return NoteIdTitle(noteId: note.noteId, title: note.title ?? "", isProtected: note.isProtected ?? false, type: note.type)
+    }
+
+    func executeSQLConsole(noteId: String) async throws -> [SQLConsoleResult] {
+        let request = try buildRequest(path: "/api/sql/execute/\(noteId)", method: "POST", queryParams: nil, csrf: true, jsonBody: false)
+        let (data, response) = try await dataForLongRunningRequest(request, timeout: Self.scriptRunTimeout)
+        try validateResponse(response, data: data)
+        return try SQLConsoleResult.parse(data)
+    }
+
     func fetchLinkPreviewMetadata(url: String, noteId: String) async throws -> LinkPreviewMetadata {
         try await postJSON(
             "/api/link-embed/metadata",
@@ -2627,7 +2717,8 @@ actor TriliumClient: TriliumClientProtocol {
     private var longRunningSessionStorage: URLSession?
 
     private static let longestRequestTimeout = max(
-        ocrRequestTimeout, bulkDeleteTimeout, officePreviewTimeout, spreadsheetXlsxExportTimeout, protectNotesTimeout
+        ocrRequestTimeout, bulkDeleteTimeout, officePreviewTimeout, spreadsheetXlsxExportTimeout, protectNotesTimeout,
+        scriptRunTimeout
     )
 
     // MARK: - AI chat (Trilium 0.105+)

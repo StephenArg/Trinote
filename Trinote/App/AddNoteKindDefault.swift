@@ -111,7 +111,7 @@ enum AddNoteCreation {
                 parentNoteId: parentNoteId,
                 title: NoteCreationTitle.resolved(from: title),
                 noteType: newNoteKind.triliumStorageType,
-                mime: newNoteKind.creationMime,
+                mime: newNoteKind.creationMime(codeMime: NewCodeNoteLanguage.mime()),
                 initialContent: newNoteKind.creationInitialContent,
                 serverProfileId: profileId,
                 initialAttributes: newNoteKind.creationInitialAttributes,

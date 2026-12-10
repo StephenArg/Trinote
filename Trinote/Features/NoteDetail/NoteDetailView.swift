@@ -14,6 +14,8 @@ private enum NoteDetailToolbarQuickAction: String, CaseIterable {
     case noteDetails
     case favorite
     case findOnPage
+    /// Runs a script note (the Run button).
+    case run
 }
 
 /// Tabs of the iPad note inspector (Trilium's right pane).
@@ -2232,14 +2234,10 @@ struct NoteDetailView: View {
                         metadataSection(note, vm: vm)
                     }
 
-                    if (note.isContentEditable && !vm.needsProtectedSession && !noteEditorLongPressToEdit)
-                        || siblingArrowsEligible(vm: vm, note: note) {
-                        Color.clear.frame(
-                            height: NoteDetailFloatingChipLayout.scrollClearance(
-                                findBarPresented: findControl.isPresented,
-                                editing: false
-                            )
-                        )
+                    if readingClearanceShown(vm, note: note) {
+                        // Under a code body that fills the screen, the clearance carries on its background.
+                        (codeBodyFillReserve(vm, note: note) == nil ? Color.clear : Color(.secondarySystemGroupedBackground))
+                            .frame(height: readingClearance)
                     }
                 }
                 .background(
@@ -2427,7 +2425,8 @@ struct NoteDetailView: View {
                                 .frame(maxWidth: contentWidthLimit)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                         }
-                        .background(Color(uiColor: .trinoteEditorCanvas).ignoresSafeArea(edges: [.bottom, .horizontal]))
+                        // As in reading: the controls on the page's background, the code on its own.
+                        .background(Color(uiColor: .systemBackground).ignoresSafeArea(edges: [.bottom, .horizontal]))
                     )
                 } else if vm.isEditing && note.type == .mermaid {
                     AnyView(mermaidEditingView(vm))
@@ -2530,6 +2529,18 @@ struct NoteDetailView: View {
                     await confirmPendingAttachmentUpload(item, basename: basename, vm: vm)
                 }
             }
+        )
+    }
+
+    /// The Run button's sheet, in its own type-erased layer: each layer of this screen's modifier chain adds to the
+    /// main thread's stack in Debug builds (see `noteContentBase`).
+    private func noteContentRunSheet(_ vm: NoteDetailViewModel, note: NoteItem) -> AnyView {
+        @Bindable var vm = vm
+        return AnyView(
+            noteContentSheets(vm, note: note)
+                .sheet(item: $vm.scriptRunSession) { session in
+                    ScriptRunSheet(session: session)
+                }
         )
     }
 
@@ -2657,7 +2668,7 @@ struct NoteDetailView: View {
     private func noteContentDialogs(_ vm: NoteDetailViewModel, note: NoteItem) -> AnyView {
         @Bindable var vm = vm
         return AnyView(
-            noteContentSheets(vm, note: note)
+            noteContentRunSheet(vm, note: note)
             .alert(
                 String(localized: "Move Note", comment: "Move confirmation title"),
                 isPresented: Binding(
@@ -3041,6 +3052,26 @@ struct NoteDetailView: View {
         .padding()
     }
 
+    /// The space kept under the reading page's content so the floating buttons don't cover its end.
+    private var readingClearance: CGFloat {
+        NoteDetailFloatingChipLayout.scrollClearance(findBarPresented: findControl.isPresented, editing: false)
+    }
+
+    private func readingClearanceShown(_ vm: NoteDetailViewModel, note: NoteItem) -> Bool {
+        (note.isContentEditable && !vm.needsProtectedSession && !noteEditorLongPressToEdit)
+            || siblingArrowsEligible(vm: vm, note: note)
+    }
+
+    /// A code or Markdown note's body reaches the bottom of the screen when nothing follows it on the page (no
+    /// sub-notes or details): this is the space still to come after it, the floating buttons' clearance. Nil when
+    /// something follows, so sub-notes (a script's modules, say) stay in view.
+    private func codeBodyFillReserve(_ vm: NoteDetailViewModel, note: NoteItem) -> CGFloat? {
+        guard note.type == .code || note.type == .markdown, !note.isHandwriting,
+              vm.childNotes.isEmpty, !(vm.showDetails && !usesNoteInspector)
+        else { return nil }
+        return readingClearanceShown(vm, note: note) ? readingClearance : 0
+    }
+
     @ViewBuilder
     private func noteBody(_ vm: NoteDetailViewModel, note: NoteItem, findControl: FindOnPageControl) -> some View {
         if vm.isLoadingContent {
@@ -3149,7 +3180,10 @@ struct NoteDetailView: View {
                     vm.taskStateMenuShownAt = .now
                 },
                 taskStates: TaskStateWebConfig.forNote(store: appState.taskStates, isMarkdown: true),
-                checkboxOnlyRevision: vm.checkboxOnlyContentRevision
+                checkboxOnlyRevision: vm.checkboxOnlyContentRevision,
+                runTitle: vm.scriptRunKind == nil ? nil : ScriptRunKind.runTitle(for: note),
+                onRun: vm.scriptRunKind == nil ? nil : { runScript(vm) },
+                fillReserve: codeBodyFillReserve(vm, note: note)
             ))
         case .image:
             guard let data = vm.content else { return AnyView(EmptyView()) }
@@ -5249,6 +5283,13 @@ struct NoteDetailView: View {
                         .padding(.horizontal)
                         .padding(.vertical, 8)
                 }
+                if !isMarkdown && !isLandscapeTyping, vm.scriptRunKind != nil, let note = vm.note {
+                    ScriptRunButtonRow(title: ScriptRunKind.runTitle(for: note), isRunning: vm.scriptRunSession?.isRunning == true) {
+                        runScript(vm)
+                    }
+                    .padding(.horizontal)
+                    .padding(.vertical, 6)
+                }
                 if mode == .split {
                     MarkdownSplitLayout(sourceScrollsItself: true) {
                         codeTextEditor(vm)
@@ -5272,8 +5313,9 @@ struct NoteDetailView: View {
                     .zIndex(2)
             }
 
-            // The top bar (Back, ⋯) is hidden while typing sideways; lowering the keyboard brings it back.
-            if isLandscapeTyping {
+            // The top bar (Back, ⋯) is hidden while typing sideways; lowering the keyboard brings it back. Code notes
+            // have Hide Keyboard on their keyboard bar.
+            if isLandscapeTyping && isMarkdown {
                 HideKeyboardButton { codeEditorFocused = false }
                     .padding(.trailing, 16)
                     .padding(.bottom, 10)
@@ -5311,11 +5353,13 @@ struct NoteDetailView: View {
         }
     }
 
-    /// The plain text editor of code and Markdown notes.
+    /// The plain text editor of code and Markdown notes. Code notes type straight quotes and get the code keyboard bar.
     private func codeTextEditor(_ vm: NoteDetailViewModel) -> some View {
         @Bindable var vm = vm
+        let isMarkdown = vm.note.map { $0.type == .markdown || CodeNoteLanguage.isMarkdownMime($0.mime) } ?? false
         return ZStack(alignment: .topLeading) {
             TextEditor(text: $vm.editableContent)
+                .codeEditorKeyboard(!isMarkdown)
                 .font(.system(.body, design: .monospaced))
                 .focused($codeEditorFocused)
                 .padding(.horizontal, 8)
@@ -5325,7 +5369,7 @@ struct NoteDetailView: View {
                     NoteDetailFloatingChipLayout.scrollClearance(findBarPresented: false, editing: true),
                     for: .scrollContent
                 )
-                .background(Color(.systemGroupedBackground))
+                .background(Color(.secondarySystemGroupedBackground).ignoresSafeArea(edges: .bottom))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if vm.editableContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -6002,6 +6046,23 @@ struct NoteDetailView: View {
 
         Divider().padding(.leading, 20)
 
+        if let kind = vm.scriptRunKind {
+            Button {
+                recordToolbarQuickAction(.run)
+                runScriptAfterOverflowCloses(vm)
+            } label: {
+                noteOverflowLabel(
+                    kind.needsServer && !vm.isOnline
+                        ? String(localized: "\(ScriptRunKind.runTitle(for: note)) (needs your server)", comment: "Note overflow: run a Trilium script while offline; the placeholder is the Run button's title")
+                        : ScriptRunKind.runTitle(for: note),
+                    systemImage: "play"
+                )
+            }
+            .buttonStyle(.plain)
+
+            Divider().padding(.leading, 20)
+        }
+
         // iPad keeps this in the inspector.
         if !usesNoteInspector, !vm.isEditing, note.type == .text || note.type == .markdown {
             Button {
@@ -6244,6 +6305,29 @@ struct NoteDetailView: View {
         }
     }
 
+    /// Runs the note's script and opens the run sheet.
+    private func runScript(_ vm: NoteDetailViewModel) {
+        vm.runScript { noteId in openLinkedNote(noteId) }
+    }
+
+    /// Run from the ⋯ menu: the run sheet waits until the menu has fully gone (a sheet on iPhone, a popover on iPad),
+    /// up to 1.5 s. Presenting while it's still closing can fail silently (see the Delete alert's presenter).
+    private func runScriptAfterOverflowCloses(_ vm: NoteDetailViewModel) {
+        let menu = NavigationControllerFinder.topViewController()
+        let menuIsPresented = menu?.presentingViewController != nil
+        showNoteOverflowMenu = false
+        Task { @MainActor in
+            if menuIsPresented, let menu {
+                var waited = 0
+                while waited < 30, menu.presentingViewController != nil || menu.isBeingDismissed {
+                    try? await Task.sleep(for: .milliseconds(50))
+                    waited += 1
+                }
+            }
+            runScript(vm)
+        }
+    }
+
     private func recordToolbarQuickAction(_ action: NoteDetailToolbarQuickAction) {
         lastToolbarQuickActionRaw = action.rawValue
     }
@@ -6276,6 +6360,7 @@ struct NoteDetailView: View {
         case .duplicate: return !note.isProtected || appState.protectedSessionActive
         case .findOnPage: return !vm.isEditing && note.type.supportsReadOnlyOnPageFind
         case .favorite: return appState.activeProfile != nil
+        case .run: return vm.scriptRunKind != nil
         }
     }
 
@@ -6304,6 +6389,8 @@ struct NoteDetailView: View {
             }
         case .favorite:
             toggleFavorite(note: note, isFavorite: favoriteNoteIds.contains(note.noteId))
+        case .run:
+            runScript(vm)
         }
     }
 
@@ -6323,6 +6410,8 @@ struct NoteDetailView: View {
             Image(systemName: findControl.isPresented ? "magnifyingglass.circle.fill" : "magnifyingglass")
         case .favorite:
             Image(systemName: favoriteNoteIds.contains(note.noteId) ? "star.slash" : "star")
+        case .run:
+            Image(systemName: "play")
         }
     }
 
@@ -6346,6 +6435,8 @@ struct NoteDetailView: View {
             return favoriteNoteIds.contains(note.noteId)
                 ? String(localized: "Remove from favorites", comment: "Toolbar repeat last action")
                 : String(localized: "Add to favorites", comment: "Toolbar repeat last action")
+        case .run:
+            return ScriptRunKind.runTitle(for: note)
         }
     }
 
@@ -6537,6 +6628,9 @@ struct CreateChildNoteSheet: View {
                         supportsDashboard: TriliumServerCompatibility.supportsDashboardView(appState.serverAppInfo),
                         supportsHandwriting: TriliumServerCompatibility.supportsHandwriting(appState.serverAppInfo)
                     )
+                    if viewModel.newNoteKind == .type(.code) {
+                        NewNoteCodeLanguageRow()
+                    }
                 }
 
                 NewNoteTemplateSection(choice: $templateChoice)

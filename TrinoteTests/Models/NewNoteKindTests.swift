@@ -36,6 +36,22 @@ final class NewNoteKindTests: XCTestCase {
         XCTAssertEqual(NewNoteKind.collectionViews(supportsDashboard: true), [.grid, .list, .table, .dashboard])
     }
 
+    func testACodeNoteIsMadeInThePickedLanguage() {
+        XCTAssertEqual(NewNoteKind.type(.code).creationMime(codeMime: "text/x-python"), "text/x-python")
+        XCTAssertEqual(NewNoteKind.type(.code).creationMime(codeMime: ""), "text/plain", "nothing picked: plain text")
+        XCTAssertEqual(NewNoteKind.type(.text).creationMime(codeMime: "text/x-python"), "text/html", "only code notes take it")
+        XCTAssertEqual(NewNoteKind.type(.markdown).creationMime(codeMime: "text/x-python"), "text/x-markdown")
+
+        let defaults = UserDefaults(suiteName: "NewNoteKindTests.codeLanguage")!
+        defaults.removePersistentDomain(forName: "NewNoteKindTests.codeLanguage")
+        XCTAssertEqual(NewCodeNoteLanguage.mime(defaults: defaults), "text/plain")
+        defaults.set("application/javascript;env=frontend", forKey: NewCodeNoteLanguage.storageKey)
+        XCTAssertEqual(NewCodeNoteLanguage.mime(defaults: defaults), "application/javascript;env=frontend")
+        defaults.set("  ", forKey: NewCodeNoteLanguage.storageKey)
+        XCTAssertEqual(NewCodeNoteLanguage.mime(defaults: defaults), "text/plain")
+        defaults.removePersistentDomain(forName: "NewNoteKindTests.codeLanguage")
+    }
+
     func testTitlesNameTheTypeOrTheCollectionWithItsView() {
         XCTAssertEqual(NewNoteKind.type(.text).title, NewNoteKind.title(of: .text))
         let grid = NewNoteKind.collection(.grid).title

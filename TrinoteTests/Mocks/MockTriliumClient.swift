@@ -650,6 +650,33 @@ actor MockTriliumClient: TriliumClientProtocol {
         return getOrCreateDayNoteResult
     }
 
+    // MARK: Scripts (Run button)
+
+    var runBackendScriptCalls: [String] = []
+    var runBackendScriptResult: Result<JSONValue?, Error> = .success(nil)
+    var executeScriptCalls: [ScriptExecRequest] = []
+    var executeScriptResult: Result<JSONValue?, Error> = .success(nil)
+    var executeSQLConsoleCalls: [String] = []
+    var executeSQLConsoleResult: Result<[SQLConsoleResult], Error> = .success([])
+
+    func setRunBackendScriptResult(_ result: Result<JSONValue?, Error>) { runBackendScriptResult = result }
+    func setExecuteSQLConsoleResult(_ result: Result<[SQLConsoleResult], Error>) { executeSQLConsoleResult = result }
+
+    func runBackendScript(noteId: String) async throws -> JSONValue? {
+        runBackendScriptCalls.append(noteId)
+        return try runBackendScriptResult.get()
+    }
+
+    func executeScript(_ request: ScriptExecRequest) async throws -> JSONValue? {
+        executeScriptCalls.append(request)
+        return try executeScriptResult.get()
+    }
+
+    func executeSQLConsole(noteId: String) async throws -> [SQLConsoleResult] {
+        executeSQLConsoleCalls.append(noteId)
+        return try executeSQLConsoleResult.get()
+    }
+
     var exportSpreadsheetXlsxCalls: [String] = []
     var exportSpreadsheetXlsxResult: Result<Data, Error> = .success(Data([0x50, 0x4B, 0x03, 0x04]))
 

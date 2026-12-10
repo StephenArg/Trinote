@@ -115,6 +115,36 @@ cp /tmp/package/dist/fonts/* Trinote/Resources/vendor/katex/fonts/
 KaTeX 0.18 prefixes its internal CSS classes; Trinote only styles `.katex`
 and `.katex-display`, which keep their names.
 
+## `script-runtimes/`
+
+Interpreters for the Run button on code notes. `script-runner.html` runs each script in a fresh Web Worker, so
+Stop can end any script, an endless loop included. About 1 MB in all.
+
+| File | What | Version |
+|------|------|---------|
+| `micropython.js` + `micropython.wasm` | Python (`text/x-python`): MicroPython's webassembly port, plain build (no ulab or settrace) | npm `@micropython/micropython-webassembly-pyscript` 1.29.0-6 |
+| `wasmoon.js` + `wasmoon.wasm` | Lua 5.4.5 (`text/x-lua`) | npm `wasmoon` 1.16.0 |
+| `dayjs.min.js` | `api.dayjs` in Trilium frontend scripts | npm `dayjs` 1.11.23 |
+| `LICENSE-*.txt` | MIT licenses of MicroPython, wasmoon, Lua and dayjs | |
+
+JavaScript needs no file: it runs in the worker itself.
+
+MicroPython ships as an ES module, and WKWebView runs no module workers on `file://` pages (see MapLibre above).
+`bump_vendor.sh micropython` therefore rewrites it into a classic script: the exports become globals, and the
+file runs inside an async function whose promise is `globalThis.__trinoteMicroPythonReady`. Swift hands the
+`.js` and `.wasm` files to the runner page (`ScriptRunner`), which builds the worker from them; the worker never
+fetches a `file://` address.
+
+To upgrade:
+
+```bash
+Scripts/bump_vendor.sh micropython <NPM VERSION>   # e.g. 1.29.0-6; checks the result with node --check
+Scripts/bump_vendor.sh wasmoon <VERSION>           # also writes Lua's license from the lua.h wasmoon builds
+Scripts/bump_vendor.sh dayjs <VERSION>
+```
+
+After an upgrade, run `ScriptRunnerTests` (they run Python, Lua and JavaScript in a real web view).
+
 ## `images/`
 
 Static images used by HTML viewers (placeholders, fallbacks).

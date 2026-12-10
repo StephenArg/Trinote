@@ -39,6 +39,13 @@ enum NewNoteKind: Hashable, Sendable {
         }
     }
 
+    /// The mime a new note of this kind is made with; a code note gets `codeMime`, the language picked for new code
+    /// notes (`NewCodeNoteLanguage`).
+    func creationMime(codeMime: String) -> String {
+        if case .type(.code) = self, !codeMime.isEmpty { return codeMime }
+        return creationMime
+    }
+
     var creationInitialContent: String {
         switch self {
         case .type(let type): return type.creationInitialContent
@@ -98,5 +105,17 @@ enum NewNoteKind: Hashable, Sendable {
         case .llmChat: return String(localized: "AI Chat", comment: "Note type")
         default: return type.displayName
         }
+    }
+}
+
+/// The language new code notes get: picked in the New Note sheets' Language row and kept for the next one. Plain
+/// text until one is picked.
+enum NewCodeNoteLanguage {
+    static let storageKey = "trinote.newCodeNoteMime"
+    static let plainText = "text/plain"
+
+    static func mime(defaults: UserDefaults = .standard) -> String {
+        let stored = defaults.string(forKey: storageKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return stored.isEmpty ? plainText : stored
     }
 }

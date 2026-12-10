@@ -339,6 +339,41 @@ final class MarkdownScrollSync {
     }
 }
 
+/// Finds the scroll view SwiftUI puts beside a probe view (a pane's text view or web view, say).
+@MainActor
+enum CoveringScrollView {
+    /// The smallest scrolling view that covers this one: the pane SwiftUI puts beside the probe. A scroll view can
+    /// reach past its pane into the safe area (under the status bar, the home indicator or the keyboard), so it's
+    /// matched by covering the pane, not by size. Views that don't scroll themselves (the preview's web view, as tall
+    /// as its page) don't count.
+    static func find(for probe: UIView) -> UIScrollView? {
+        guard let window = probe.window, probe.bounds.width > 0, probe.bounds.height > 0 else { return nil }
+        let target = probe.convert(probe.bounds, to: window)
+        let targetArea = target.width * target.height
+        var ancestor = probe.superview
+        for _ in 0..<6 {
+            guard let container = ancestor else { break }
+            var best: (view: UIScrollView, area: CGFloat)?
+            var queue: [UIView] = [container]
+            while !queue.isEmpty {
+                let view = queue.removeFirst()
+                if let scrollView = view as? UIScrollView, scrollView.isScrollEnabled {
+                    let frame = scrollView.convert(scrollView.bounds, to: window)
+                    let covered = frame.intersection(target)
+                    let area = frame.width * frame.height
+                    if !covered.isNull, covered.width * covered.height >= targetArea * 0.9, area < (best?.area ?? .infinity) {
+                        best = (scrollView, area)
+                    }
+                }
+                queue.append(contentsOf: view.subviews)
+            }
+            if let best { return best.view }
+            ancestor = container.superview
+        }
+        return nil
+    }
+}
+
 /// Finds the scroll view a split pane is (the editor's text view, the source's, or the preview's scroll view) and hands
 /// it to the sync. Sits behind the pane, the same size.
 private struct MarkdownScrollProbe: UIViewRepresentable {
@@ -380,39 +415,8 @@ private struct MarkdownScrollProbe: UIViewRepresentable {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.searchScheduled = false
-                if let scrollView = Self.scrollView(matching: self) { self.found?(scrollView) }
+                if let scrollView = CoveringScrollView.find(for: self) { self.found?(scrollView) }
             }
-        }
-
-        /// The smallest scrolling view that covers this one: the pane SwiftUI puts beside the probe. A scroll view can
-        /// reach past its pane into the safe area (under the status bar, the home indicator or the keyboard), so it's
-        /// matched by covering the pane, not by size. Views that don't scroll themselves (the preview's web view, as tall
-        /// as its page) don't count.
-        static func scrollView(matching probe: UIView) -> UIScrollView? {
-            guard let window = probe.window, probe.bounds.width > 0, probe.bounds.height > 0 else { return nil }
-            let target = probe.convert(probe.bounds, to: window)
-            let targetArea = target.width * target.height
-            var ancestor = probe.superview
-            for _ in 0..<6 {
-                guard let container = ancestor else { break }
-                var best: (view: UIScrollView, area: CGFloat)?
-                var queue: [UIView] = [container]
-                while !queue.isEmpty {
-                    let view = queue.removeFirst()
-                    if let scrollView = view as? UIScrollView, scrollView.isScrollEnabled {
-                        let frame = scrollView.convert(scrollView.bounds, to: window)
-                        let covered = frame.intersection(target)
-                        let area = frame.width * frame.height
-                        if !covered.isNull, covered.width * covered.height >= targetArea * 0.9, area < (best?.area ?? .infinity) {
-                            best = (scrollView, area)
-                        }
-                    }
-                    queue.append(contentsOf: view.subviews)
-                }
-                if let best { return best.view }
-                ancestor = container.superview
-            }
-            return nil
         }
     }
 }

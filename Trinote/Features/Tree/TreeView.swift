@@ -2671,6 +2671,9 @@ private struct CreateChildNoteFromTreeSheet: View {
                         supportsDashboard: TriliumServerCompatibility.supportsDashboardView(appState.serverAppInfo),
                         supportsHandwriting: TriliumServerCompatibility.supportsHandwriting(appState.serverAppInfo)
                     )
+                    if newNoteKind == .type(.code) {
+                        NewNoteCodeLanguageRow()
+                    }
                 }
 
                 NewNoteTemplateSection(choice: $templateChoice)

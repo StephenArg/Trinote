@@ -100,6 +100,8 @@ final class NoteDetailViewModel {
     private(set) var draftMayLackEmbeddedContent = false
     /// Short-lived hint after offline save (e.g. queued for upload).
     var transientEditorMessage: String?
+    /// The open run sheet's run (the Run button on script notes).
+    var scriptRunSession: ScriptRunSession?
     @ObservationIgnored private var transientEditorMessageTask: Task<Void, Never>?
     /// Non-nil while picked photos are uploading as attachments; drives the editor status banner.
     var mediaUploadStatus: String?
@@ -3828,7 +3830,7 @@ final class NoteDetailViewModel {
         self.isSaving = true
         defer { self.isSaving = false }
 
-        let mime = self.newNoteKind.creationMime
+        let mime = self.newNoteKind.creationMime(codeMime: NewCodeNoteLanguage.mime())
         let initial = self.newNoteKind.creationInitialContent
         let storageType = self.newNoteKind.triliumStorageType
         let attrs = self.newNoteKind.creationInitialAttributes

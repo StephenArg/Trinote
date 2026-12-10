@@ -109,6 +109,12 @@ struct TrinoteApp: App {
                                     .accessibilityHidden(true)
                             }
                             .background {
+                                ScriptRunnerHost()
+                                    .frame(width: 0, height: 0)
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            }
+                            .background {
                                 MermaidDeviceAppearanceBridge()
                             }
                             .shareImportHost(appState: appState)

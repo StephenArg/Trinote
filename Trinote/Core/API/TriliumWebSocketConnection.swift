@@ -218,9 +218,30 @@ final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
             }
         case "ping":
             sendPingAck()
+        case "api-log-messages":
+            // `api.log()` lines of a backend script this account started (the Run button), batched every 100 ms.
+            if let log = Self.apiLogMessages(from: obj) {
+                ScriptLogCenter.shared.deliver(noteId: log.noteId, lines: log.lines)
+            }
         default:
             break
         }
+    }
+
+    /// `{ type: "api-log-messages", noteId, messages: [String] }`.
+    nonisolated static func apiLogMessages(from message: [String: Any]) -> (noteId: String, lines: [String])? {
+        guard message["type"] as? String == "api-log-messages",
+              let noteId = message["noteId"] as? String, !noteId.isEmpty
+        else { return nil }
+        let lines = (message["messages"] as? [Any] ?? []).map { item -> String in
+            if let text = item as? String { return text }
+            if JSONSerialization.isValidJSONObject(item),
+               let data = try? JSONSerialization.data(withJSONObject: item, options: [.sortedKeys]) {
+                return String(decoding: data, as: UTF8.self)
+            }
+            return String(describing: item)
+        }
+        return lines.isEmpty ? nil : (noteId, lines)
     }
 
     /// The notification news in a message, if any. `frontend-update` counts only when one of its entity changes is a
