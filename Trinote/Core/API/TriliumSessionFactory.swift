@@ -33,7 +33,7 @@ enum TriliumSessionFactory {
         } else {
             cfCredentials = try? await keychain.loadCloudflareAccessCredentials(forServer: profileId)
         }
-        return TriliumClient(
+        let client = TriliumClient(
             baseURL: baseURL,
             persistedCookieData: persistedCookieData,
             cloudflareAccessCredentials: cfCredentials,
@@ -41,6 +41,11 @@ enum TriliumSessionFactory {
             otherAddresses: addresses.filter { $0 != baseURL },
             externalBaseURL: externalBaseURL
         )
+        // Trilium sync 42+ opens its sync routes only to a session signed with the document secret.
+        if let secret = SyncSecretStore.load(profileId: profileId) {
+            await client.setSyncDocumentSecret(secret.documentSecret)
+        }
+        return client
     }
 
     /// `restoreSession()`, bounded so offline or captive networks fail fast with `APIError.timeout` instead of

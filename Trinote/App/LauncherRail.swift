@@ -10,6 +10,12 @@ struct LauncherRail: View {
     let onSelect: (LauncherSection) -> Void
     let onToggleSidebar: () -> Void
     let onSettings: () -> Void
+    /// Offers the notification bell (servers that keep notifications); the list opens in a popover beside it.
+    var showsNotificationBell = false
+
+    @Environment(AppState.self) private var appState
+    @Environment(\.noteWorkspace) private var noteWorkspace
+    @State private var isNotificationPanelShown = false
 
     static let width: CGFloat = 56
 
@@ -36,6 +42,10 @@ struct LauncherRail: View {
 
             Spacer(minLength: 0)
 
+            if showsNotificationBell {
+                notificationBell
+            }
+
             railButton(
                 systemImage: "gearshape.fill",
                 label: String(localized: "Settings", comment: "Main tab"),
@@ -49,15 +59,58 @@ struct LauncherRail: View {
         .background(Color(.secondarySystemBackground).ignoresSafeArea())
     }
 
+    private var notificationBell: some View {
+        let store = appState.notificationCenter
+        return railButton(
+            label: String(localized: "Notifications", comment: "Main tab: Trilium's notification list"),
+            isSelected: isNotificationPanelShown,
+            action: { isNotificationPanelShown = true }
+        ) {
+            NotificationBellIcon(
+                isSilent: store.isSilent,
+                badgeText: store.badgeText,
+                hasUnread: store.hasUnread,
+                font: .system(size: 19, weight: .medium)
+            )
+        }
+        .accessibilityValue(NotificationBellButton.accessibilityValue(
+            pending: store.pendingCount, hasUnread: store.hasUnread, isSilent: store.isSilent
+        ))
+        .onChange(of: appState.pendingNotificationListOpen, initial: true) { _, pending in
+            guard pending else { return }
+            appState.pendingNotificationListOpen = false
+            isNotificationPanelShown = true
+        }
+        .popover(isPresented: $isNotificationPanelShown, arrowEdge: .leading) {
+            NavigationStack {
+                NotificationPanelView()
+            }
+            .frame(idealWidth: 420, idealHeight: 640)
+            .environment(appState)
+            .environment(\.noteWorkspace, noteWorkspace)
+        }
+    }
+
     private func railButton(
         systemImage: String,
         label: String,
         isSelected: Bool,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
+        railButton(label: label, isSelected: isSelected, action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 19, weight: .medium))
+        }
+    }
+
+    private func railButton<Icon: View>(
+        label: String,
+        isSelected: Bool,
+        action: @escaping () -> Void,
+        @ViewBuilder icon: () -> Icon
+    ) -> some View {
+        Button(action: action) {
+            icon()
                 .frame(width: 42, height: 42)
                 .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
                 .background {

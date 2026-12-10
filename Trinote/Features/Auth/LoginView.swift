@@ -593,12 +593,26 @@ private struct TotpEntrySheet: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
+                    if let notice = viewModel.totpNotice {
+                        Label(notice, systemImage: "exclamationmark.triangle")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                            .multilineTextAlignment(.center)
+                            .padding(.top, 4)
+                    }
                 }
                 .padding(.top, 20)
 
-                TextField(String(localized: "6-digit code", comment: "TOTP field"), text: $viewModel.totpCode)
-                    .keyboardType(.numberPad)
-                    .textContentType(.oneTimeCode)
+                TextField(
+                    viewModel.usesRecoveryCode
+                        ? String(localized: "Recovery code", comment: "Finish Connecting: code field with letters")
+                        : String(localized: "6-digit code", comment: "TOTP field"),
+                    text: $viewModel.totpCode
+                )
+                    .keyboardType(viewModel.usesRecoveryCode ? .asciiCapable : .numberPad)
+                    .textContentType(viewModel.usesRecoveryCode ? nil : .oneTimeCode)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
                     .multilineTextAlignment(.center)
                     .font(.title2.monospaced())
                     .padding(.vertical, 12)
@@ -609,6 +623,7 @@ private struct TotpEntrySheet: View {
                     .accessibilityLabel(String(localized: "TOTP code", comment: "VoiceOver"))
                     .onSubmit { submit() }
                     .onChange(of: viewModel.totpCode) { _, newValue in
+                        guard !viewModel.usesRecoveryCode else { return }
                         let trimmed = newValue.trimmingCharacters(in: .whitespaces)
                         if trimmed.count == 6, trimmed.allSatisfy(\.isNumber) {
                             submit()
@@ -634,9 +649,16 @@ private struct TotpEntrySheet: View {
                 .disabled(viewModel.totpCode.trimmingCharacters(in: .whitespaces).isEmpty || viewModel.isLoading)
                 .accessibilityLabel(String(localized: "Verify TOTP code", comment: "VoiceOver"))
 
-                Text(String(localized: "You can also enter a recovery code.", comment: "TOTP recovery hint"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Button(
+                    viewModel.usesRecoveryCode
+                        ? String(localized: "Use an Authenticator Code", comment: "Switches the code field back to digits")
+                        : String(localized: "Use a Recovery Code", comment: "Switches the code field to letters")
+                ) {
+                    viewModel.usesRecoveryCode.toggle()
+                    viewModel.totpCode = ""
+                    isTotpFocused = true
+                }
+                .font(.callout)
 
                 Spacer()
             }

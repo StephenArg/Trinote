@@ -193,7 +193,7 @@ struct RecentsView: View {
         if let ctx = iconContextByNoteId[recent.noteId] { return ctx }
         return NoteRowIconContext(
             iconClass: nil,
-            fallbackNoteType: NoteType(rawValue: recent.noteType) ?? .text
+            fallbackNoteType: NoteType(serverType: recent.noteType)
         )
     }
 

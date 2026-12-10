@@ -8,6 +8,17 @@ struct ServerTaskProgress: Equatable, Sendable {
     let totalCount: Int?
 }
 
+/// What a Trilium sync 42+ server says over the socket about its notifications.
+enum TriliumNotificationSignal: Sendable {
+    /// The list changed (rows of the notification tables, a generation came due, the protected session opened, so
+    /// private texts read differently): read it again.
+    case listChanged
+    /// `notification-alert`: a pending `medium` or `high` generation raised within 10 minutes.
+    case alert(notificationId: String)
+    /// `transient-notifications`: transients that changed or ended; `seq` counts the messages.
+    case transients(seq: Int, changed: [TriliumTransientNotification], removed: [String])
+}
+
 /// Minimal Trilium-style WebSocket client: same host/path as HTTP, shared cookies, debounced sync trigger.
 @MainActor
 final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
@@ -39,7 +50,27 @@ final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
     private let onTaskProgress: (@Sendable (ServerTaskProgress) -> Void)?
     /// Called when the socket opens again after dropping (the server restarted), not on the first open.
     private let onReconnected: (@Sendable () -> Void)?
+    private let onNotificationSignal: (@Sendable (TriliumNotificationSignal) -> Void)?
     private var hasOpenedBefore = false
+
+    /// The CSRF token Trilium sync 42+ wants as a connection's first message (`refresh`: read a new one, the server
+    /// refused the last). `nil` from it, or no provider: the server admits a connection as it opens.
+    private let csrfTokenProvider: (@Sendable (_ refresh: Bool) async -> String?)?
+    /// The token went out and the server hasn't answered yet: it may still close with 4403.
+    private var isAwaitingAdmission = false
+    /// A refused token was renewed once; a second refusal stops the connection, as in Trilium's web client.
+    private var hasRenewedRefusedToken = false
+    /// The server refused the token twice: no more reconnects (a new connection starts on the next foreground).
+    private(set) var areLiveUpdatesRefused = false
+    private var admissionTask: Task<Void, Never>?
+    private var renewTask: Task<Void, Never>?
+    /// A receive that failed without a close code yet waits briefly for `didCloseWith`, which carries it.
+    private var pendingFailureTask: Task<Void, Never>?
+
+    /// Trilium closes a connection whose first message isn't a valid CSRF token with this code.
+    nonisolated static let csrfRefusedCloseCode = 4403
+    /// Without a refusal by then, a connection that sent its token counts as admitted (the server answers nothing).
+    private static let admissionGraceSeconds: TimeInterval = 12
 
     init(
         baseURL: URL,
@@ -50,7 +81,9 @@ final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
         onProtectedSessionLogout: (@Sendable () -> Void)? = nil,
         onServerPullProgress: (@Sendable (_ progress: (pulled: Int, total: Int)?) -> Void)? = nil,
         onTaskProgress: (@Sendable (ServerTaskProgress) -> Void)? = nil,
-        onReconnected: (@Sendable () -> Void)? = nil
+        onReconnected: (@Sendable () -> Void)? = nil,
+        onNotificationSignal: (@Sendable (TriliumNotificationSignal) -> Void)? = nil,
+        csrfTokenProvider: (@Sendable (_ refresh: Bool) async -> String?)? = nil
     ) {
         self.baseURL = baseURL
         self.cookieStorage = cookieStorage
@@ -61,6 +94,8 @@ final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
         self.onServerPullProgress = onServerPullProgress
         self.onTaskProgress = onTaskProgress
         self.onReconnected = onReconnected
+        self.onNotificationSignal = onNotificationSignal
+        self.csrfTokenProvider = csrfTokenProvider
         super.init()
         let config = URLSessionConfiguration.default
         config.httpCookieStorage = cookieStorage
@@ -70,7 +105,7 @@ final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
 
     func start() {
         stop()
-        guard !isInvalidated, let wsURL = Self.webSocketURL(from: baseURL) else { return }
+        guard !isInvalidated, !areLiveUpdatesRefused, let wsURL = Self.webSocketURL(from: baseURL) else { return }
         var request = URLRequest(url: wsURL)
         if let cloudflareAccessCredentials {
             for (name, value) in cloudflareAccessCredentials.httpHeaders {
@@ -91,6 +126,11 @@ final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
         task = nil
         debounceTask?.cancel()
         debounceTask = nil
+        admissionTask?.cancel()
+        admissionTask = nil
+        pendingFailureTask?.cancel()
+        pendingFailureTask = nil
+        isAwaitingAdmission = false
     }
 
     /// Stops for good and lets the connection be freed. Its `URLSession` keeps its delegate (this object) until it is
@@ -99,6 +139,8 @@ final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
     func invalidate() {
         guard !isInvalidated else { return }
         isInvalidated = true
+        renewTask?.cancel()
+        renewTask = nil
         stop()
         session.invalidateAndCancel()
     }
@@ -115,6 +157,8 @@ final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
                 guard let self, generation == self.connectionGeneration else { return }
                 switch result {
                 case .success(let message):
+                    // Trilium sync 42+ sends nothing to a connection it hasn't admitted.
+                    if self.isAwaitingAdmission { self.markAdmitted() }
                     switch message {
                     case .string(let text):
                         self.handleMessageText(text)
@@ -127,7 +171,7 @@ final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
                     }
                     self.receiveLoop(generation: generation)
                 case .failure:
-                    self.scheduleReconnect()
+                    self.receiveDidFail(generation: generation)
                 }
             }
         }
@@ -137,6 +181,10 @@ final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
         guard let data = text.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let type = obj["type"] as? String else { return }
+
+        if let signal = Self.notificationSignal(from: obj) {
+            onNotificationSignal?(signal)
+        }
 
         switch type {
         case "frontend-update":
@@ -172,6 +220,35 @@ final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
             sendPingAck()
         default:
             break
+        }
+    }
+
+    /// The notification news in a message, if any. `frontend-update` counts only when one of its entity changes is a
+    /// row of the notification tables (the pull skips those rows, and needs a sync session anyway).
+    nonisolated static func notificationSignal(from message: [String: Any]) -> TriliumNotificationSignal? {
+        switch message["type"] as? String {
+        case "frontend-update":
+            let changes = (message["data"] as? [String: Any])?["entityChanges"] as? [[String: Any]] ?? []
+            let touches = changes.contains { change in
+                (change["entityName"] as? String).map(SyncPullResponse.notificationEntityNames.contains) ?? false
+            }
+            return touches ? .listChanged : nil
+        case "notifications-due", "protectedSessionLogin":
+            return .listChanged
+        case "notification-alert":
+            guard let id = message["notificationId"] as? String, !id.isEmpty else { return .listChanged }
+            return .alert(notificationId: id)
+        case "transient-notifications":
+            guard let seq = (message["seq"] as? NSNumber)?.intValue else { return nil }
+            let removed = message["removed"] as? [String] ?? []
+            let raw = message["changed"] as? [Any] ?? []
+            // One this build can't read: the list is read again rather than the message half applied.
+            guard let data = try? JSONSerialization.data(withJSONObject: raw),
+                  let changed = try? JSONDecoder().decode([TriliumTransientNotification].self, from: data)
+            else { return .listChanged }
+            return .transients(seq: seq, changed: changed, removed: removed)
+        default:
+            return nil
         }
     }
 
@@ -229,8 +306,73 @@ final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
         task?.send(.string(payload)) { _ in }
     }
 
+    private func receiveDidFail(generation: Int) {
+        let code = task?.closeCode.rawValue
+        let reason = task?.closeReason
+        if Self.isCsrfRefusal(closeCode: code, reason: reason) {
+            handleClose(closeCode: code, reason: reason)
+            return
+        }
+        // `didCloseWith` usually follows with the close code; give it a moment before reconnecting.
+        pendingFailureTask?.cancel()
+        pendingFailureTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard let self, !Task.isCancelled, generation == self.connectionGeneration else { return }
+            self.handleClose(closeCode: nil, reason: nil)
+        }
+    }
+
+    /// A 4403 close (Trilium sync 42+ refused the CSRF token) reads a new token and connects once more; a second one
+    /// stops reconnecting. Any other close reconnects with backoff.
+    private func handleClose(closeCode: Int?, reason: Data?) {
+        guard Self.isCsrfRefusal(closeCode: closeCode, reason: reason), let csrfTokenProvider else {
+            scheduleReconnect()
+            return
+        }
+        stop()
+        if hasRenewedRefusedToken {
+            areLiveUpdatesRefused = true
+            Log.sync.warning("WebSocket: the server refused the CSRF token again; live updates stop until the next foreground")
+            return
+        }
+        hasRenewedRefusedToken = true
+        Log.sync.info("WebSocket: the server refused the CSRF token; reading a new one")
+        renewTask?.cancel()
+        renewTask = Task { @MainActor [weak self] in
+            _ = await csrfTokenProvider(true)
+            guard let self, !Task.isCancelled, !self.isInvalidated else { return }
+            self.start()
+        }
+    }
+
+    /// The server took the connection: reset the backoff, and after a drop tell the app it's back.
+    private func markAdmitted() {
+        isAwaitingAdmission = false
+        admissionTask?.cancel()
+        admissionTask = nil
+        hasRenewedRefusedToken = false
+        reconnectAttempt = 0
+        if hasOpenedBefore {
+            onReconnected?()
+        }
+        hasOpenedBefore = true
+    }
+
+    /// `{"type":"csrf-token","token":…}`, the first message Trilium sync 42+ admits a connection with.
+    nonisolated static func admissionMessage(token: String) -> String? {
+        let payload: [String: String] = ["type": "csrf-token", "token": token]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    nonisolated static func isCsrfRefusal(closeCode: Int?, reason: Data?) -> Bool {
+        if closeCode == csrfRefusedCloseCode { return true }
+        guard let reason, let text = String(data: reason, encoding: .utf8) else { return false }
+        return text.contains("CSRF token refused")
+    }
+
     private func scheduleReconnect() {
-        guard !isInvalidated, !isReconnectScheduled else { return }
+        guard !isInvalidated, !areLiveUpdatesRefused, !isReconnectScheduled else { return }
         isReconnectScheduled = true
         stop()
         reconnectAttempt = min(reconnectAttempt + 1, 8)
@@ -269,25 +411,42 @@ final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
         reason: Data?
     ) {
         let taskIdentifier = webSocketTask.taskIdentifier
+        // An imported NS_ENUM keeps codes it has no case for, such as Trilium's 4403.
+        let code = closeCode.rawValue
         Task { @MainActor [weak self] in
-            self?.socketDidClose(taskIdentifier: taskIdentifier)
+            self?.socketDidClose(taskIdentifier: taskIdentifier, closeCode: code, reason: reason)
         }
     }
 
     private func socketDidOpen(taskIdentifier: Int) {
         guard task?.taskIdentifier == taskIdentifier else { return }
-        reconnectAttempt = 0
-        if hasOpenedBefore {
-            onReconnected?()
+        guard let csrfTokenProvider else {
+            markAdmitted()
+            return
         }
-        hasOpenedBefore = true
+        let generation = connectionGeneration
+        admissionTask?.cancel()
+        admissionTask = Task { @MainActor [weak self] in
+            let token = await csrfTokenProvider(false)
+            guard let self, !Task.isCancelled, generation == self.connectionGeneration, let task = self.task else { return }
+            guard let token, let message = Self.admissionMessage(token: token) else {
+                // A server before sync 42: open means admitted.
+                self.markAdmitted()
+                return
+            }
+            self.isAwaitingAdmission = true
+            task.send(.string(message)) { _ in }
+            try? await Task.sleep(nanoseconds: UInt64(Self.admissionGraceSeconds * 1_000_000_000))
+            guard !Task.isCancelled, generation == self.connectionGeneration, self.isAwaitingAdmission else { return }
+            self.markAdmitted()
+        }
     }
 
     /// Only the current socket's close reconnects. A socket this side stopped or replaced still reports its close
     /// (the server's answer to `stop()`'s `cancel(with: .goingAway)` comes later); reconnecting then started a
     /// connection nobody used, which kept itself alive.
-    func socketDidClose(taskIdentifier: Int) {
+    func socketDidClose(taskIdentifier: Int, closeCode: Int? = nil, reason: Data? = nil) {
         guard task?.taskIdentifier == taskIdentifier else { return }
-        scheduleReconnect()
+        handleClose(closeCode: closeCode, reason: reason)
     }
 }

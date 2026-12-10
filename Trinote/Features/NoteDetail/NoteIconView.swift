@@ -55,7 +55,7 @@ struct NoteIconView: View {
     }
 
     /// Boxicons glyph when the font is loaded and contains the character; otherwise nil (use note-type fallback).
-    private static func renderableGlyph(from iconClass: String?) -> Character? {
+    static func renderableGlyph(from iconClass: String?) -> Character? {
         guard boxiconsAvailable,
               BoxiconsResolver.isCatalogIcon(iconClass),
               let glyph = BoxiconsResolver.glyphCharacter(from: iconClass),

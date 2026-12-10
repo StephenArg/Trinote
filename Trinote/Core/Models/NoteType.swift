@@ -57,6 +57,22 @@ enum NoteType: String, Codable, CaseIterable, Sendable {
     case kanban
     /// Client-only: creates a Trilium `book` Collection with `#viewType=presentation`.
     case presentation
+    /// A type this version of Trinote doesn't know (Trilium sync 42's `plugin`, or a later one). Shown read-only with
+    /// Open in Browser, as Trilium's own clients show an unknown type; `NoteItem.serverTypeName` keeps the real name.
+    /// Never a type to create or change to, and never written back.
+    case unsupported
+
+    /// The type for the server's `type` name: an unknown name is `.unsupported` (opening it as text could overwrite
+    /// it), an empty one `.text`.
+    init(serverType: String) {
+        if serverType.isEmpty {
+            self = .text
+        } else if let known = NoteType(rawValue: serverType), known != .unsupported {
+            self = known
+        } else {
+            self = .unsupported
+        }
+    }
 
     var displayName: String {
         switch self {
@@ -86,6 +102,7 @@ enum NoteType: String, Codable, CaseIterable, Sendable {
         case .calendar: return "Calendar"
         case .kanban: return "Kanban Board"
         case .presentation: return "Presentation"
+        case .unsupported: return "Unsupported"
         }
     }
 
@@ -115,6 +132,7 @@ enum NoteType: String, Codable, CaseIterable, Sendable {
         case .calendar: return "calendar"
         case .kanban: return "rectangle.split.3x1"
         case .presentation: return "rectangle.on.rectangle"
+        case .unsupported: return "puzzlepiece.extension"
         }
     }
 

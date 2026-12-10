@@ -298,6 +298,7 @@ enum CollectionNoteModels {
         } else {
             shown = own.filter { attribute in
                 if isDefinition(attribute) || hiddenBadgeNames.contains(attribute.name) { return false }
+                if attribute.type == .label, AttributeNames.isReminderServiceLabel(attribute.name) { return false }
                 return attribute.type == .relation ? !autoLinkRelations.contains(attribute.name) : !autoLinkLabels.contains(attribute.name)
             }
         }
@@ -335,6 +336,7 @@ enum CollectionNoteModels {
         case .spreadsheet: return "bx bx-table"
         case .llmChat: return "bx bx-message-square-dots"
         case .handwriting: return TriliumHandwriting.iconClass
+        case .unsupported: return "bx bx-extension"
         }
     }
 }

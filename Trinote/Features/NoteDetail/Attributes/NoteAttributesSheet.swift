@@ -48,6 +48,10 @@ enum AttributeRoute: Hashable {
     case add(AttributeFormKind)
     case edit(AttributeItem)
     case inherited(AttributeItem)
+    /// The reminder form (Trilium sync 42+): a `#reminder` label by id, or a new one.
+    case reminder(attributeId: String?)
+    /// The note's reminders, to choose one or add another.
+    case reminders
 }
 
 /// Desktop's Owned and Inherited attributes tabs as a sheet: own attributes to add, edit, reorder and delete, and the
@@ -117,7 +121,7 @@ struct NoteAttributesSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 ForEach(model.owned) { attribute in
-                    NavigationLink(value: AttributeRoute.edit(attribute)) {
+                    NavigationLink(value: route(for: attribute)) {
                         AttributeRowLabel(
                             attribute: attribute,
                             targetTitle: attribute.type == .relation ? model.title(of: attribute.value) : nil
@@ -187,6 +191,17 @@ struct NoteAttributesSheet: View {
                             Label(kind.title, systemImage: kind.systemImage)
                         }
                     }
+                    if appState.supportsNotifications {
+                        Divider()
+                        Button {
+                            path.append(reminderRoute(model))
+                        } label: {
+                            Label(
+                                String(localized: "Notifications", comment: "Settings row: notifications and reminders (Trilium sync 42+)"),
+                                systemImage: "bell"
+                            )
+                        }
+                    }
                 } label: {
                     Image(systemName: "plus")
                         .accessibilityLabel(String(localized: "Add Attribute", comment: "Attributes sheet: add menu"))
@@ -228,7 +243,34 @@ struct NoteAttributesSheet: View {
             NoteAttributeForm(model: model, kind: AttributeFormKind(attribute), existing: attribute)
         case .inherited(let attribute):
             InheritedAttributeDetail(attribute: attribute, model: model)
+        case .reminder(let attributeId):
+            ReminderForm(
+                model: model,
+                attributeId: attributeId,
+                options: NotificationOptions.cached(profileId: appState.activeProfile?.id ?? "")
+            )
+        case .reminders:
+            ReminderChooser(model: model)
         }
+    }
+
+    /// The + menu's Notifications: a new reminder, the note's one reminder, or its list when it has several (or one
+    /// the form can't read).
+    private func reminderRoute(_ model: NoteAttributesModel) -> AttributeRoute {
+        let labels = model.owned.filter { $0.type == .label && $0.name == ReminderShorthand.labelName }
+        guard let first = labels.first else { return .reminder(attributeId: nil) }
+        if labels.count == 1, ReminderForm.opens(first) {
+            return .reminder(attributeId: first.attributeId)
+        }
+        return .reminders
+    }
+
+    /// A `#reminder` the reminder form reads opens in it (on servers with reminders); any other attribute in the
+    /// attribute editor.
+    private func route(for attribute: AttributeItem) -> AttributeRoute {
+        appState.supportsNotifications && ReminderForm.opens(attribute)
+            ? .reminder(attributeId: attribute.attributeId)
+            : .edit(attribute)
     }
 
     private struct InheritedGroup {

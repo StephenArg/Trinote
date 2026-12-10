@@ -72,7 +72,7 @@ final class CachedNote {
     }
 
     var parsedType: NoteType? {
-        NoteType(rawValue: noteType)
+        NoteType(serverType: noteType)
     }
 }
 

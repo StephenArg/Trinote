@@ -288,6 +288,10 @@ actor SyncStore {
         var protectedNoteIds: Set<String> = []
         /// The batch changed a to-do task state definition (`_taskStates`), which the app reads separately.
         var touchesTaskStates = false
+        /// The batch had rows of Trilium's notification tables (sync 42+), which aren't kept here.
+        var touchesNotifications = false
+        /// The batch changed a reminder label or deleted a note (`ReminderSyncSignal`).
+        var touchesReminders = false
     }
 
     /// Applies one pulled batch of entity changes (notes, branches, attributes, blobs, reorderings, erasures) and
@@ -313,7 +317,7 @@ actor SyncStore {
         let taskStateSignal = TaskStateSyncSignal(knownNoteIds: TaskStateStore.rememberedNoteIds(profileId: profileId))
 
         for ec in pull.entityChanges {
-            if !result.touchesTaskStates {
+            if !result.touchesTaskStates || !result.touchesReminders {
                 let row: [String: Any]?
                 switch ec.entityName {
                 case "notes": row = noteIndex[ec.entityId]
@@ -321,7 +325,16 @@ actor SyncStore {
                 case "attributes": row = attrIndex[ec.entityId]
                 default: row = nil
                 }
-                result.touchesTaskStates = taskStateSignal.touches(entityName: ec.entityName, entityId: ec.entityId, row: row)
+                if !result.touchesTaskStates {
+                    result.touchesTaskStates = taskStateSignal.touches(entityName: ec.entityName, entityId: ec.entityId, row: row)
+                }
+                if !result.touchesReminders {
+                    result.touchesReminders = ReminderSyncSignal.touches(entityName: ec.entityName, row: row)
+                }
+            }
+            if SyncPullResponse.notificationEntityNames.contains(ec.entityName) {
+                result.touchesNotifications = true
+                continue
             }
             if ec.isErased {
                 try applyErasedEntity(entityName: ec.entityName, entityId: ec.entityId, context: context, result: &result)

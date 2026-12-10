@@ -460,7 +460,7 @@ struct FavoritesView: View {
         if let ctx = iconContextByNoteId[fav.noteId] { return ctx }
         return NoteRowIconContext(
             iconClass: nil,
-            fallbackNoteType: NoteType(rawValue: fav.noteType) ?? .text
+            fallbackNoteType: NoteType(serverType: fav.noteType)
         )
     }
 

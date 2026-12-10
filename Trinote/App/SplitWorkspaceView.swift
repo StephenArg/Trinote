@@ -45,7 +45,8 @@ struct SplitWorkspaceView: View {
                     isSidebarVisible: isSidebarVisible,
                     onSelect: selectSection,
                     onToggleSidebar: toggleSidebar,
-                    onSettings: { workspace.showSettings = true }
+                    onSettings: { workspace.showSettings = true },
+                    showsNotificationBell: appState.showsNotificationEntryPoints
                 )
                 Divider().ignoresSafeArea()
                 if isSidebarVisible {

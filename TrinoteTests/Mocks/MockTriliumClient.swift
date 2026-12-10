@@ -983,4 +983,42 @@ actor MockTriliumClient: TriliumClientProtocol {
         if let result = attachmentOfficePreviewResults[attachmentId] { return try result.get() }
         throw APIError.notFound("office-preview \(attachmentId)")
     }
+
+    // MARK: Notifications (Trilium sync 42)
+
+    /// Pages by cursor (`""` for page one).
+    var notificationPages: [String: TriliumNotificationPage] = [:]
+    var notificationsError: Error?
+    var notificationReads: [String?] = []
+    var notificationStateCalls: [(refs: [TriliumNotificationRef], state: String)] = []
+    var notificationDismissCalls: [(refs: [TriliumNotificationRef], reason: String)] = []
+    var notificationDismissRefused: [TriliumNotificationRef] = []
+    /// Thrown by marks and dismissals.
+    var notificationActionError: Error?
+
+    func setNotificationPage(_ page: TriliumNotificationPage, after cursor: String? = nil) {
+        notificationPages[cursor ?? ""] = page
+    }
+
+    func setNotificationsError(_ error: Error?) { notificationsError = error }
+    func setNotificationActionError(_ error: Error?) { notificationActionError = error }
+    func setNotificationDismissRefused(_ refs: [TriliumNotificationRef]) { notificationDismissRefused = refs }
+
+    func getNotifications(after: String?) async throws -> TriliumNotificationPage {
+        notificationReads.append(after)
+        if let notificationsError { throw notificationsError }
+        guard let page = notificationPages[after ?? ""] else { throw APIError.notFound("/api/notifications") }
+        return page
+    }
+
+    func setNotificationState(_ refs: [TriliumNotificationRef], state: String) async throws {
+        if let notificationActionError { throw notificationActionError }
+        notificationStateCalls.append((refs, state))
+    }
+
+    func dismissNotifications(_ refs: [TriliumNotificationRef], reason: String) async throws -> Int {
+        if let notificationActionError { throw notificationActionError }
+        notificationDismissCalls.append((refs, reason))
+        return notificationDismissRefused.filter(refs.contains).count
+    }
 }

@@ -113,8 +113,13 @@ final class NoteAttributesModel {
         defer { isSaving = false }
         do {
             let current = try await client.getNote(noteId)
-            let list = try OwnedAttributeEdits.apply(edit, to: current.attributes.map(AttributeItem.init))
+            let currentItems = current.attributes.map(AttributeItem.init)
+            let list = try OwnedAttributeEdits.apply(edit, to: currentItems)
             try await client.replaceOwnedAttributes(noteId: noteId, list)
+            if edit.touchedNames(in: currentItems).contains(where: ReminderSyncSignal.isReminderLabel) {
+                // The alarms on this device follow the server's reminders: set them up again once it has read the label.
+                NotificationCenter.default.post(name: .trinoteRemindersChanged, object: nil, userInfo: ["profileId": profileId])
+            }
             let updated = try await client.getNote(noteId)
             guard !isStale else { return false }
             await viewModel.applyServerNoteUpdate(updated, profileId: profileId)

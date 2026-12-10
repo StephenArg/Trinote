@@ -20,6 +20,9 @@ enum MainTab: String, CaseIterable, Identifiable {
     case addNote
     /// Today's journal day note as the tab's screen (found or made as Open Today's Journal Note finds it).
     case todaysJournal
+    /// Trilium's notification list (offered only on servers that keep notifications, see
+    /// `AppState.showsNotificationEntryPoints`). Not in the default bar: the notes tree's top bar has a bell.
+    case notifications
 
     var id: String { rawValue }
 
@@ -42,6 +45,7 @@ enum MainTab: String, CaseIterable, Identifiable {
         case .pinnedNote: String(localized: "Pinned Note", comment: "Main tab: one note chosen in Settings")
         case .addNote: String(localized: "Add Note", comment: "Main tab: create a note")
         case .todaysJournal: String(localized: "Today", comment: "Main tab: today's journal day note")
+        case .notifications: String(localized: "Notifications", comment: "Main tab: Trilium's notification list")
         }
     }
 
@@ -57,6 +61,7 @@ enum MainTab: String, CaseIterable, Identifiable {
         case .pinnedNote: "pin.fill"
         case .addNote: "square.and.pencil"
         case .todaysJournal: "book.fill"
+        case .notifications: "bell.fill"
         }
     }
 }

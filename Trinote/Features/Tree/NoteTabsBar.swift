@@ -347,7 +347,7 @@ struct NoteTabsBar: View {
         }
         return NoteRowIconContext(
             iconClass: nil,
-            fallbackNoteType: NoteType(rawValue: tab.noteType) ?? .text
+            fallbackNoteType: NoteType(serverType: tab.noteType)
         )
     }
 

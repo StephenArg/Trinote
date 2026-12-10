@@ -52,6 +52,10 @@ final class AuthViewModel {
     /// TOTP / MFA state
     var totpCode = ""
     var showTotpEntry = false
+    /// The code field takes letters: a recovery code, or the words of `TRILIUM_RESET_SECOND_FACTOR`.
+    var usesRecoveryCode = false
+    /// Shown in the code sheet: why the server can't check a code right now (Trilium sync 42+).
+    var totpNotice: String?
     /// Stashed profile used when retrying login with a TOTP code.
     private var pendingTotpProfile: ServerProfile?
 
@@ -382,7 +386,22 @@ final class AuthViewModel {
         } catch APIError.totpRequired {
             pendingTotpProfile = profile
             totpCode = ""
+            totpNotice = nil
+            usesRecoveryCode = false
             showTotpEntry = true
+        } catch APIError.secondFactorRefused(let refusal) {
+            if refusal == .removed {
+                // The words of TRILIUM_RESET_SECOND_FACTOR go in the code field.
+                pendingTotpProfile = profile
+                totpCode = ""
+                totpNotice = refusal.message
+                usesRecoveryCode = true
+                showTotpEntry = true
+            } else {
+                appState.clearPendingPasswordLogin()
+                errorMessage = refusal.message
+                showError = true
+            }
         } catch let pe as PersistenceError {
             errorMessage = pe.localizedDescription
             showError = true
@@ -424,6 +443,8 @@ final class AuthViewModel {
             )
             password = ""
             totpCode = ""
+            totpNotice = nil
+            usesRecoveryCode = false
             pendingTotpProfile = nil
             showTotpEntry = false
             loadProfiles()
@@ -432,6 +453,20 @@ final class AuthViewModel {
             errorMessage = APIError.totpInvalid.localizedDescription
             showError = true
             totpCode = ""
+        } catch APIError.secondFactorRefused(let refusal) {
+            totpCode = ""
+            if refusal.blocksCodeEntry {
+                // No code can be checked until the server restarts: stop asking.
+                showTotpEntry = false
+                pendingTotpProfile = nil
+                totpNotice = nil
+                appState.clearPendingPasswordLogin()
+                errorMessage = refusal.message
+                showError = true
+            } else {
+                if refusal == .removed { usesRecoveryCode = true }
+                totpNotice = refusal.message
+            }
         } catch {
             showTotpEntry = false
             pendingTotpProfile = nil
@@ -446,6 +481,8 @@ final class AuthViewModel {
         showTotpEntry = false
         pendingTotpProfile = nil
         totpCode = ""
+        totpNotice = nil
+        usesRecoveryCode = false
         appState.clearPendingPasswordLogin()
     }
 

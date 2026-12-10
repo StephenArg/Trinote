@@ -14,7 +14,8 @@ final class MainTabPreferencesTests: XCTestCase {
 
     func testMissingValueGivesTheDefaults() {
         XCTAssertEqual(Array(MainTabPreferences.shownTabs.prefix(4)), [.notes, .recents, .search, .addNote])
-        XCTAssertEqual(Set(MainTabPreferences.defaultTabs), Set(MainTab.allCases))
+        // Every tab but Notifications, whose bell sits in the notes tree's top bar unless it's chosen as a tab.
+        XCTAssertEqual(Set(MainTabPreferences.defaultTabs), Set(MainTab.allCases).subtracting([.notifications]))
         XCTAssertEqual(MainTabPreferences.tabs(fromStored: nil), MainTabPreferences.defaultTabs)
     }
 

@@ -30,6 +30,24 @@ enum OwnedAttributeEdit: Equatable, Sendable {
     case delete(attributeId: String)
     /// To `index` among the attributes the sheet lists (auto-link ones aren't listed).
     case move(attributeId: String, toIndex: Int)
+    /// Several changes saved as one list, applied in order (the reminder form's `#reminder` and `#notificationGroup`).
+    indirect case batch([OwnedAttributeEdit])
+
+    /// The names of the attributes the edit adds, changes or removes, read from the note's attributes before it.
+    func touchedNames(in current: [AttributeItem]) -> [String] {
+        switch self {
+        case .add(let draft):
+            return [draft.name]
+        case .update(let attributeId, let draft):
+            return [draft.name] + current.filter { $0.attributeId == attributeId }.map(\.name)
+        case .delete(let attributeId):
+            return current.filter { $0.attributeId == attributeId }.map(\.name)
+        case .move:
+            return []
+        case .batch(let edits):
+            return edits.flatMap { $0.touchedNames(in: current) }
+        }
+    }
 }
 
 /// Desktop's attribute editor saves the note's whole list of own attributes. The app does the same, but applies each
@@ -42,9 +60,17 @@ enum OwnedAttributeEdits {
     }
 
     /// The list to send for `edit`, from the note's current own attributes. Attributes Trilium keeps in step with the
-    /// content (`internalLink`, …) are left out: the server keeps them whatever the list says.
+    /// content (`internalLink`, …) and the reminder code's own labels (`reminder:state`, …) are left out: the server
+    /// keeps them whatever the list says.
     static func apply(_ edit: OwnedAttributeEdit, to current: [AttributeItem]) throws -> [OwnedAttributeUpdate] {
-        var rows: [(id: String?, draft: AttributeDraft)] = editable(current).map { ($0.attributeId, AttributeDraft($0)) }
+        var rows: [Row] = editable(current).map { ($0.attributeId, AttributeDraft($0)) }
+        try apply(edit, to: &rows)
+        return rows.map(\.draft.update)
+    }
+
+    private typealias Row = (id: String?, draft: AttributeDraft)
+
+    private static func apply(_ edit: OwnedAttributeEdit, to rows: inout [Row]) throws {
         switch edit {
         case .add(let draft):
             rows.append((nil, draft))
@@ -58,14 +84,17 @@ enum OwnedAttributeEdits {
             guard let index = rows.firstIndex(where: { $0.id == attributeId }) else { throw Failure.changedElsewhere }
             let row = rows.remove(at: index)
             rows.insert(row, at: min(max(toIndex, 0), rows.count))
+        case .batch(let edits):
+            for edit in edits {
+                try apply(edit, to: &rows)
+            }
         }
-        return rows.map(\.draft.update)
     }
 
     /// The attributes the sheet lists and edits, in position order.
     static func editable(_ attributes: [AttributeItem]) -> [AttributeItem] {
         attributes
-            .filter { !AttributeNames.isAutoLink(type: $0.type, name: $0.name) }
+            .filter { !AttributeNames.isManagedByTrilium(type: $0.type, name: $0.name) }
             .sorted { $0.position < $1.position }
     }
 }

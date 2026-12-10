@@ -425,7 +425,7 @@ struct IncludeNoteResolver {
                 return .html(kind: "webView", html: "<div class=\"no-preview\"><span class=\"tn-icon bx bx-globe-alt\"></span><a class=\"no-preview-caption\" href=\"\(Self.escapeHTML(src))\">\(caption)</a></div>")
             }
             return .noPreview
-        case .geoMap, .relationMap, .render, .shortcut, .launcher, .doc, .contentWidget, .search, .calendar, .spreadsheet, .kanban, .presentation, .llmChat:
+        case .geoMap, .relationMap, .render, .shortcut, .launcher, .doc, .contentWidget, .search, .calendar, .spreadsheet, .kanban, .presentation, .llmChat, .unsupported:
             return .noPreview
         }
     }
@@ -584,7 +584,7 @@ struct IncludeNoteResolver {
             let note = cached[cid]
             let attrs = (try? persistence.fetchCachedAttributes(noteId: cid, serverProfileId: profileId)) ?? []
             if !includeArchived, attrs.contains(where: { $0.type == "label" && $0.name == "archived" }) { continue }
-            let type = NoteType(rawValue: note?.noteType ?? "") ?? .text
+            let type = NoteType(serverType: note?.noteType ?? "")
             let hasChildren = !(note?.childBranchIds.isEmpty ?? true)
             let icon = BoxiconsResolver.usableIconClass(from: persistence.cachedEffectiveNoteIconClass(noteId: cid, serverProfileId: profileId))
                 ?? CollectionNoteModels.defaultIconClass(type: type, hasChildren: hasChildren)

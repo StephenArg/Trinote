@@ -187,6 +187,8 @@ struct TreeView: View {
     @State private var showSwitchUserSheet = false
     /// The AI Chats screen (iPhone; the iPad rail has its own section).
     @State private var showAIChats = false
+    /// Trilium's notification list (iPhone; the iPad rail has its own bell).
+    @State private var showNotifications = false
     /// Settings pushed from the … menu (iPhone; the iPad split layout opens its sheet instead).
     @State private var showSettings = false
     /// A tab location pushed from the … menu's Go to submenu (iPhone), whether or not it is in the bar.
@@ -621,6 +623,8 @@ struct TreeView: View {
             JournalCalendarTabView()
         case .aiChat:
             AIChatsView()
+        case .notifications:
+            NotificationPanelView()
         case .notes, .settings, .addNote, .pinnedNote, .todaysJournal:
             EmptyView()
         }
@@ -914,6 +918,12 @@ struct TreeView: View {
         .navigationDestination(item: $navigateToNoteForEdit, destination: noteEditDestination)
         .navigationDestination(item: $drillDownTarget, destination: subtreeDestination)
         .navigationDestination(isPresented: $showAIChats) { AIChatsView() }
+        .navigationDestination(isPresented: $showNotifications) { NotificationPanelView() }
+        .onChange(of: opensWaitingNotificationList, initial: true) { _, opens in
+            guard opens else { return }
+            appState.pendingNotificationListOpen = false
+            showNotifications = true
+        }
         .navigationDestination(isPresented: $showSettings) { SettingsView() }
         .navigationDestination(item: $goToTab) { tab in goToScreen(for: tab) }
         .navigationDestination(item: $tabsBarNav) { item in
@@ -1001,6 +1011,17 @@ struct TreeView: View {
                 .accessibilityLabel(String(localized: "Delete selected notes", comment: "Tree select mode delete"))
             }
         } else if parentNoteId == "root", viewModel != nil {
+            // On its own at the left. Not while Notifications has its own tab in the bar (iPad: the launcher rail has
+            // the bell).
+            if noteWorkspace == nil, appState.showsNotificationEntryPoints,
+               !MainTabPreferences.tabs(fromStored: mainTabsRaw).contains(.notifications) {
+                ToolbarItem(placement: .topBarLeading) {
+                    NotificationBellButton {
+                        showNotifications = true
+                    }
+                }
+            }
+
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
                     triggerSyncAndReload()
@@ -1469,6 +1490,15 @@ struct TreeView: View {
     /// Go to screens) so the tree shows. Only the stack's root tree answers; clearing its destinations pops the
     /// screens above them too. Pickers and the iPad pane are left alone. The editor hides the tab bar while it
     /// edits, so this never leaves an edit unsaved.
+    /// The notification list was asked for, and this is the iPhone's root tree, whose bell is the way to it (no
+    /// Notifications tab in the bar).
+    private var opensWaitingNotificationList: Bool {
+        appState.pendingNotificationListOpen
+            && parentNoteId == TriliumTreeConstants.rootNoteId && onPickParent == nil && noteWorkspace == nil
+            && appState.showsNotificationEntryPoints
+            && !MainTabPreferences.tabs(fromStored: mainTabsRaw).contains(.notifications)
+    }
+
     private func popToTree() {
         guard parentNoteId == TriliumTreeConstants.rootNoteId, onPickParent == nil, noteWorkspace == nil else { return }
         navigateToNote = nil
@@ -1477,6 +1507,7 @@ struct TreeView: View {
         tabsBarNav = nil
         showSettings = false
         showAIChats = false
+        showNotifications = false
         goToTab = nil
     }
 
@@ -1497,6 +1528,7 @@ struct TreeView: View {
         showSwitchUserSheet = false
         showSettings = false
         showAIChats = false
+        showNotifications = false
         goToTab = nil
         exitSelectMode()
         appState.localTransfer.cancelStagedIncomingOffer()

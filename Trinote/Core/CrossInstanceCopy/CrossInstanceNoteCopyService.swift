@@ -333,7 +333,7 @@ enum CrossInstanceNoteCopyService {
         let item = NoteItem(
             noteId: cached.noteId,
             title: cached.readableTitle,
-            type: NoteType(rawValue: cached.noteType) ?? .text,
+            type: NoteType(serverType: cached.noteType),
             mime: cached.mime,
             isProtected: cached.isProtected,
             dateCreated: "",
@@ -404,6 +404,14 @@ enum CrossInstanceNoteCopyService {
             }
         }
         return out
+    }
+
+    /// The name a copied label gets on the other server: `nil` for the reminder code's own labels, which no copy
+    /// brings; `disabled:` before a label that sets a reminder or a notification (Trilium's safe import).
+    static func copiedLabelName(_ name: String) -> String? {
+        if AttributeNames.isReminderServiceLabel(name) { return nil }
+        if AttributeNames.isReminderGrantLabel(name) { return "disabled:\(name)" }
+        return name
     }
 
     private static func snapshotNoteIds(_ node: SnapshotNode) -> Set<String> {
@@ -639,12 +647,15 @@ enum CrossInstanceNoteCopyService {
             }
         }
         for label in node.labels {
+            // As Trilium's import does: the reminder code's own labels aren't copied (the server refuses them), and
+            // labels that set reminders arrive switched off, so a copy doesn't start ringing on the other server.
+            guard let copiedName = Self.copiedLabelName(label.name) else { continue }
             do {
                 try await destClient.createAttribute(
                     CreateAttributeRequest(
                         noteId: destId,
                         type: "label",
-                        name: label.name,
+                        name: copiedName,
                         value: label.value,
                         isInheritable: label.isInheritable,
                         position: label.position

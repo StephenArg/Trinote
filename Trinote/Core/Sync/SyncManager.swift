@@ -39,6 +39,9 @@ final class SyncManager {
     }
     private(set) var lastIncrementalSyncDate: Date?
     private(set) var syncError: String?
+    /// Why the last sync couldn't pull the server's changes (Trilium sync 42+ without a sync session, or one the
+    /// server refused); `nil` once a pull runs. Notes still load as they're opened meanwhile.
+    private(set) var pullRefusal: SyncLoginRefusal?
     private(set) var phase: SyncPhase = .idle {
         didSet { updateIncrementalProgressDelay() }
     }
@@ -178,6 +181,7 @@ final class SyncManager {
 
     func restoreSyncState(profileId: String) {
         let statuses = (try? self.persistence.fetchSyncStatuses(serverProfileId: profileId)) ?? []
+        self.pullRefusal = nil
         self.lastFullSyncDate = nil
         self.lastIncrementalSyncDate = nil
         for status in statuses {
@@ -412,6 +416,12 @@ final class SyncManager {
     }
 
     private func announceTaskStatesChangedIfNeeded(_ pull: EntityPullResult, profileId: String) {
+        if pull.touchesNotifications {
+            NotificationCenter.default.post(name: .trinoteNotificationsChanged, object: nil, userInfo: ["profileId": profileId])
+        }
+        if pull.touchesReminders {
+            NotificationCenter.default.post(name: .trinoteRemindersChanged, object: nil, userInfo: ["profileId": profileId])
+        }
         guard pull.touchesTaskStates else { return }
         NotificationCenter.default.post(name: .trinoteTaskStatesChanged, object: nil, userInfo: ["profileId": profileId])
     }
@@ -456,7 +466,9 @@ final class SyncManager {
             // server, so later full syncs pull from their saved cursor instead.
             let store = await self.store
             let savedCursor = (try? await store.pullCursor(profileId: profileId)) ?? 0
-            let seededCursor: Int64? = savedCursor > 0 && !reseedsCursor ? nil : try await client.syncCheck().maxEntityChangeId
+            let seededCursor: Int64? = savedCursor > 0 && !reseedsCursor
+                ? nil
+                : try await self.seedPullCursor(client: client, profileId: profileId)
 
             let walk = try await self.walkTree(
                 client: client,
@@ -669,8 +681,11 @@ final class SyncManager {
             self.lastCompletedSyncChangedLocalDatabase = (totalApplied > 0 || deletionCount > 0 || storedBodies > 0)
 
             await self.pruneCacheExclusions(client: client, profileId: profileId)
-            try? await self.store.recordSyncSuccess(domain: "incrementalSync", profileId: profileId)
-            self.lastIncrementalSyncDate = .now
+            if !pull.skipped {
+                // Without a pull nothing new arrived from the server, so the last quick sync stays the last one.
+                try? await self.store.recordSyncSuccess(domain: "incrementalSync", profileId: profileId)
+                self.lastIncrementalSyncDate = .now
+            }
             self.phase = .done
             self.reportProgress(fraction: 1.0, force: true)
             self.postTreeRefreshIfCacheChanged(profileId: profileId)
@@ -724,8 +739,14 @@ final class SyncManager {
         var protectedNoteIds: Set<String> = []
         /// The pull changed a to-do task state definition.
         var touchesTaskStates = false
+        /// The pull brought rows of Trilium's notification tables (sync 42+).
+        var touchesNotifications = false
+        /// The pull changed a reminder label or deleted a note.
+        var touchesReminders = false
         /// The server's newest change id is below the saved cursor: its database was restored or replaced.
         var serverBehindCursor = false
+        /// The server's sync routes couldn't be used (`pullRefusal`), so nothing (or not everything) was pulled.
+        var skipped = false
     }
 
     /// Servers asked this run to send their protected-notes password options again.
@@ -767,8 +788,74 @@ final class SyncManager {
     ) async throws -> EntityPullResult? {
         var result = EntityPullResult()
         let store = await self.store
-        await requestProtectedNotesKeyMaterialIfMissing(client: client, profileId: profileId)
         var cursor = try await store.pullCursor(profileId: profileId)
+        if let refusal = await client.syncPullAvailability().refusal {
+            notePullRefused(refusal, profileId: profileId)
+            result.skipped = true
+            return result
+        }
+        // A sync login (Trilium sync 42+) reports where this pull starts, so the server can tell its history went back.
+        await client.setSyncPullCursor(cursor)
+        do {
+            try await pullEntityChangesLoop(
+                client: client,
+                profileId: profileId,
+                instanceId: instanceId,
+                generation: generation,
+                reportsProgress: reportsProgress,
+                cursor: &cursor,
+                result: &result
+            )
+        } catch APIError.syncLoginRefused(let refusal) {
+            // The pull stops; whatever it applied stays, and the rest of the sync goes on without it.
+            notePullRefused(refusal, profileId: profileId)
+            result.skipped = true
+            return result
+        }
+        if isStale(generation) { return nil }
+        pullRefusal = nil
+        return result
+    }
+
+    /// The pull cursor a first (or re-seeded) full sync starts from: the server's newest change before the walk. `nil`
+    /// when the server's sync routes can't be used, so the cursor stays unset until they can.
+    private func seedPullCursor(client: any TriliumClientProtocol, profileId: String) async throws -> Int64? {
+        if let refusal = await client.syncPullAvailability().refusal {
+            notePullRefused(refusal, profileId: profileId)
+            return nil
+        }
+        do {
+            return try await client.syncCheck().maxEntityChangeId
+        } catch APIError.syncLoginRefused(let refusal) {
+            notePullRefused(refusal, profileId: profileId)
+            return nil
+        }
+    }
+
+    private func notePullRefused(_ refusal: SyncLoginRefusal, profileId: String) {
+        if pullRefusal != refusal {
+            Log.sync.warning("Entity pull skipped: \(String(describing: refusal))")
+        }
+        pullRefusal = refusal
+        NotificationCenter.default.post(
+            name: .trinoteSyncLoginRefused,
+            object: nil,
+            userInfo: ["profileId": profileId, "refusal": refusal]
+        )
+    }
+
+    /// The body of `pullEntityChanges`, from the saved cursor on.
+    private func pullEntityChangesLoop(
+        client: any TriliumClientProtocol,
+        profileId: String,
+        instanceId: String,
+        generation: UInt64,
+        reportsProgress: Bool,
+        cursor: inout Int64,
+        result: inout EntityPullResult
+    ) async throws {
+        let store = await self.store
+        await requestProtectedNotesKeyMaterialIfMissing(client: client, profileId: profileId)
         var pullIterations = 0
         /// Empty batches with `outstandingPullCount > 0` but no cursor advance (server stuck).
         var consecutiveEmptyWithoutCursorAdvance = 0
@@ -776,7 +863,7 @@ final class SyncManager {
         // Do not stop early when outstandingPullCount == 0 after a non-empty batch — the server may have more rows
         // after the next cursor bump.
         while pullIterations < Self.maxSyncPullIterations {
-            if isStale(generation) { return nil }
+            if isStale(generation) { return }
             pullIterations += 1
 
             // The first request starts one change early. Trilium echoes the requested id when it has nothing after it,
@@ -790,7 +877,8 @@ final class SyncManager {
             )
             if probesHistory, response.entityChanges.isEmpty, response.maxEntityChangeId < cursor {
                 result.serverBehindCursor = true
-                Log.sync.error("Entity pull: the server has no changes at or after the saved cursor \(cursor); its history restarted")
+                let savedCursor = cursor
+                Log.sync.error("Entity pull: the server has no changes at or after the saved cursor \(savedCursor); its history restarted")
             }
             let pull = probesHistory ? response.droppingChanges(through: cursor) : response
 
@@ -806,7 +894,8 @@ final class SyncManager {
                     if !advancedCursor {
                         consecutiveEmptyWithoutCursorAdvance += 1
                         if consecutiveEmptyWithoutCursorAdvance >= Self.maxConsecutiveEmptyPullsWithoutAdvance {
-                            Log.sync.error("Entity pull: aborting — empty batches with outstanding=\(pull.outstandingPullCount) but lastEntityChangeId not advancing (cursor=\(cursor))")
+                            let stuckCursor = cursor
+                            Log.sync.error("Entity pull: aborting — empty batches with outstanding=\(pull.outstandingPullCount) but lastEntityChangeId not advancing (cursor=\(stuckCursor))")
                             result.gaveUp = true
                             break
                         }
@@ -829,12 +918,15 @@ final class SyncManager {
             result.notesToRefreshContent = applied.notesToRefreshContent
             result.protectedNoteIds.formUnion(applied.protectedNoteIds)
             if applied.touchesTaskStates { result.touchesTaskStates = true }
+            if applied.touchesNotifications { result.touchesNotifications = true }
+            if applied.touchesReminders { result.touchesReminders = true }
             for erasedNoteId in applied.erasedNoteIds {
                 try? cacheExclusion.removeExcludedRootNoteIfNeeded(noteId: erasedNoteId, serverProfileId: profileId)
             }
             if !applied.erasedNoteIds.isEmpty { exclusionSnapshot = nil }
 
-            result.appliedCount += pull.entityChanges.count
+            // Notification rows aren't kept, so a batch of only those changes nothing the tree or search shows.
+            result.appliedCount += pull.cacheChangeCount
             if reportsProgress {
                 // `outstandingPullCount` is what is still waiting after this batch, so the pull's total is known
                 // from the first batch on.
@@ -854,7 +946,6 @@ final class SyncManager {
             Log.sync.warning("Entity pull: stopped after \(Self.maxSyncPullIterations) pull iterations (safety cap)")
             result.gaveUp = true
         }
-        return result
     }
 
     /// Compares live API child branches with SwiftData under each parent and prunes stale placements.

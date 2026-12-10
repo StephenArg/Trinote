@@ -55,4 +55,26 @@ final class OwnedAttributeEditsTests: XCTestCase {
         let list = try OwnedAttributeEdits.apply(.delete(attributeId: "a"), to: fresh)
         XCTAssertTrue(list.contains { $0.name == "fromDesktop" })
     }
+
+    /// The reminder form saves its `#reminder` and the note's `#notificationGroup` as one list.
+    func testBatchAppliesEachEditInOrderAndNamesWhatItTouches() throws {
+        let batch = OwnedAttributeEdit.batch([
+            .update(attributeId: "b", AttributeDraft(type: .label, name: "reminder", value: "2027-03-16 09:00")),
+            .add(AttributeDraft(type: .label, name: "notificationGroup", value: "Bills")),
+            .delete(attributeId: "a"),
+        ])
+        let list = try OwnedAttributeEdits.apply(batch, to: current)
+        XCTAssertEqual(list.map(\.name), ["reminder", "template", "notificationGroup"])
+        XCTAssertEqual(list[0].value, "2027-03-16 09:00")
+        XCTAssertEqual(list[2], OwnedAttributeUpdate(type: "label", name: "notificationGroup", value: "Bills", isInheritable: false))
+        XCTAssertEqual(batch.touchedNames(in: current), ["reminder", "status", "notificationGroup", "archived"])
+        XCTAssertTrue(batch.touchedNames(in: current).contains(where: ReminderSyncSignal.isReminderLabel))
+        XCTAssertEqual(OwnedAttributeEdit.move(attributeId: "a", toIndex: 0).touchedNames(in: current), [])
+
+        // One edit that fails leaves nothing applied.
+        XCTAssertThrowsError(try OwnedAttributeEdits.apply(.batch([
+            .add(AttributeDraft(type: .label, name: "x")),
+            .delete(attributeId: "gone"),
+        ]), to: current))
+    }
 }

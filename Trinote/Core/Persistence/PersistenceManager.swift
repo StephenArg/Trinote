@@ -1167,7 +1167,7 @@ final class PersistenceManager {
 
     /// Legacy SF Symbol helper retained for callers that still expect a string; icons resolve from cache at display time.
     func cachedNoteIconSystemName(noteId: String, fallbackNoteType: String, serverProfileId: String) -> String {
-        (NoteType(rawValue: fallbackNoteType) ?? .text).iconName
+        (NoteType(serverType: fallbackNoteType)).iconName
     }
 
     /// `#iconClass` for a cached note, if set on that note only.
@@ -1299,12 +1299,12 @@ final class PersistenceManager {
         fallbackNoteType: String,
         serverProfileId: String
     ) -> NoteRowIconContext {
-        let fallback = NoteType(rawValue: fallbackNoteType) ?? .text
+        let fallback = NoteType(serverType: fallbackNoteType)
         guard let topId = topLevelNoteIdUnderRoot(noteId: noteId, serverProfileId: serverProfileId) else {
             return NoteRowIconContext(iconClass: nil, fallbackNoteType: fallback)
         }
         let topType = (try? fetchCachedNote(id: topId, serverProfileId: serverProfileId))
-            .flatMap { NoteType(rawValue: $0.noteType) } ?? fallback
+            .map { NoteType(serverType: $0.noteType) } ?? fallback
         let iconClass = cachedNoteIconClass(noteId: topId, serverProfileId: serverProfileId)
         return NoteRowIconContext(iconClass: iconClass, fallbackNoteType: topType)
     }
@@ -1315,9 +1315,9 @@ final class PersistenceManager {
         fallbackNoteType: String,
         serverProfileId: String
     ) -> NoteRowIconContext {
-        let fallback = NoteType(rawValue: fallbackNoteType) ?? .text
+        let fallback = NoteType(serverType: fallbackNoteType)
         let noteType = (try? fetchCachedNote(id: noteId, serverProfileId: serverProfileId))
-            .flatMap { NoteType(rawValue: $0.noteType) } ?? fallback
+            .map { NoteType(serverType: $0.noteType) } ?? fallback
         let iconClass = cachedEffectiveNoteIconClass(noteId: noteId, serverProfileId: serverProfileId)
         return NoteRowIconContext(iconClass: iconClass, fallbackNoteType: noteType)
     }

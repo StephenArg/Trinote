@@ -1388,7 +1388,7 @@ final class TreeViewModel {
                     noteId: n.noteId,
                     title: n.readableTitle,
                     isProtected: n.isProtected,
-                    type: NoteType(rawValue: n.noteType) ?? .text,
+                    type: NoteType(serverType: n.noteType),
                     iconClass: iconClass,
                     childCount: n.childNoteIds.count
                 )
@@ -1576,7 +1576,7 @@ final class TreeViewModel {
                 let noteItem = NoteItem(
                     noteId: note.noteId,
                     title: note.readableTitle,
-                    type: NoteType(rawValue: note.noteType) ?? .text,
+                    type: NoteType(serverType: note.noteType),
                     mime: note.mime,
                     isProtected: note.isProtected,
                     dateCreated: "",

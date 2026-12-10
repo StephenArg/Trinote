@@ -1241,7 +1241,7 @@ final class NoteDetailViewModel {
     private func resolvedNoteTypeAndTitleForImageLinkWrap(noteId: String) async -> (type: NoteType, title: String)? {
         guard let profileId = serverProfileId, !profileId.isEmpty else { return nil }
         if let cached = try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId) {
-            let type = NoteType(rawValue: cached.noteType) ?? .text
+            let type = NoteType(serverType: cached.noteType)
             let trimmed = cached.readableTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             let title = trimmed.isEmpty ? noteId : trimmed
             return (type, title)
@@ -2284,6 +2284,8 @@ final class NoteDetailViewModel {
     func startEditing() {
         // The server refuses changes to a note it keeps read-only; every way into the editor ends here.
         guard note?.isContentWritable != false else { return }
+        // A type Trinote doesn't know (Trilium's `plugin`) is never opened in an editor: saving would replace it.
+        guard note?.type != .unsupported else { return }
         // A handwriting note is written on in its own editor, which its reading view opens; its JSON is never code to
         // edit. The same buttons and gestures reach it as every other note's editor.
         if note?.isHandwriting == true {
@@ -4713,7 +4715,7 @@ final class NoteDetailViewModel {
             noteId: cached.noteId,
             title: cached.readableTitle,
             isProtected: cached.isProtected,
-            type: NoteType(rawValue: cached.noteType) ?? .text,
+            type: NoteType(serverType: cached.noteType),
             iconClass: iconClass,
             childCount: childBranchCount
         )
@@ -4725,7 +4727,7 @@ final class NoteDetailViewModel {
             noteId: response.noteId,
             title: response.title,
             isProtected: response.isProtected,
-            type: NoteType(rawValue: response.type) ?? .text,
+            type: NoteType(serverType: response.type),
             iconClass: iconClass,
             childCount: response.childBranchIds.count
         )
@@ -4760,7 +4762,7 @@ final class NoteDetailViewModel {
                     noteId: id,
                     title: cached.readableTitle,
                     isProtected: cached.isProtected,
-                    type: NoteType(rawValue: cached.noteType) ?? .text,
+                    type: NoteType(serverType: cached.noteType),
                     iconClass: attributes[id]?.first { $0.type == "label" && $0.name == "iconClass" }?.value,
                     childCount: visible((grandchildren[id] ?? []).map(\.noteId)).count
                 )
@@ -4798,7 +4800,7 @@ final class NoteDetailViewModel {
                     noteId: id,
                     title: response.title,
                     isProtected: response.isProtected,
-                    type: NoteType(rawValue: response.type) ?? .text,
+                    type: NoteType(serverType: response.type),
                     iconClass: response.attributes.first { $0.type == "label" && $0.name == "iconClass" }?.value,
                     childCount: visible(response.childNoteIds).count
                 )
@@ -5875,7 +5877,7 @@ final class NoteDetailViewModel {
         case .template(let templateNoteId)?:
             initialAttributes.append(NoteCreationAttribute(type: "relation", name: "template", value: templateNoteId))
         case .noteType(let type, let templateMime)?:
-            if let known = NoteType(rawValue: type), known != .text {
+            if let known = NoteType(rawValue: type), known != .text, known != .unsupported {
                 noteType = known
                 mime = templateMime ?? known.creationMime
             }
@@ -6395,7 +6397,7 @@ final class NoteDetailViewModel {
         return NoteItem(
             noteId: cached.noteId,
             title: cached.readableTitle,
-            type: NoteType(rawValue: cached.noteType) ?? .text,
+            type: NoteType(serverType: cached.noteType),
             mime: cached.mime,
             isProtected: cached.isProtected,
             dateCreated: "",

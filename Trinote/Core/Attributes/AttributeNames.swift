@@ -24,6 +24,39 @@ enum AttributeNames {
         }
     }
 
+    /// The labels only Trilium's reminder code writes (`reminder:state`, `reminder:activated`, `reminder:mark`,
+    /// Trilium sync 42+), read as Trilium reads them: case aside, without leading `child:` prefixes. Trilium's bulk
+    /// attribute save leaves them as they are whatever the list says, and its other attribute routes refuse them.
+    static func isReminderServiceLabel(_ name: String) -> Bool {
+        reminderServiceLabels.contains(guardedName(name))
+    }
+
+    /// Labels that make or shape a reminder or a notification (`reminder`, `reminder:*`, `notificationGroup`,
+    /// `notificationChannel`): Trilium counts them as dangerous, and a safe import saves them with a `disabled:`
+    /// prefix so they do nothing until the user turns them on.
+    static func isReminderGrantLabel(_ name: String) -> Bool {
+        let guarded = guardedName(name)
+        return guarded == "reminder" || guarded.hasPrefix("reminder:")
+            || guarded == "notificationgroup" || guarded == "notificationchannel"
+    }
+
+    /// Attributes the attribute sheet doesn't list or edit: those Trilium keeps in step with the content, and the
+    /// reminder code's own labels.
+    static func isManagedByTrilium(type: AttributeItem.AttributeKind, name: String) -> Bool {
+        isAutoLink(type: type, name: name) || (type == .label && isReminderServiceLabel(name))
+    }
+
+    private static let reminderServiceLabels: Set<String> = ["reminder:state", "reminder:activated", "reminder:mark"]
+
+    /// The name trimmed, in lower case and without its leading `child:` prefixes (Trilium's `toGuardedName`).
+    private static func guardedName(_ name: String) -> String {
+        var guarded = name.trimmingCharacters(in: .whitespaces).lowercased()
+        while guarded.hasPrefix("child:") {
+            guarded.removeFirst("child:".count)
+        }
+        return guarded
+    }
+
     /// The attribute a definition label (`#label:status`, `#relation:author`) describes, or `nil` when `name`
     /// isn't a definition. Only labels are definitions.
     static func definedAttribute(byDefinitionName name: String) -> (type: AttributeItem.AttributeKind, name: String)? {

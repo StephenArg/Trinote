@@ -208,9 +208,67 @@ protocol TriliumClientProtocol: Actor, Sendable {
     /// `sector`) again in the next pull. Trinote uses it once per server for the protected-notes password options,
     /// which were synced before its pull cursor started.
     func queueSyncSector(entityName: String, sector: String) async throws
+    /// Whether the sync routes can be used: from Trilium sync 42 on they take only a session made with the document
+    /// secret (`POST /api/login/sync`), which Trinote may not have yet.
+    func syncPullAvailability() async -> SyncPullAvailability
+    /// The saved pull cursor, which the next sync login reports to the server (`pullCursor`).
+    func setSyncPullCursor(_ cursor: Int64) async
+
+    // MARK: Notifications and reminders (Trilium sync 42+)
+
+    /// `GET /api/notifications[?after=]`: a page of 200, newest first; the first has the counts and transients.
+    func getNotifications(after: String?) async throws -> TriliumNotificationPage
+    /// `POST /api/notifications/state` with `state` `seen` or `read` (at most 500 refs).
+    func setNotificationState(_ refs: [TriliumNotificationRef], state: String) async throws
+    /// `POST /api/notifications/dismiss` with `reason` `user` or `force`; returns how many the server kept.
+    func dismissNotifications(_ refs: [TriliumNotificationRef], reason: String) async throws -> Int
+    /// `GET /api/reminders/notification/:id`.
+    func getReminderPrompt(cardId: String) async throws -> ReminderPromptInfo
+    /// `POST /api/reminders/snooze`.
+    func snoozeReminder(_ ref: TriliumNotificationRef, duration: String) async throws
+    /// `POST /api/reminders/dismiss`.
+    func dismissReminder(_ ref: TriliumNotificationRef) async throws -> ReminderDismissResponse
+    /// `POST /api/reminders/reschedule`, `start` as `YYYY-MM-DD` or `YYYY-MM-DD HH:mm`.
+    func rescheduleReminder(reference: ReminderReference, start: String) async throws
+    /// `POST /api/reminders/search`: reminders with an occurrence in `range` (Trilium's range grammar, wall clock in
+    /// the reminder time zone), soonest first.
+    func searchReminders(range: String, includeAdvanceNotification: Bool, limit: Int) async throws -> [ReminderInfo]
+}
+
+/// Whether the incremental pull (`/api/sync/check`, `/api/sync/changed`) can run.
+enum SyncPullAvailability: Equatable, Sendable {
+    case available
+    /// The server needs a sync session and Trinote has no document secret for it.
+    case needsDocumentSecret
+    /// The server speaks a newer sync version than Trinote, which it would refuse at the sync login.
+    case versionAhead(serverVersion: Int)
+
+    /// Why the pull can't run, as the sync status says it.
+    var refusal: SyncLoginRefusal? {
+        switch self {
+        case .available: return nil
+        case .needsDocumentSecret: return .needsDocumentSecret
+        case .versionAhead(let serverVersion): return .versionMismatch(serverVersion: serverVersion)
+        }
+    }
 }
 
 extension TriliumClientProtocol {
+    func syncPullAvailability() async -> SyncPullAvailability { .available }
+    func setSyncPullCursor(_ cursor: Int64) async {}
+    func getNotifications(after: String?) async throws -> TriliumNotificationPage { throw APIError.notFound("/api/notifications") }
+    func setNotificationState(_ refs: [TriliumNotificationRef], state: String) async throws { throw APIError.notFound("/api/notifications/state") }
+    func dismissNotifications(_ refs: [TriliumNotificationRef], reason: String) async throws -> Int {
+        throw APIError.notFound("/api/notifications/dismiss")
+    }
+    func getReminderPrompt(cardId: String) async throws -> ReminderPromptInfo { throw APIError.notFound("/api/reminders/notification") }
+    func snoozeReminder(_ ref: TriliumNotificationRef, duration: String) async throws { throw APIError.notFound("/api/reminders/snooze") }
+    func dismissReminder(_ ref: TriliumNotificationRef) async throws -> ReminderDismissResponse { throw APIError.notFound("/api/reminders/dismiss") }
+    func rescheduleReminder(reference: ReminderReference, start: String) async throws { throw APIError.notFound("/api/reminders/reschedule") }
+    func searchReminders(range: String, includeAdvanceNotification: Bool, limit: Int) async throws -> [ReminderInfo] {
+        throw APIError.notFound("/api/reminders/search")
+    }
+
     func fullSyncFetchTreeBatch(noteIds: [String]) async throws -> [FullSyncTreeBatchEntry] {
         try await fullSyncFetchTreeBatch(noteIds: noteIds, cached: [:])
     }
@@ -348,6 +406,8 @@ private enum TriliumHTTP {
 private struct ProtectedSessionLoginResponse: Decodable {
     let success: Bool
     let message: String?
+    /// Trilium sync 42+: `data-key-unreadable` when the password is right but the server can't read the data key.
+    let code: String?
 }
 
 // MARK: - Implementation
@@ -614,7 +674,11 @@ actor TriliumClient: TriliumClientProtocol {
 
     // MARK: - TOTP detection from login 401 response
 
-    enum TotpDetectionResult { case required, invalid, none }
+    enum TotpDetectionResult: Equatable {
+        case required, invalid, none
+        /// Trilium sync 42+: the second factor can't be checked now (`reason`, `waitUntil`).
+        case refused(SecondFactorRefusal)
+    }
 
     private nonisolated static func hasSubmittedTotpToken(_ totpToken: String?) -> Bool {
         guard let totpToken else { return false }
@@ -626,6 +690,7 @@ actor TriliumClient: TriliumClientProtocol {
         case .required: throw APIError.totpRequired
         case .invalid:  throw APIError.totpInvalid
         case .none:     throw APIError.unauthorized
+        case .refused(let refusal): throw APIError.secondFactorRefused(refusal)
         }
     }
 
@@ -634,8 +699,16 @@ actor TriliumClient: TriliumClientProtocol {
     /// - Trilium **v0.104+** returns JSON `{ "success": false, "factor": "password"|"totp" }`.
     /// - Trilium **v0.105+** pre-auth `/bootstrap` JSON may surface `login.totpEnabled` instead.
     /// - Older servers (≤ v0.103) return the rendered login HTML with `wrongTotp` / `totpEnabled`.
-    private nonisolated static func detectLoginFailure(from data: Data, submittedTotpToken: Bool) -> TotpDetectionResult {
+    /// - Trilium sync 42+ adds `reason` (`wait`, `step-ahead`, `unreadable`, `removed`) and `waitUntil` (ms) when the
+    ///   code can't be checked now, whatever was typed.
+    nonisolated static func detectLoginFailure(from data: Data, submittedTotpToken: Bool) -> TotpDetectionResult {
         if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let refusal = SecondFactorRefusal(
+                reason: json["reason"] as? String,
+                waitUntilMilliseconds: (json["waitUntil"] as? NSNumber)?.doubleValue
+            ) {
+                return .refused(refusal)
+            }
             if let factor = json["factor"] as? String {
                 switch factor.lowercased() {
                 case "totp":
@@ -745,6 +818,9 @@ actor TriliumClient: TriliumClientProtocol {
     }
 
     func logout() async throws {
+        if let syncSessionStorage {
+            await syncSessionStorage.setDocumentSecret(nil)
+        }
         defer {
             isSessionValid = false
             csrfToken = nil
@@ -779,6 +855,13 @@ actor TriliumClient: TriliumClientProtocol {
         let body = Body(password: password)
         let resp: ProtectedSessionLoginResponse = try await postJSON("/api/login/protected", body: body, csrf: true)
         if !resp.success {
+            if resp.code == "data-key-unreadable" {
+                // Not a wrong password: asking again (or resetting it) wouldn't help.
+                throw APIError.rejected(String(
+                    localized: "The password is right, but the server can’t read the key of protected notes.",
+                    comment: "Protected notes unlock: Trilium accepted the password but can't read its data key"
+                ))
+            }
             throw APIError.unknown(resp.message ?? "Incorrect document password.")
         }
     }
@@ -900,6 +983,22 @@ actor TriliumClient: TriliumClientProtocol {
         Log.auth.warning("refreshCsrf: no CSRF token found in HTML or cookies")
     }
 
+    /// The CSRF token a WebSocket sends as its first message (Trilium sync 42+ admits a connection only with the
+    /// page's token). `refresh` reads a new one, after the server refused the last; the old one stays if that fails.
+    func realtimeCsrfToken(refresh: Bool) async -> String? {
+        if refresh || csrfToken == nil {
+            let previous = csrfToken
+            csrfToken = nil
+            if skipBootstrapWithoutOIDCSession {
+                try? await refreshCsrfSkippingSSOBootstrapIfNeeded()
+            } else {
+                try? await refreshCsrf()
+            }
+            if csrfToken == nil { csrfToken = previous }
+        }
+        return csrfToken
+    }
+
     /// Tries `/bootstrap` (v0.102+) then falls back to HTML parsing (v0.101 and earlier).
     private func refreshCsrf() async throws {
         if await fetchCsrfFromBootstrap() { return }
@@ -986,7 +1085,7 @@ actor TriliumClient: TriliumClientProtocol {
     }
 
     /// Whether `cookie.domain` (with optional leading `.`) matches request `host`.
-    private nonisolated static func cookieDomainMatchesHost(_ cookieDomain: String, host: String) -> Bool {
+    nonisolated static func cookieDomainMatchesHost(_ cookieDomain: String, host: String) -> Bool {
         let d = cookieDomain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let h = host.lowercased()
         if d.isEmpty { return false }
@@ -1088,7 +1187,15 @@ actor TriliumClient: TriliumClientProtocol {
     }
 
     func syncCheck() async throws -> SyncCheckResponse {
-        try await get("/api/sync/check", csrf: false)
+        guard usesSyncSession else {
+            return try await get("/api/sync/check", csrf: false)
+        }
+        let data = try await syncSession.check()
+        do {
+            return try decoder.decode(SyncCheckResponse.self, from: data)
+        } catch {
+            throw APIError.decodingFailed(error.localizedDescription)
+        }
     }
 
     /// Blob content larger than this is stubbed out in `/api/sync/changed` responses
@@ -1098,7 +1205,11 @@ actor TriliumClient: TriliumClientProtocol {
     private static let syncPullMaxBlobContentSize = 65_536
 
     func queueSyncSector(entityName: String, sector: String) async throws {
-        try await postWithoutBody(path: "/api/sync/queue-sector/\(entityName)/\(sector)", method: "POST", csrf: true)
+        guard usesSyncSession else {
+            try await postWithoutBody(path: "/api/sync/queue-sector/\(entityName)/\(sector)", method: "POST", csrf: true)
+            return
+        }
+        try await syncSession.queueSector(entityName: entityName, sector: sector)
     }
 
     func syncPull(instanceId: String, lastEntityChangeId: Int64) async throws -> SyncPullResponse {
@@ -1108,8 +1219,184 @@ actor TriliumClient: TriliumClientProtocol {
             "logMarkerId": String(UUID().uuidString.prefix(10)),
             "maxBlobContentSize": String(Self.syncPullMaxBlobContentSize)
         ]
-        let data: Data = try await getRaw("/api/sync/changed", queryParams: params, csrf: false)
+        let data: Data
+        if usesSyncSession {
+            data = try await syncSession.changed(queryParams: params)
+        } else {
+            data = try await getRaw("/api/sync/changed", queryParams: params, csrf: false)
+        }
         return try SyncPullResponse.parseFromChanged(jsonData: data)
+    }
+
+    // MARK: - Notifications and reminders (Trilium sync 42+)
+
+    func getNotifications(after: String?) async throws -> TriliumNotificationPage {
+        let data = try await notificationRoute(
+            path: "/api/notifications",
+            method: "GET",
+            queryParams: after.map { ["after": $0] }
+        )
+        do {
+            return try decoder.decode(TriliumNotificationPage.self, from: data)
+        } catch {
+            throw APIError.decodingFailed(error.localizedDescription)
+        }
+    }
+
+    func setNotificationState(_ refs: [TriliumNotificationRef], state: String) async throws {
+        struct Body: Encodable { let refs: [TriliumNotificationRef]; let state: String }
+        _ = try await notificationRoute(
+            path: "/api/notifications/state",
+            method: "POST",
+            jsonBody: try encoder.encode(Body(refs: refs, state: state))
+        )
+    }
+
+    func dismissNotifications(_ refs: [TriliumNotificationRef], reason: String) async throws -> Int {
+        struct Body: Encodable { let refs: [TriliumNotificationRef]; let reason: String }
+        let data = try await notificationRoute(
+            path: "/api/notifications/dismiss",
+            method: "POST",
+            jsonBody: try encoder.encode(Body(refs: refs, reason: reason))
+        )
+        return (try? decoder.decode(TriliumNotificationDismissResult.self, from: data))?.refused ?? 0
+    }
+
+    func getReminderPrompt(cardId: String) async throws -> ReminderPromptInfo {
+        let data = try await notificationRoute(
+            path: "/api/reminders/notification/\(Self.percentEncodePathSegment(cardId))",
+            method: "GET",
+            pathIsPercentEncoded: true
+        )
+        do {
+            return try decoder.decode(ReminderPromptInfo.self, from: data)
+        } catch {
+            throw APIError.decodingFailed(error.localizedDescription)
+        }
+    }
+
+    func snoozeReminder(_ ref: TriliumNotificationRef, duration: String) async throws {
+        struct Body: Encodable { let id: String; let raisedAt: String; let duration: String }
+        _ = try await notificationRoute(
+            path: "/api/reminders/snooze",
+            method: "POST",
+            jsonBody: try encoder.encode(Body(id: ref.id, raisedAt: ref.raisedAt, duration: duration))
+        )
+    }
+
+    func dismissReminder(_ ref: TriliumNotificationRef) async throws -> ReminderDismissResponse {
+        let data = try await notificationRoute(
+            path: "/api/reminders/dismiss",
+            method: "POST",
+            jsonBody: try encoder.encode(ref)
+        )
+        return (try? decoder.decode(ReminderDismissResponse.self, from: data)) ?? ReminderDismissResponse(reschedule: nil)
+    }
+
+    func rescheduleReminder(reference: ReminderReference, start: String) async throws {
+        struct Body: Encodable { let reference: ReminderReference; let start: String }
+        _ = try await notificationRoute(
+            path: "/api/reminders/reschedule",
+            method: "POST",
+            jsonBody: try encoder.encode(Body(reference: reference, start: start))
+        )
+    }
+
+    func searchReminders(range: String, includeAdvanceNotification: Bool, limit: Int) async throws -> [ReminderInfo] {
+        struct Params: Encodable { let includeAdvanceNotification: Bool; let limit: Int }
+        struct Body: Encodable { let range: String; let params: Params }
+        let data = try await notificationRoute(
+            path: "/api/reminders/search",
+            method: "POST",
+            jsonBody: try encoder.encode(Body(
+                range: range,
+                params: Params(includeAdvanceNotification: includeAdvanceNotification, limit: limit)
+            ))
+        )
+        do {
+            return try decoder.decode([ReminderInfo].self, from: data)
+        } catch {
+            throw APIError.decodingFailed(error.localizedDescription)
+        }
+    }
+
+    /// Sends a notification or reminder route. A refusal's `{ "code": … }` becomes `TriliumNotificationAPIError`;
+    /// a 401 is the session's, as everywhere else.
+    private func notificationRoute(
+        path: String,
+        method: String,
+        queryParams: [String: String]? = nil,
+        jsonBody: Data? = nil,
+        pathIsPercentEncoded: Bool = false
+    ) async throws -> Data {
+        var request = try buildRequest(
+            path: path,
+            method: method,
+            queryParams: queryParams,
+            csrf: method != "GET",
+            jsonBody: jsonBody != nil,
+            pathIsPercentEncoded: pathIsPercentEncoded
+        )
+        if let jsonBody {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = jsonBody
+        }
+        let (data, response) = try await session.data(for: request)
+        if let http = response as? HTTPURLResponse,
+           !(200...299).contains(http.statusCode), http.statusCode != 401,
+           let refusal = TriliumNotificationAPIError.from(statusCode: http.statusCode, body: data) {
+            captureCsrfFromResponse(http)
+            throw refusal
+        }
+        try validateResponse(response, data: data)
+        return data
+    }
+
+    // MARK: - Sync session (Trilium sync 42+)
+
+    private var syncSessionStorage: TriliumSyncSession?
+
+    /// The session the sync routes need from Trilium sync 42 on, kept apart from this client's interactive one.
+    private var syncSession: TriliumSyncSession {
+        if let syncSessionStorage { return syncSessionStorage }
+        let created = TriliumSyncSession(
+            baseURL: baseURL,
+            accessHeaders: accessHeaders,
+            sharedJar: httpCookieStorage,
+            protocolClasses: injectedProtocolClasses
+        )
+        syncSessionStorage = created
+        return created
+    }
+
+    /// Whether this server's sync routes take only a sync session (`checkSyncAuth`, Trilium sync 42+).
+    private var usesSyncSession: Bool {
+        TriliumServerCompatibility.usesSyncV42(lastFetchedAppInfo)
+    }
+
+    /// `GET /api/setup/sync-seed`: the document secret, for the Trilium password and (with two-factor on) a code not
+    /// used yet. Sent outside the interactive session, which it doesn't change.
+    func fetchSyncSeed(password: String, totp: String?) async throws -> SyncDocumentSecret {
+        try await syncSession.fetchSeed(password: password, totp: totp)
+    }
+
+    /// The server's document secret, which the sync login signs its timestamp with (`nil` forgets it).
+    func setSyncDocumentSecret(_ secret: String?) async {
+        await syncSession.setDocumentSecret(secret)
+    }
+
+    func setSyncPullCursor(_ cursor: Int64) async {
+        await syncSession.setPullCursor(cursor > 0 ? cursor : nil)
+    }
+
+    func syncPullAvailability() async -> SyncPullAvailability {
+        guard let serverVersion = lastFetchedAppInfo?.syncVersion,
+              serverVersion >= TriliumServerCompatibility.syncSessionMinSyncVersion
+        else { return .available }
+        if serverVersion > TriliumSyncProtocol.version {
+            return .versionAhead(serverVersion: serverVersion)
+        }
+        return await syncSession.hasDocumentSecret ? .available : .needsDocumentSecret
     }
 
     // MARK: - Notes
@@ -1891,6 +2178,13 @@ actor TriliumClient: TriliumClientProtocol {
     }
 
     func createAttribute(_ request: CreateAttributeRequest) async throws {
+        if request.type == "label", AttributeNames.isReminderServiceLabel(request.name) {
+            // Trilium sync 42+ answers 400 for these: only its reminder code writes them.
+            throw APIError.rejected(String(
+                localized: "Only Trilium’s reminders can set the label “\(request.name)”.",
+                comment: "Error when adding one of the labels Trilium's reminder code keeps for itself; the label name"
+            ))
+        }
         // Trilium expects `noteId` only in the URL; including it in the JSON body can confuse the server
         // or produce a response shape we do not decode. Success is confirmed via a follow-up `getNote`.
         struct Body: Encodable {
@@ -2990,7 +3284,7 @@ fileprivate enum TriliumCookieResponseParser {
 }
 
 /// Follows redirects only on the Trilium host. Authelia/Cloudflare login hops otherwise loop.
-private final class SameHostRedirectDelegate: NSObject, URLSessionTaskDelegate {
+final class SameHostRedirectDelegate: NSObject, URLSessionTaskDelegate {
     private let allowedHost: String
 
     init(allowedHost: String) {

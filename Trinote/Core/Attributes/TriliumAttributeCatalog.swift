@@ -80,7 +80,7 @@ final class TriliumAttributeCatalog: Sendable {
     /// containing the query, names starting with it first as on desktop, then names whose explanation mentions
     /// it. Attributes Trilium manages from note content are left out, as the server does.
     func suggestions(_ type: AttributeItem.AttributeKind, matching query: String) -> [Builtin] {
-        let candidates = builtins.filter { $0.type == type && !AttributeNames.isAutoLink(type: type, name: $0.name) }
+        let candidates = builtins.filter { $0.type == type && !AttributeNames.isManagedByTrilium(type: type, name: $0.name) }
         let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
         guard !needle.isEmpty else {
             return candidates.sorted(by: Self.byName)

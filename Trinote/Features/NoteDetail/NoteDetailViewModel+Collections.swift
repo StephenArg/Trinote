@@ -89,7 +89,7 @@ extension NoteDetailViewModel {
             loaded.items[id] = NoteItem(
                 noteId: row.noteId,
                 title: row.readableTitle,
-                type: NoteType(rawValue: row.noteType) ?? .text,
+                type: NoteType(serverType: row.noteType),
                 mime: row.mime,
                 isProtected: row.isProtected,
                 dateCreated: "",

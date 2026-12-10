@@ -576,7 +576,7 @@ private extension NoteItem {
         self.init(
             noteId: hit.noteId,
             title: hit.title,
-            type: NoteType(rawValue: hit.noteType) ?? .text,
+            type: NoteType(serverType: hit.noteType),
             mime: hit.mime,
             isProtected: hit.isProtected,
             dateCreated: "",

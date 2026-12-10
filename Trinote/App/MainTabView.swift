@@ -48,12 +48,28 @@ struct MainTabView: View {
     /// saved order (not the defaults, then a reorder) keeps SwiftUI's TabView from leaving a tab blank.
     private static var launchTabs: [MainTab] {
         MainTabPreferences.tabs(fromStored: UserDefaults.standard.string(forKey: MainTabPreferences.shownTabsKey))
-            .filter { $0 != .aiChat }
+            .filter { $0 != .aiChat && $0 != .notifications }
     }
 
-    /// The saved tabs, less AI Chat while the server offers no AI.
+    /// A waiting request for the notification list, and whether the bar shows the Notifications tab yet.
+    private var notificationListOpenState: NotificationListOpenState {
+        NotificationListOpenState(isPending: appState.pendingNotificationListOpen, hasTab: displayedTabs.contains(.notifications))
+    }
+
+    private struct NotificationListOpenState: Equatable {
+        let isPending: Bool
+        let hasTab: Bool
+    }
+
+    /// The saved tabs, less AI Chat while the server offers no AI and Notifications while it keeps none.
     private var configuredTabs: [MainTab] {
-        MainTabPreferences.tabs(fromStored: shownTabsRaw).filter { $0 != .aiChat || appState.showsAIEntryPoints }
+        MainTabPreferences.tabs(fromStored: shownTabsRaw).filter { tab in
+            switch tab {
+            case .aiChat: appState.showsAIEntryPoints
+            case .notifications: appState.showsNotificationEntryPoints
+            default: true
+            }
+        }
     }
 
     /// The tab bar's selection. A tap on the tab that is already selected still comes through the setter, which is
@@ -74,6 +90,7 @@ struct MainTabView: View {
         TabView(selection: tabSelection) {
             ForEach(displayedTabs) { tab in
                 tabContent(for: tab)
+                    .badge(badge(for: tab))
                     .tabItem {
                         Label(label(for: tab), systemImage: icon(for: tab))
                     }
@@ -93,6 +110,16 @@ struct MainTabView: View {
                 perform(current)
             } else if displayedTabs != configuredTabs {
                 displayedTabs = configuredTabs
+            }
+        }
+        .onChange(of: notificationListOpenState, initial: true) { _, state in
+            guard state.isPending else { return }
+            if state.hasTab {
+                appState.pendingNotificationListOpen = false
+                selectedTab = .notifications
+            } else if !MainTabPreferences.tabs(fromStored: shownTabsRaw).contains(.notifications) {
+                // The notes tree takes the request: its bell opens the list.
+                selectedTab = .notes
             }
         }
         .task(id: appState.activeProfile?.id) { loadTabNotePreferences() }
@@ -177,10 +204,26 @@ struct MainTabView: View {
             .id(navigationStackInstanceId)
             // Links and open tabs show on the Notes tab; this tab keeps today's note.
             .environment(\.opensNotesOnNotesTab, true)
+        case .notifications:
+            NavigationStack {
+                NotificationPanelView()
+            }
+            .id(navigationStackInstanceId)
+            // Notes and links open on the Notes tab; this tab keeps the list.
+            .environment(\.opensNotesOnNotesTab, true)
         case .addNote:
             // Never shown: the selection goes back as soon as it lands here (see `body`).
             Color.clear
         }
+    }
+
+    /// The Notifications tab's badge: the count waiting for an answer, else an empty badge (a dot) while something
+    /// is unread.
+    private func badge(for tab: MainTab) -> Text? {
+        guard tab == .notifications else { return nil }
+        let store = appState.notificationCenter
+        if let text = store.badgeText { return Text(verbatim: text) }
+        return store.hasUnread ? Text(verbatim: "") : nil
     }
 
     private func icon(for tab: MainTab) -> String {
@@ -398,15 +441,6 @@ struct MainShellModifiers: ViewModifier {
                     onShareImportActivated()
                 }
             }
-            .sheet(item: firstSyncRequest) { request in
-                FirstSyncChoiceSheet(request: request)
-                    .environment(appState)
-            }
-    }
-
-    /// A server's first full sync waits here for what to keep offline.
-    private var firstSyncRequest: Binding<SyncManager.FirstSyncRequest?> {
-        Binding(get: { appState.syncManager.pendingFirstSync }, set: { _ in })
     }
 }
 

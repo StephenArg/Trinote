@@ -25,6 +25,19 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 
     func application(
         _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        // Both before launch ends: a banner tap that launched the app reaches the delegate, and iOS wants every
+        // background task's handler by then.
+        MainActor.assumeIsolated {
+            NotificationAlertCenter.shared.install()
+        }
+        NotificationBackgroundRefresh.register()
+        return true
+    }
+
+    func application(
+        _ application: UIApplication,
         supportedInterfaceOrientationsFor window: UIWindow?
     ) -> UIInterfaceOrientationMask {
         MainActor.assumeIsolated { Self.orientationLock }

@@ -276,6 +276,16 @@ enum TriliumServerCompatibility {
             || (info.syncVersion ?? 0) >= v0107RoutesMinSyncVersion
     }
 
+    /// The sync version (Trilium v0.109) whose sync routes take only a sync session, whose WebSocket admits a client
+    /// only after its CSRF token, and which brought notifications and reminders.
+    static let syncSessionMinSyncVersion = 42
+
+    /// `true` for a server of sync version 42 or later (Trilium's main branch since 2026-12-06 reports it while its
+    /// app version still reads 0.108.0).
+    static func usesSyncV42(_ info: AppInfoResponse?) -> Bool {
+        (info?.syncVersion ?? 0) >= syncSessionMinSyncVersion
+    }
+
     /// `true` when the server stores columns, tabs, block links and excerpts (Trilium v0.107+); older clients and
     /// servers would only drop them, so the editor doesn't offer them.
     static func supportsContentBlocks(_ info: AppInfoResponse?) -> Bool {
@@ -1128,6 +1138,23 @@ struct SyncPullResponse: @unchecked Sendable {
     /// { entityChanges: [{ entityChange: {…}, entity: {…} }],
     ///   lastEntityChangeId, outstandingPullCount }
     /// ```
+    /// Trilium sync 42's notification tables. Trinote reads notifications through `/api/notifications` and doesn't
+    /// keep these rows (it never pushes, so their content hashes don't matter to it); they only tell it the list
+    /// changed.
+    static let notificationEntityNames: Set<String> = [
+        "notifications", "notification_marks", "notification_private_texts", "notification_channel_records",
+    ]
+
+    /// The batch has rows of the notification tables.
+    var touchesNotifications: Bool {
+        entityChanges.contains { Self.notificationEntityNames.contains($0.entityName) }
+    }
+
+    /// Changes that can touch the note cache (everything but the notification tables).
+    var cacheChangeCount: Int {
+        entityChanges.reduce(0) { $0 + (Self.notificationEntityNames.contains($1.entityName) ? 0 : 1) }
+    }
+
     static func parseFromChanged(jsonData: Data) throws -> SyncPullResponse {
         let top = try JSONSerialization.jsonObject(with: jsonData) as? [String: Any]
         guard let top else {

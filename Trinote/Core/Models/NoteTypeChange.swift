@@ -134,6 +134,8 @@ enum NoteTypeChange {
     /// Desktop disables its type menu for these: reserved types (made by Trilium itself) and static ones
     /// (whose content is their definition). `shortcut` is a launcher kind this app knows by name.
     static func canChange(serverType: String, mime: String? = nil) -> Bool {
+        // A type this app doesn't know (Trilium's `plugin`) keeps its type: its content means nothing elsewhere.
+        if NoteType(serverType: serverType) == .unsupported { return false }
         return !["file", "image", "launcher", "doc", "contentWidget", "search", "noteMap", "shortcut"].contains(serverType)
     }
 

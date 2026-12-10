@@ -19,7 +19,14 @@ struct MainTabsSettingsView: View {
     private var shown: [MainTab] { MainTabPreferences.tabs(fromStored: shownTabsRaw) }
 
     private var available: [MainTab] {
-        MainTab.allCases.filter { !shown.contains($0) && ($0 != .aiChat || appState.showsAIEntryPoints) }
+        MainTab.allCases.filter { tab in
+            guard !shown.contains(tab) else { return false }
+            switch tab {
+            case .aiChat: return appState.showsAIEntryPoints
+            case .notifications: return appState.showsNotificationEntryPoints
+            default: return true
+            }
+        }
     }
 
     private var customIcons: [MainTab: String] { MainTabPreferences.customIcons(fromStored: customIconsRaw) }

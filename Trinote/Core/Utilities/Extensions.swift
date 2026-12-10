@@ -56,6 +56,13 @@ extension Notification.Name {
     static let trinoteProtectedNotesSynced = Notification.Name("TrinoteProtectedNotesSynced")
     /// A sync pull changed the server's to-do task states (`userInfo["profileId"]`).
     static let trinoteTaskStatesChanged = Notification.Name("TrinoteTaskStatesChanged")
+    /// A pull couldn't use the server's sync routes (Trilium sync 42+); userInfo: `profileId`, `refusal`
+    /// (`SyncLoginRefusal`).
+    static let trinoteSyncLoginRefused = Notification.Name("TrinoteSyncLoginRefused")
+    /// A pull brought rows of Trilium's notification tables (sync 42+); userInfo: `profileId`.
+    static let trinoteNotificationsChanged = Notification.Name("TrinoteNotificationsChanged")
+    /// A pull changed a reminder label or deleted a note (`ReminderSyncSignal`); userInfo: `profileId`.
+    static let trinoteRemindersChanged = Notification.Name("TrinoteRemindersChanged")
     /// Posted when an offline-created note receives a server id after sync. `userInfo["from"]` / `["to"]` are note ids.
     static let trinoteOfflineNoteIdReplaced = Notification.Name("TrinoteOfflineNoteIdReplaced")
     /// Posted after Settings changed the Add Note tab's default place or the pinned note, so the tab bar reloads them.

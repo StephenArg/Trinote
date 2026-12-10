@@ -506,13 +506,27 @@ struct UnsupportedNoteView: View {
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
 
-            Text("\(note.type.displayName) Note")
-                .font(.headline)
+            if note.type == .unsupported {
+                let typeName = note.serverTypeName ?? ""
+                Text(String(localized: "“\(typeName)” Note", comment: "Heading for a note of a type Trinote doesn't know; Trilium's name for the type"))
+                    .font(.headline)
 
-            Text("This note type is not fully supported in the mobile app yet.")
+                Text(String(
+                    localized: "This note type needs Trilium. Open it in Trilium to see or change it; Trinote leaves it as it is.",
+                    comment: "Body for a note of a type Trinote doesn't know (such as a Trilium plugin)"
+                ))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+            } else {
+                Text("\(note.type.displayName) Note")
+                    .font(.headline)
+
+                Text("This note type is not fully supported in the mobile app yet.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
 
             if let serverURL, let url = URL(string: "\(serverURL)/#/\(note.noteId)") {
                 Link(destination: url) {

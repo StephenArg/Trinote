@@ -19,6 +19,10 @@ final class AppState {
                     persistence.removeReadableProtectedCopiesIfNeeded(serverProfileId: profileId)
                 }
                 hoistedNote = activeProfile.flatMap { HoistedNoteStore.load(profileId: $0.id) }
+                pendingSyncConnection = nil
+                refreshSyncSecretState()
+                setUpNotificationCenterIfNeeded()
+                notificationCenter.activate(profileId: activeProfile?.id)
             }
         }
     }
@@ -33,6 +37,7 @@ final class AppState {
                 OfflineSearchIndex.shared.scheduleRefresh(profileId: profileId, minimumInterval: 60)
                 Task { await self.refreshAIConfig() }
                 Task { await self.refreshTaskStates() }
+                Task { await self.refreshNotifications() }
             }
         }
     }
@@ -51,6 +56,13 @@ final class AppState {
     private(set) var serverAutoLinkPreviewsEnabled = true
     /// The server's to-do task states and Trinote's tap choice, for the active profile.
     let taskStates = TaskStateStore()
+    /// The active server's notifications (Trilium sync 42+), kept for offline use.
+    let notificationCenter = NotificationCenterStore()
+    @ObservationIgnored private var notificationCenterConfigured = false
+    @ObservationIgnored private var notificationsChangedObserver: NSObjectProtocol?
+    @ObservationIgnored private var remindersChangedObserver: NSObjectProtocol?
+    /// Waits a moment after a pull changed reminders, so a burst of pulls searches once.
+    @ObservationIgnored private var reminderRescheduleTask: Task<Void, Never>?
     @ObservationIgnored private var taskStatesChangedObserver: NSObjectProtocol?
     /// In-memory: whether the user has unlocked protected notes. The session ends when Trinote leaves the foreground
     /// or, with Lock Protected Notes set to After Server Timeout, once the server's timeout passes without a protected
@@ -113,6 +125,12 @@ final class AppState {
     let shareImport = ShareImportCoordinator()
     /// A note the Open Today's Journal Shortcut asked for, for the notes tree to open (`handleExternalOpenRequests`).
     var pendingExternalOpen: ExternalOpenResult?
+    /// A reminder dismissed from its banner that asks for a new date (RootView asks).
+    var pendingReminderReschedule: ReminderRescheduleRequest?
+    /// The notification list asked for (the notice that a reminder needs answering in Trinote), until the screen that
+    /// shows it takes the request: the Notifications tab, the notes tree's bell, or the iPad launcher rail's. It waits,
+    /// since a tap that launched Trinote arrives before those screens exist.
+    var pendingNotificationListOpen = false
     /// A Shortcut handed over text for a protected note: `RootView` asks for the document password.
     var shortcutUnlockRequest: ShortcutUnlockRequest?
     /// Unlocked for a Shortcut, but the text couldn't be added yet (offline, or the note refused it).
@@ -297,6 +315,7 @@ final class AppState {
                 await flushPendingLocalChangesIfPossible(assumeSessionIsReady: true)
                 await runIncrementalSync(maxWaitSeconds: 15)
                 startRealtimeIfPossible()
+                await refreshNotifications()
             } else if addressChanged {
                 // Live updates were connected to the other address.
                 startRealtimeIfPossible()
@@ -404,6 +423,7 @@ final class AppState {
         // No re-checking a server that can't be reached while in the background; the return to the foreground checks.
         isInBackground = true
         stopServerRetryLoop()
+        if supportsNotifications { NotificationBackgroundRefresh.schedule() }
         localTransfer.onBackground()
         syncManager.beginBackgroundTimeExtensionIfNeeded()
         imageCachePrefetcher.beginBackgroundTimeExtensionIfNeeded()
@@ -774,6 +794,10 @@ final class AppState {
         // Journal captures Shortcuts saved on the device go once the session is known to work.
         if assumeSessionIsReady {
             await flushShortcutJournalCaptures()
+            // Notification answers made offline (Mark as Read, Remove, …).
+            if let client, let profileId = activeProfile?.id, TriliumServerCompatibility.usesSyncV42(serverAppInfo) {
+                await NotificationActionQueue.shared.flush(profileId: profileId, client: client)
+            }
         }
     }
 
@@ -1579,6 +1603,8 @@ final class AppState {
         shareImport.checkForPendingPayload()
         // After `isLoading` clears: a Shortcut that opened the app may be waiting for a note.
         Task { @MainActor in await self.handleExternalOpenRequests() }
+        // …or a notification banner that was tapped.
+        deliverPendingNotificationOpen()
     }
 
     private func triliumInstanceId(for profile: ServerProfile) async throws -> String {
@@ -1837,10 +1863,31 @@ final class AppState {
                     await self?.refreshServerAppInfo()
                     await self?.refreshAIConfig()
                     await self?.refreshTaskStates()
+                    if self?.supportsNotifications == true {
+                        self?.notificationCenter.connectionRestarted()
+                    }
                 }
+            },
+            onNotificationSignal: { [weak self] signal in
+                Task { @MainActor in
+                    guard let self, self.supportsNotifications else { return }
+                    self.notificationCenter.handle(signal)
+                }
+            },
+            csrfTokenProvider: { [weak self] refresh in
+                await self?.realtimeCsrfToken(refresh: refresh)
             }
         )
         realtime?.start()
+    }
+
+    /// The token the WebSocket opens with on a Trilium sync 42+ server; `nil` for an older one, which admits a
+    /// connection as it opens. After a refusal (`refresh`) the server's version is read again first, since a server
+    /// upgraded while Trinote ran refuses a connection that sent no token.
+    private func realtimeCsrfToken(refresh: Bool) async -> String? {
+        if refresh { await refreshServerAppInfo() }
+        guard let tc = client as? TriliumClient, TriliumServerCompatibility.usesSyncV42(serverAppInfo) else { return nil }
+        return await tc.realtimeCsrfToken(refresh: refresh)
     }
 
     /// Re-reads the server's version (`/api/app-info`) for the `TriliumServerCompatibility` gates, which otherwise
@@ -1880,6 +1927,9 @@ final class AppState {
             guard activeProfile?.id == profile.id else { return aiConfig }
             aiConfig = TriliumAIConfig(options: options)
             serverAutoLinkPreviewsEnabled = options.autoLinkPreviewsEnabled
+            if supportsNotifications {
+                NotificationOptions(values: options.values).save(profileId: profile.id)
+            }
         } catch {
             Log.api.warning("Could not read the server's AI options: \(error)")
         }
@@ -2186,6 +2236,265 @@ final class AppState {
         startRealtimeIfPossible()
     }
 
+    // MARK: - Sync connection (Trilium sync 42+)
+
+    /// A two-factor sign-in's password, kept in memory until the next code fetches the sync secret (or Skip). The code
+    /// the sign-in used can't be used again (Trilium takes each code once).
+    struct PendingSyncConnection: Identifiable, Equatable {
+        let profileId: String
+        let password: String
+        var id: String { profileId }
+    }
+
+    /// Asks for the next two-factor code right after such a sign-in (`FinishConnectingSheet`).
+    var pendingSyncConnection: PendingSyncConnection?
+
+    /// Whether the active server's sync secret is on this device (`SyncSecretStore`).
+    private(set) var hasSyncDocumentSecret = false
+
+    /// The active server opens its sync routes only to a sync session (Trilium sync 42+), and Trinote has no secret to
+    /// make one: changes made elsewhere load only as notes are opened, until the user finishes connecting.
+    var needsSyncConnection: Bool {
+        guard isAuthenticated, TriliumServerCompatibility.usesSyncV42(serverAppInfo) else { return false }
+        return !hasSyncDocumentSecret
+    }
+
+    // MARK: - Notifications (Trilium sync 42+)
+
+    /// The server has Trilium's notification center and reminders.
+    var supportsNotifications: Bool {
+        isAuthenticated && TriliumServerCompatibility.usesSyncV42(serverAppInfo)
+    }
+
+    /// Whether to offer the bell and the Notifications tab: the server keeps notifications, or (offline, before the
+    /// server has said which version it runs) a list from it was saved on this device.
+    var showsNotificationEntryPoints: Bool {
+        guard isAuthenticated else { return false }
+        if serverAppInfo != nil { return supportsNotifications }
+        return notificationCenter.hasSavedList
+    }
+
+    func setUpNotificationCenterIfNeeded() {
+        guard !notificationCenterConfigured else { return }
+        notificationCenterConfigured = true
+        notificationCenter.configure(
+            client: { [weak self] in self?.client },
+            isOnline: { [weak self] in self?.isOnline ?? false }
+        )
+        notificationCenter.onRefreshed = { [weak self] in await self?.notificationListRefreshed() }
+        notificationsChangedObserver = NotificationCenter.default.addObserver(
+            forName: .trinoteNotificationsChanged, object: nil, queue: .main
+        ) { [weak self] notification in
+            let profileId = notification.userInfo?["profileId"] as? String
+            Task { @MainActor in
+                guard let self, profileId == self.activeProfile?.id, self.supportsNotifications else { return }
+                self.notificationCenter.scheduleRefresh()
+            }
+        }
+        remindersChangedObserver = NotificationCenter.default.addObserver(
+            forName: .trinoteRemindersChanged, object: nil, queue: .main
+        ) { [weak self] notification in
+            let profileId = notification.userInfo?["profileId"] as? String
+            Task { @MainActor in
+                guard let self, profileId == self.activeProfile?.id, self.supportsNotifications else { return }
+                self.reminderRescheduleTask?.cancel()
+                self.reminderRescheduleTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(2))
+                    guard !Task.isCancelled else { return }
+                    await self?.rescheduleReminders()
+                }
+            }
+        }
+    }
+
+    /// After each read of the list: banners for new generations, reminder answers that waited, the coming reminders.
+    private func notificationListRefreshed() async {
+        guard supportsNotifications, let profileId = activeProfile?.id, let client else { return }
+        let store = notificationCenter
+        let options = NotificationOptions.cached(profileId: profileId)
+        let noteInfo = NotificationNoteLookup.cached(profileId: profileId)
+        let isSessionOpen = protectedSessionActive
+        await ReminderBannerActions.flushQueued(profileId: profileId, items: store.items, client: client)
+        await NotificationAlertCenter.shared.announce(
+            items: store.items,
+            isComplete: store.nextCursor == nil,
+            profileId: profileId,
+            discovery: isInBackground ? .background : .live,
+            isSilent: store.isSilent,
+            options: options,
+            text: { item in
+                let info = item.noteId.flatMap(noteInfo)
+                return NotificationText.read(item, noteTitle: info?.title, isNoteProtected: info?.isProtected, isSessionOpen: isSessionOpen, scope: .banner)
+            }
+        )
+        await ReminderScheduler.shared.reschedule(client: client, profileId: profileId, options: options, noteInfo: noteInfo)
+    }
+
+    /// Background App Refresh with the app's state alive (it was in the background, not ended).
+    func refreshNotificationsInBackground() async {
+        guard isAuthenticated, supportsNotifications else { return }
+        await refreshNotificationOptions()
+        await notificationCenter.refresh()
+    }
+
+    /// Sets the coming reminders up again now (Settings changed the zone, the switch, or banners were allowed).
+    func rescheduleReminders() async {
+        guard supportsNotifications, isOnline, let profileId = activeProfile?.id, let client else { return }
+        await ReminderScheduler.shared.reschedule(
+            client: client,
+            profileId: profileId,
+            options: NotificationOptions.cached(profileId: profileId),
+            noteInfo: NotificationNoteLookup.cached(profileId: profileId),
+            force: true
+        )
+    }
+
+    /// Reads Trilium's notification options and keeps them for banners and reminders started in the background. An
+    /// empty reminder time zone is filled with this device's once, as Trilium's web client does.
+    @discardableResult
+    func refreshNotificationOptions() async -> NotificationOptions? {
+        guard supportsNotifications, isOnline, let client, let profileId = activeProfile?.id else { return nil }
+        do {
+            var options = NotificationOptions(values: try await client.getOptions().values)
+            guard activeProfile?.id == profileId else { return nil }
+            let filledKey = "notifications.zoneFilled.\(profileId)"
+            if options.reminderTimeZone.isEmpty, !UserDefaults.standard.bool(forKey: filledKey) {
+                let zone = TimeZone.current.identifier
+                try await client.updateOptions([NotificationOptions.reminderTimeZoneName: zone])
+                UserDefaults.standard.set(true, forKey: filledKey)
+                options.reminderTimeZone = zone
+            }
+            options.save(profileId: profileId)
+            return options
+        } catch {
+            Log.api.warning("Could not read the notification options: \(error)")
+            return nil
+        }
+    }
+
+    /// A banner tapped: its note (or link) opens and the generation is marked read, as a card tapped in the list.
+    func openNotificationTarget(_ target: NotificationBannerTarget) {
+        guard isAuthenticated, activeProfile?.id == target.profileId else { return }
+        if target.opensList {
+            pendingNotificationListOpen = true
+            return
+        }
+        if let ref = target.ref {
+            Task { await notificationCenter.markRead(refs: [ref]) }
+        }
+        if !target.isReminderCard, let link = target.link?.nilIfEmpty {
+            if let noteId = NotificationSource.noteId(fromLink: link) {
+                pendingExternalOpen = .note(NoteNavItem(noteId: noteId, title: ""))
+            } else if let url = URL(string: link), let scheme = url.scheme?.lowercased(), ["http", "https", "mailto"].contains(scheme) {
+                UIApplication.shared.open(url)
+            }
+            return
+        }
+        if let noteId = target.noteId?.nilIfEmpty {
+            pendingExternalOpen = .note(NoteNavItem(noteId: noteId, title: ""))
+        }
+    }
+
+    /// A banner tapped before the app could open anything.
+    func deliverPendingNotificationOpen() {
+        guard !isLoading, let target = NotificationAlertCenter.shared.takePendingOpen() else { return }
+        openNotificationTarget(target)
+    }
+
+    /// Reads the notification list again (sign-in, return to the app, a sync that touched it).
+    func refreshNotifications() async {
+        setUpNotificationCenterIfNeeded()
+        notificationCenter.activate(profileId: activeProfile?.id)
+        guard supportsNotifications, let profileId = activeProfile?.id else { return }
+        // Until a zone is known, reminders can't be set up: read the options (and fill the zone) first.
+        if NotificationOptions.cached(profileId: profileId).reminderTimeZone.isEmpty {
+            await refreshNotificationOptions()
+        }
+        await notificationCenter.refresh()
+    }
+
+    func refreshSyncSecretState() {
+        observeSyncLoginRefusedIfNeeded()
+        hasSyncDocumentSecret = activeProfile.map { SyncSecretStore.load(profileId: $0.id) != nil } ?? false
+    }
+
+    @ObservationIgnored private var syncLoginRefusedObserver: NSObjectProtocol?
+
+    /// A sync login that a wrong secret failed (the server was set up again) drops the stored one, so Settings asks
+    /// for the password again.
+    private func observeSyncLoginRefusedIfNeeded() {
+        guard syncLoginRefusedObserver == nil else { return }
+        syncLoginRefusedObserver = NotificationCenter.default.addObserver(
+            forName: .trinoteSyncLoginRefused, object: nil, queue: .main
+        ) { [weak self] notification in
+            let profileId = notification.userInfo?["profileId"] as? String
+            let refusal = notification.userInfo?["refusal"] as? SyncLoginRefusal
+            Task { @MainActor in
+                guard let self, let profileId, refusal == .wrongDocumentSecret else { return }
+                await self.forgetSyncSecret(profileId: profileId)
+            }
+        }
+    }
+
+    /// Fetches the sync secret with the Trilium password (and, with two-factor on, a code not used yet), keeps it, and
+    /// pulls the changes made elsewhere.
+    func finishSyncConnection(password: String, code: String?) async throws {
+        guard let tc = client as? TriliumClient, let profile = activeProfile else { throw APIError.noToken }
+        let secret = try await tc.fetchSyncSeed(password: password, totp: code)
+        guard activeProfile?.id == profile.id else { return }
+        await storeSyncSecret(secret, profileId: profile.id, client: tc)
+        pendingSyncConnection = nil
+        // Without a pull cursor yet (the first sync ran without one), a full sync takes one before its walk; pulling
+        // from 0 instead would bring the server's whole history.
+        if await syncManager.launchNeedsFullSync(profileId: profile.id) {
+            Task { await self.runFullSync() }
+        } else {
+            Task { await self.runIncrementalSync(maxWaitSeconds: 0) }
+        }
+    }
+
+    func skipPendingSyncConnection() {
+        pendingSyncConnection = nil
+    }
+
+    private func storeSyncSecret(_ secret: SyncDocumentSecret, profileId: String, client: TriliumClient) async {
+        SyncSecretStore.save(secret, profileId: profileId)
+        await client.setSyncDocumentSecret(secret.documentSecret)
+        if activeProfile?.id == profileId {
+            hasSyncDocumentSecret = true
+        }
+        Log.auth.info("Sync secret stored for this server")
+    }
+
+    /// The stored secret no longer signs a sync login on this server (it was set up again): forget it, so Settings
+    /// asks for the password again.
+    func forgetSyncSecret(profileId: String) async {
+        SyncSecretStore.remove(profileId: profileId)
+        if activeProfile?.id == profileId {
+            hasSyncDocumentSecret = false
+            if let tc = client as? TriliumClient {
+                await tc.setSyncDocumentSecret(nil)
+            }
+        }
+    }
+
+    /// Right after a password sign-in without two-factor: fetches the sync secret with the same password. Failing
+    /// leaves Finish Connecting in Settings.
+    private func fetchSyncSecretAfterSignIn(password: String, profileId: String) async {
+        guard let tc = client as? TriliumClient, activeProfile?.id == profileId else { return }
+        do {
+            let secret = try await tc.fetchSyncSeed(password: password, totp: nil)
+            guard activeProfile?.id == profileId else { return }
+            await storeSyncSecret(secret, profileId: profileId, client: tc)
+        } catch APIError.totpRequired {
+            if SyncSecretStore.load(profileId: profileId) == nil {
+                pendingSyncConnection = PendingSyncConnection(profileId: profileId, password: password)
+            }
+        } catch {
+            Log.auth.warning("Couldn't fetch the sync secret after sign-in: \(error)")
+        }
+    }
+
     /// Client from a password login that stopped at `totpRequired`; reused on the TOTP step.
     private var pendingPasswordLoginClient: TriliumClient?
 
@@ -2225,12 +2534,21 @@ final class AppState {
         pendingPasswordLoginClient = nil
         // Only now: a sign-in that fails (the server down, a wrong password) leaves the stored one to use again.
         try await keychain.clearServerAuthArtifacts(forServer: profile.id)
+        // Trilium sync 42+ needs the document secret for its sync routes, which only the password gives out. Without
+        // two-factor the same password fetches it; with it, the code just used can't, so the next one is asked for
+        // (unless a secret is already kept).
+        let needsSyncSecret = TriliumServerCompatibility.usesSyncV42(await newClient.lastFetchedAppInfo)
+        let fetchesSyncSecret = needsSyncSecret && totpToken == nil
         try await finalizeSuccessfulLogin(
             profile: profile,
             client: newClient,
             cloudflareAccessCredentials: cloudflareAccessCredentials,
-            authMethod: .password
+            authMethod: .password,
+            syncSecretPassword: fetchesSyncSecret ? password : nil
         )
+        if needsSyncSecret, totpToken != nil, SyncSecretStore.load(profileId: profile.id) == nil {
+            pendingSyncConnection = PendingSyncConnection(profileId: profile.id, password: password)
+        }
     }
 
     func clearPendingPasswordLogin() {
@@ -2268,7 +2586,8 @@ final class AppState {
         profile: ServerProfile,
         client newClient: TriliumClient,
         cloudflareAccessCredentials: CloudflareAccessCredentials?,
-        authMethod: ServerAuthMethod
+        authMethod: ServerAuthMethod,
+        syncSecretPassword: String? = nil
     ) async throws {
         try await activateLoggedInSession(
             profile: profile,
@@ -2276,7 +2595,7 @@ final class AppState {
             cloudflareAccessCredentials: cloudflareAccessCredentials,
             authMethod: authMethod
         )
-        finishLoginInBackground(profileId: profile.id)
+        finishLoginInBackground(profileId: profile.id, syncSecretPassword: syncSecretPassword)
     }
 
     /// Persists session cookies and switches the active profile — fast path so login UI can dismiss immediately.
@@ -2318,18 +2637,28 @@ final class AppState {
     }
 
     /// Flush queues, incremental sync, and WebSocket — same work as launch, without blocking login UI.
-    private func finishLoginInBackground(profileId: String) {
+    private func finishLoginInBackground(profileId: String, syncSecretPassword: String? = nil) {
         Task { @MainActor in
             guard self.activeProfile?.id == profileId, self.isAuthenticated else { return }
+            if let syncSecretPassword {
+                // Before the first pull, which needs it.
+                await self.fetchSyncSecretAfterSignIn(password: syncSecretPassword, profileId: profileId)
+            }
             await self.flushPendingLocalChangesIfPossible(assumeSessionIsReady: true)
             guard self.activeProfile?.id == profileId else { return }
             await self.runIncrementalSync(maxWaitSeconds: 30)
             guard self.activeProfile?.id == profileId else { return }
             self.startRealtimeIfPossible()
+            await self.refreshNotifications()
         }
     }
 
     func logout() async {
+        if let profileId = activeProfile?.id {
+            SyncSecretStore.remove(profileId: profileId)
+            hasSyncDocumentSecret = false
+        }
+        pendingSyncConnection = nil
         await clearLocalSessionState(notifyServer: true)
         Log.auth.info("Logged out")
     }
@@ -2349,6 +2678,9 @@ final class AppState {
         }
 
         if let profile = activeProfile {
+            // Signed out: no more reminders or background reads for this server.
+            await ReminderScheduler.shared.removeScheduled(profileId: profile.id, keeping: [])
+            NotificationBackgroundRefresh.cancel()
             try? await keychain.clearServerAuthArtifacts(forServer: profile.id)
             try? persistence.deleteSyncStatus(domain: "fullSync", serverProfileId: profile.id)
             // Refresh in-memory sync state after removing the persisted full-sync marker.
@@ -2379,6 +2711,13 @@ final class AppState {
             try? await keychain.clearServerAuthArtifacts(forServer: profile.id)
         }
         try? await keychain.deleteCloudflareAccessCredentials(forServer: profile.id)
+        SyncSecretStore.remove(profileId: profile.id)
+        NotificationCenterStore.forget(profileId: profile.id)
+        NotificationOptions.forget(profileId: profile.id)
+        ReminderScheduler.forget(profileId: profile.id)
+        ReminderAnswerQueue.removeAll(profileId: profile.id)
+        await NotificationAlertCenter.shared.forget(profileId: profile.id)
+        UserDefaults.standard.removeObject(forKey: "notifications.zoneFilled.\(profile.id)")
         OfflineCacheSettings.remove(profileId: profile.id)
         ServerReachabilityMemory.forget(profileId: profile.id)
         HoistedNoteStore.remove(profileId: profile.id)
@@ -2411,6 +2750,7 @@ final class AppState {
         shareImport.checkForPendingPayload()
         await enforceProtectedSessionTimeoutIfNeeded()
         isInBackground = false
+        deliverPendingNotificationOpen()
         // The phone may have joined or left the home Wi-Fi meanwhile (issue #6).
         forgetInternalAddressFailure()
         // Checks the session; an answer is followed by the queued uploads, a quick sync and live updates.

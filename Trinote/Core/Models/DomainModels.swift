@@ -252,7 +252,7 @@ extension NoteItem {
     init(from response: NoteResponse) {
         self.noteId = response.noteId
         self.title = response.title
-        self.type = NoteType(rawValue: response.type) ?? .text
+        self.type = NoteType(serverType: response.type)
         self.mime = response.mime
         self.isProtected = response.isProtected
         self.dateCreated = response.dateCreated

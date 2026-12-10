@@ -70,6 +70,7 @@ struct SettingsView: View {
     @State private var cacheSizeBytesAllInstances: Int?
     @State private var activeProfileHasCloudflareAccess = false
     @State private var showCloudflareAccessSettings = false
+    @State private var showFinishConnecting = false
     /// Require Unlock to Delete Protected Notes for the active server (issue #44); read from `ProtectedDeleteGuard`.
     @State private var requiresUnlockToDeleteProtected = false
     /// Turning that off while protected notes are locked: the password alert is up.
@@ -96,6 +97,7 @@ struct SettingsView: View {
                 ssoSection
                 connectionSection
                 AISettingsSection()
+                NotificationSettingsSection()
                 ShortcutsSettingsSection()
             case .data:
                 offlineCacheSection
@@ -136,6 +138,10 @@ struct SettingsView: View {
         }
         .sheet(item: $serverAddressesProfile) { profile in
             ServerAddressesView(profile: profile)
+                .environment(appState)
+        }
+        .sheet(isPresented: $showFinishConnecting) {
+            FinishConnectingSheet(knownPassword: nil)
                 .environment(appState)
         }
         .sheet(isPresented: $showCloudflareAccessSettings) {
@@ -1066,6 +1072,25 @@ struct SettingsView: View {
 
     private var cacheSection: some View {
         Section(String(localized: "Cache & Sync", comment: "Settings section")) {
+            if appState.needsSyncConnection {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(
+                        String(localized: "Sync Not Connected", comment: "Settings: the server needs its sync secret"),
+                        systemImage: "exclamationmark.arrow.triangle.2.circlepath"
+                    )
+                    .foregroundStyle(.orange)
+                    Text(String(
+                        localized: "This server syncs only with its sync secret, which your Trilium password gives Trinote once. Until then, changes made elsewhere load when you open notes.",
+                        comment: "Settings: why the server needs Finish Connecting"
+                    ))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                Button(String(localized: "Finish Connecting…", comment: "Settings: opens the Finish Connecting sheet")) {
+                    showFinishConnecting = true
+                }
+            }
+
             LabeledContent(String(localized: "Cached Entities", comment: "Settings cache"), value: "\(cacheEntityCount)")
 
             if let bytes = cacheSizeBytes {
@@ -1191,6 +1216,16 @@ struct SettingsView: View {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
                     Text(prefetchError)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+            }
+
+            if let refusal = appState.syncManager.pullRefusal, refusal != .needsDocumentSecret {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text(refusal.message)
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }

@@ -2470,3 +2470,298 @@ final class TriliumClientTests: XCTestCase {
         XCTAssertEqual(seen.all[3].body as? [String: String], ["aiEnabled": "true", "aiAssistantModel": ""])
     }
 }
+
+// MARK: - Trilium sync 42: sync session, notifications, reminders
+
+extension TriliumClientTests {
+    private static let sync42AppInfoJSON = #"{"appVersion":"0.108.0","dbVersion":248,"syncVersion":42}"#
+
+    /// What a fake sync-42 server saw.
+    private final class SyncServerLog: @unchecked Sendable {
+        var paths: [String] = []
+        var loginBodies: [[String: Any]] = []
+        var cookies: [String: String?] = [:]
+        var headers: [String: [String: String]] = [:]
+    }
+
+    /// A restored client on a sync-42 server. `/api/login/sync` opens a sync session (`trilium.sid=sync-session`)
+    /// unless `route` answers it; `route` answers everything else.
+    private func sync42Client(
+        appInfo: String = TriliumClientTests.sync42AppInfoJSON,
+        log: SyncServerLog,
+        route: @escaping (URLRequest) -> (Int, String)?
+    ) async throws -> TriliumClient {
+        MockURLProtocol.requestHandler = { [self] request in
+            let path = request.url!.path
+            log.paths.append(path)
+            log.cookies[path] = request.value(forHTTPHeaderField: "Cookie")
+            log.headers[path] = request.allHTTPHeaderFields ?? [:]
+            var headers: [String: String] = [:]
+            let answer: (Int, String)
+            if path.hasSuffix("/bootstrap") {
+                answer = (200, #"{"csrfToken":"x","device":"desktop"}"#)
+            } else if path.contains("/api/app-info") {
+                answer = (200, appInfo)
+            } else if let routed = route(request) {
+                answer = routed
+            } else if path == "/api/login/sync" {
+                log.loginBodies.append((try? JSONSerialization.jsonObject(with: requestBody(request)) as? [String: Any]) ?? [:])
+                headers["Set-Cookie"] = "trilium.sid=sync-session; Path=/; HttpOnly"
+                answer = (200, #"{"instanceId":"srv","maxEntityChangeId":7,"blobUploads":false}"#)
+            } else {
+                answer = (404, "")
+            }
+            return (
+                HTTPURLResponse(url: request.url!, statusCode: answer.0, httpVersion: nil, headerFields: headers)!,
+                Data(answer.1.utf8)
+            )
+        }
+        let client = makeClient(persistedCookies: oidcSessionCookieData())
+        try await client.restoreSession()
+        return client
+    }
+
+    func testSync42PullLogsInWithTheDocumentSecretOnItsOwnSession() async throws {
+        let log = SyncServerLog()
+        let client = try await sync42Client(log: log) { request in
+            request.url!.path == "/api/sync/check" ? (200, #"{"entityHashes":{},"maxEntityChangeId":7}"#) : nil
+        }
+        let withoutSecret = await client.syncPullAvailability()
+        XCTAssertEqual(withoutSecret, .needsDocumentSecret)
+
+        await client.setSyncDocumentSecret("secret")
+        await client.setSyncPullCursor(5)
+        let withSecret = await client.syncPullAvailability()
+        XCTAssertEqual(withSecret, .available)
+
+        let check = try await client.syncCheck()
+        XCTAssertEqual(check.maxEntityChangeId, 7)
+
+        let body = try XCTUnwrap(log.loginBodies.first)
+        let timestamp = try XCTUnwrap(body["timestamp"] as? String)
+        XCTAssertEqual(body["hash"] as? String, TriliumSyncSession.hash(documentSecret: "secret", timestamp: timestamp))
+        XCTAssertEqual(body["syncVersion"] as? Int, 42)
+        XCTAssertEqual(body["pullCursor"] as? Int, 5)
+        // The interactive session's cookie stays out of the sync login (its `regenerate()` would end it) …
+        XCTAssertFalse((log.cookies["/api/login/sync"] ?? nil)?.contains("appSession") ?? false)
+        // … and the sync routes carry the sync session's cookie only.
+        XCTAssertEqual(log.cookies["/api/sync/check"] ?? nil, "trilium.sid=sync-session")
+        let isSessionValid = await client.isSessionValid
+        XCTAssertTrue(isSessionValid)
+    }
+
+    func testSync42RefusedSyncSessionLeavesTheSignInAlone() async throws {
+        let log = SyncServerLog()
+        let client = try await sync42Client(log: log) { request in
+            request.url!.path == "/api/sync/check" ? (401, "Sync session not found") : nil
+        }
+        await client.setSyncDocumentSecret("secret")
+        do {
+            _ = try await client.syncCheck()
+            XCTFail("expected the sync session to be refused")
+        } catch APIError.syncLoginRefused(.sessionRefused) {
+            // expected
+        }
+        XCTAssertEqual(log.loginBodies.count, 2, "one more login, then it gives up")
+        XCTAssertEqual(log.paths.filter { $0 == "/api/sync/check" }.count, 2)
+        let isSessionValid = await client.isSessionValid
+        XCTAssertTrue(isSessionValid, "a sync refusal isn't a sign-out")
+    }
+
+    func testSync42WrongSecretIsReported() async throws {
+        let log = SyncServerLog()
+        let client = try await sync42Client(log: log) { request in
+            request.url!.path == "/api/login/sync"
+                ? (400, #"{"message":"Sync login credentials are incorrect. It looks like you're trying to sync two different initialized documents which is not possible."}"#)
+                : nil
+        }
+        await client.setSyncDocumentSecret("old-secret")
+        do {
+            _ = try await client.syncPull(instanceId: "i", lastEntityChangeId: 0)
+            XCTFail("expected a refusal")
+        } catch APIError.syncLoginRefused(.wrongDocumentSecret) {
+            // expected
+        }
+        XCTAssertFalse(log.paths.contains("/api/sync/changed"))
+    }
+
+    func testSync42PullPausesForANewerSyncVersion() async throws {
+        let log = SyncServerLog()
+        let client = try await sync42Client(appInfo: #"{"appVersion":"0.110.0","dbVersion":250,"syncVersion":43}"#, log: log) { _ in nil }
+        await client.setSyncDocumentSecret("secret")
+        let availability = await client.syncPullAvailability()
+        XCTAssertEqual(availability, .versionAhead(serverVersion: 43))
+    }
+
+    func testOlderServersKeepPullingWithTheSignIn() async throws {
+        let log = SyncServerLog()
+        let client = try await sync42Client(appInfo: v0107AppInfoJSON, log: log) { request in
+            request.url!.path == "/api/sync/check" ? (200, #"{"entityHashes":{},"maxEntityChangeId":3}"#) : nil
+        }
+        let availability = await client.syncPullAvailability()
+        XCTAssertEqual(availability, .available)
+        let check = try await client.syncCheck()
+        XCTAssertEqual(check.maxEntityChangeId, 3)
+        XCTAssertFalse(log.paths.contains("/api/login/sync"))
+        XCTAssertTrue((log.cookies["/api/sync/check"] ?? nil)?.contains("appSession") ?? false)
+    }
+
+    func testSyncSeedSendsThePasswordWithoutTheSignInCookie() async throws {
+        let log = SyncServerLog()
+        let client = try await sync42Client(log: log) { request in
+            request.url!.path == "/api/setup/sync-seed"
+                ? (200, #"{"options":[{"name":"documentId","value":"doc"},{"name":"documentSecret","value":"s3cret"}],"syncVersion":42}"#)
+                : nil
+        }
+        let seed = try await client.fetchSyncSeed(password: "pw", totp: "123456")
+        XCTAssertEqual(seed, SyncDocumentSecret(documentId: "doc", documentSecret: "s3cret"))
+        let headers = log.headers["/api/setup/sync-seed"] ?? [:]
+        XCTAssertEqual(headers["trilium-cred"], Data("trinote:pw".utf8).base64EncodedString())
+        XCTAssertEqual(headers["trilium-totp"], "123456")
+        XCTAssertFalse((log.cookies["/api/setup/sync-seed"] ?? nil)?.contains("appSession") ?? false)
+    }
+
+    func testSyncSeedRefusalIsReadFromItsText() async throws {
+        let log = SyncServerLog()
+        let client = try await sync42Client(log: log) { request in
+            request.url!.path == "/api/setup/sync-seed" ? (401, "Incorrect password") : nil
+        }
+        do {
+            _ = try await client.fetchSyncSeed(password: "wrong", totp: nil)
+            XCTFail("expected a refusal")
+        } catch APIError.syncLoginRefused(.wrongPassword) {
+            // expected
+        }
+    }
+
+    func testProtectedUnlockSaysWhenTheServerCantReadItsDataKey() async throws {
+        let client = try await clientForRouteTests(appInfo: Self.sync42AppInfoJSON) { request in
+            request.url!.path == "/api/login/protected"
+                ? (200, #"{"success":false,"code":"data-key-unreadable"}"#)
+                : (404, "")
+        }
+        do {
+            try await client.enterProtectedSession(password: "right")
+            XCTFail("expected a refusal")
+        } catch APIError.rejected(let message) {
+            XCTAssertTrue(message.contains("can’t read the key"), message)
+        }
+    }
+
+    // MARK: Notifications
+
+    func testReadsANotificationPage() async throws {
+        var queries: [String?] = []
+        let client = try await clientForRouteTests(appInfo: Self.sync42AppInfoJSON) { request in
+            guard request.url!.path == "/api/notifications" else { return (404, "") }
+            queries.append(URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.query)
+            return (200, #"""
+            {"notifications":[{"notificationId":"g1","id":"n1","raisedAt":"2026-12-09 12:00:00.000Z","category":"reminder",
+              "type":"persistent","attentionLevel":"high","state":"pending","producer":"trilium:reminders","noteId":"abc",
+              "title":"Call Anna","handler":"trilium:reminders","sensitive":false,"futureField":{"x":1},
+              "actions":[{"id":"snooze","caption":"Snooze"},{"id":"dismiss","caption":"Dismiss"}]}],
+             "next":"cursor2","changeId":17,
+             "counts":{"total":3,"pending":1,"unread":2,"live":1,"dailyBudgetReached":["script:abc"]},
+             "transients":[{"id":"t1","title":"Export","progress":-1}],"transientSeq":4}
+            """#)
+        }
+        let page = try await client.getNotifications(after: nil)
+        let item = try XCTUnwrap(page.notifications.first)
+        XCTAssertTrue(item.isReminderCard)
+        XCTAssertTrue(item.isPersistent)
+        XCTAssertTrue(item.isPending)
+        XCTAssertEqual(item.raisedDate, Date(timeIntervalSince1970: 1_796_817_600))
+        XCTAssertEqual(item.actions?.map(\.id), ["snooze", "dismiss"])
+        XCTAssertEqual(page.next, "cursor2")
+        XCTAssertEqual(page.counts?.pending, 1)
+        XCTAssertEqual(page.counts?.dailyBudgetReached, ["script:abc"])
+        XCTAssertEqual(page.transients?.first?.progress, -1)
+        XCTAssertEqual(page.transientSeq, 4)
+
+        _ = try? await client.getNotifications(after: "cursor2")
+        XCTAssertEqual(queries, [nil, "after=cursor2"])
+    }
+
+    func testSendsNotificationMarksAndDismissals() async throws {
+        final class Seen: @unchecked Sendable { var bodies: [String: Any] = [:]; var csrf: [String: String?] = [:] }
+        let seen = Seen()
+        let client = try await clientForRouteTests(appInfo: Self.sync42AppInfoJSON) { [self] request in
+            let path = request.url!.path
+            seen.bodies[path] = try? JSONSerialization.jsonObject(with: requestBody(request))
+            seen.csrf[path] = request.value(forHTTPHeaderField: "x-csrf-token")
+            switch path {
+            case "/api/notifications/state": return (204, "")
+            // Trilium answers how many it kept (persistent ones asked with `user`).
+            case "/api/notifications/dismiss": return (200, #"{"refused":1}"#)
+            default: return (404, "")
+            }
+        }
+        let ref = TriliumNotificationRef(id: "n1", raisedAt: "2026-12-09 12:00:00.000Z")
+        try await client.setNotificationState([ref], state: "read")
+        let refused = try await client.dismissNotifications([ref], reason: "user")
+
+        let state = try XCTUnwrap(seen.bodies["/api/notifications/state"] as? [String: Any])
+        XCTAssertEqual(state["state"] as? String, "read")
+        XCTAssertEqual(state["refs"] as? [[String: String]], [["id": "n1", "raisedAt": "2026-12-09 12:00:00.000Z"]])
+        let dismiss = try XCTUnwrap(seen.bodies["/api/notifications/dismiss"] as? [String: Any])
+        XCTAssertEqual(dismiss["reason"] as? String, "user")
+        XCTAssertEqual(refused, 1)
+        XCTAssertEqual(seen.csrf["/api/notifications/state"] ?? nil, "x")
+    }
+
+    // MARK: Reminders
+
+    func testReminderDismissNamesTheDateToAskFor() async throws {
+        let client = try await clientForRouteTests(appInfo: Self.sync42AppInfoJSON) { request in
+            if request.url!.absoluteString.hasSuffix("/api/reminders/notification/n%2F1") {
+                return (200, #"{"snooze":"1h","asksForReschedule":true,"isEntryDate":false}"#)
+            }
+            if request.url!.path == "/api/reminders/dismiss" {
+                return (200, #"{"reschedule":{"reference":{"id":"n1","raisedAt":"2026-12-09 12:00:00.000Z","noteId":"abc","revision":"r1"},"start":"2026-12-09 09:00","isEntryDate":true}}"#)
+            }
+            return (404, "")
+        }
+        let answer = try await client.dismissReminder(TriliumNotificationRef(id: "n1", raisedAt: "2026-12-09 12:00:00.000Z"))
+        XCTAssertEqual(answer.reschedule?.start, "2026-12-09 09:00")
+        XCTAssertEqual(answer.reschedule?.reference.revision, "r1")
+        XCTAssertEqual(answer.reschedule?.isEntryDate, true)
+
+        let prompt = try await client.getReminderPrompt(cardId: "n/1")
+        XCTAssertEqual(prompt, ReminderPromptInfo(snooze: "1h", asksForReschedule: true, isEntryDate: false))
+    }
+
+    func testReminderRefusalsCarryTriliumsCode() async throws {
+        let client = try await clientForRouteTests(appInfo: Self.sync42AppInfoJSON) { request in
+            request.url!.path == "/api/reminders/reschedule" ? (400, #"{"code":"date-passed"}"#) : (404, "")
+        }
+        let reference = ReminderReference(id: "n1", raisedAt: "2026-12-09 12:00:00.000Z", noteId: "abc", revision: "r1")
+        do {
+            try await client.rescheduleReminder(reference: reference, start: "2020-01-01")
+            XCTFail("expected a refusal")
+        } catch let error as TriliumNotificationAPIError {
+            XCTAssertEqual(error, TriliumNotificationAPIError(code: "date-passed", statusCode: 400))
+            XCTAssertEqual(error.errorDescription, "This date has passed. Enter a later one.")
+        }
+    }
+
+    func testSearchesRemindersWithExplicitDates() async throws {
+        final class Seen: @unchecked Sendable { var body: [String: Any] = [:] }
+        let seen = Seen()
+        let client = try await clientForRouteTests(appInfo: Self.sync42AppInfoJSON) { [self] request in
+            guard request.url!.path == "/api/reminders/search" else { return (404, "") }
+            seen.body = (try? JSONSerialization.jsonObject(with: requestBody(request)) as? [String: Any]) ?? [:]
+            return (200, #"""
+            [{"noteId":"abc","definition":"reminder:abc","startDate":"2026-12-10","startTime":"08:30","description":"Call",
+              "snoozeMinutes":90,"askForReschedule":false,
+              "occurrence":{"date":"2026-12-10","time":"08:30","notifyDate":"2026-12-10","notifyTime":"08:15","isDismissed":false}}]
+            """#)
+        }
+        let reminders = try await client.searchReminders(range: "2026-12-09 -> 2026-12-23", includeAdvanceNotification: true, limit: 50)
+        XCTAssertEqual(reminders.first?.occurrence?.notifyTime, "08:15")
+        XCTAssertEqual(reminders.first?.snoozeMinutes, 90)
+        XCTAssertEqual(seen.body["range"] as? String, "2026-12-09 -> 2026-12-23")
+        let params = try XCTUnwrap(seen.body["params"] as? [String: Any])
+        XCTAssertEqual(params["includeAdvanceNotification"] as? Bool, true)
+        XCTAssertEqual(params["limit"] as? Int, 50)
+    }
+}
