@@ -731,8 +731,16 @@ actor MockTriliumClient: TriliumClientProtocol {
         searchNoteIdsValue = ids
     }
 
+    /// Answers for particular queries, ahead of `searchNoteIdsValue` (which answers every other query).
+    var searchNoteIdsByQuery: [String: [String]] = [:]
+
+    func setSearchNoteIds(_ ids: [String], forQuery query: String) {
+        searchNoteIdsByQuery[query] = ids
+    }
+
     func searchNoteIds(query: String, ancestorNoteId: String?) async throws -> [String] {
         searchCalls.append(query)
+        if let ids = searchNoteIdsByQuery[query] { return ids }
         return searchNoteIdsValue
     }
 

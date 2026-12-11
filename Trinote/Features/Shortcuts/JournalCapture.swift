@@ -6,7 +6,8 @@ enum JournalCapture {
     /// (`JournalCaptureQueue`).
     struct Entry: Codable, Sendable, Identifiable, Equatable {
         let id: UUID
-        let text: String
+        /// The text to add; empty while `sealedText` holds it.
+        var text: String
         /// Starts the text with the time it was captured.
         let addTime: Bool
         let capturedAt: Date
@@ -25,6 +26,9 @@ enum JournalCapture {
         let targetNoteId: String?
         /// That note's title when it was picked, for Settings' waiting list (a placeholder for a protected note).
         let targetTitle: String?
+        /// The text sealed with `CaptureSeal` while it waits for a protected note: only protected notes unlocked on
+        /// this device open it again. Nil for text stored as typed.
+        var sealedText: String?
 
         init(
             id: UUID = UUID(),
@@ -48,9 +52,19 @@ enum JournalCapture {
             self.workspaceNoteId = workspaceNoteId
             self.targetNoteId = targetNoteId
             self.targetTitle = targetTitle
+            self.sealedText = nil
         }
 
         var timeZone: TimeZone { TimeZone(identifier: timeZoneIdentifier) ?? .current }
+
+        var isSealed: Bool { sealedText != nil }
+
+        /// Captures for the same note (or the same journal) keep their order: while one waits for protected notes to
+        /// be unlocked, the later ones for that destination wait behind it, and others go ahead.
+        var destinationKey: String {
+            if let targetNoteId { return "note:\(targetNoteId)" }
+            return "journal:\(workspaceNoteId ?? "")"
+        }
     }
 
     /// Writes `entry` at the end of its day's journal note (made by the server when it doesn't exist yet) and returns
@@ -68,6 +82,10 @@ enum JournalCapture {
             // A hoisted note with its own journal keeps captures there, as the Today tab shows them.
             calendarRootId = await JournalScope.scopedRootId(profileId: entry.profileId, client: client)
         }
+        if !protectedSessionActive,
+           try await dayNoteWouldBeMadeInProtectedJournal(day: entry.isoDay, calendarRootId: calendarRootId, client: client) {
+            throw ShortcutError.journalNoteProtected
+        }
         let note = try await client.getOrCreateDayNote(onISODay: entry.isoDay, calendarRootId: calendarRootId)
         if let type = note.type, type != "text" {
             throw ShortcutError.journalNoteNotText
@@ -80,6 +98,59 @@ enum JournalCapture {
         let html = appendedHTML(existing: existing, entry: entry)
         try await client.updateNoteContent(note.noteId, content: Data(html.utf8), contentType: "text/html")
         return note
+    }
+
+    /// Whether asking the server for `day`'s note now would put the text in a readable note inside a protected
+    /// journal. Outside a protected session Trilium makes a missing day note (and its month and year notes)
+    /// unprotected even under protected ones (`isProtected: parent.isProtected && isProtectedSessionAvailable()`),
+    /// so a capture would land in a new readable note. True when the day note doesn't exist yet and the month or year
+    /// note it would go under, or the journal itself, is protected. The capture then waits for the unlock, when the
+    /// server makes the day note protected, with the journal's template. An existing day note is left to the caller,
+    /// which checks its own `isProtected`. Only a lookup: nothing is made here.
+    ///
+    /// With no journal given, the server picks the first `#calendarRoot` it finds, so every one is looked at: a
+    /// doubtful case waits for the unlock rather than risk a readable note.
+    static func dayNoteWouldBeMadeInProtectedJournal(
+        day: String,
+        calendarRootId: String?,
+        client: any TriliumClientProtocol
+    ) async throws -> Bool {
+        do {
+            let roots: [String]
+            if let calendarRootId {
+                roots = [calendarRootId]
+            } else {
+                let found = try await client.searchNoteIds(query: "#calendarRoot", ancestorNoteId: nil)
+                roots = Array(found.filter { !$0.hasPrefix("_") }.prefix(5))
+            }
+            for rootId in roots {
+                let dayNotes = try await client.searchNoteIds(query: "#dateNote=\"\(day)\"", ancestorNoteId: rootId)
+                if !dayNotes.isEmpty { continue }
+                // Week and quarter notes sit between these; the month and year decide for them.
+                let month = try await client.searchNoteIds(query: "#monthNote=\"\(day.prefix(7))\"", ancestorNoteId: rootId)
+                let year = try await client.searchNoteIds(query: "#yearNote=\"\(day.prefix(4))\"", ancestorNoteId: rootId)
+                for noteId in Array(month.prefix(1)) + Array(year.prefix(1)) + [rootId] {
+                    if try await isProtectedNote(noteId, client: client) { return true }
+                }
+            }
+            return false
+        } catch {
+            // Offline or signed out: the capture waits anyway and the check runs again with the next try.
+            if ShortcutError.from(error).keepsJournalCapture { throw error }
+            // Any other refusal leaves it to the server, as before this check.
+            Log.sync.error("Couldn't check whether today's journal note would be protected: \(error)")
+            return false
+        }
+    }
+
+    private static func isProtectedNote(_ noteId: String, client: any TriliumClientProtocol) async throws -> Bool {
+        do {
+            let note = try await client.getNote(noteId)
+            return note.isProtected && !note.isDeleted
+        } catch {
+            if case .notFound = APIError.from(error) { return false }
+            throw error
+        }
     }
 
     /// The note's HTML with `entry` added as new paragraphs at the end. An empty body (as a new day note has) is

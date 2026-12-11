@@ -36,7 +36,7 @@ enum JournalShortcut {
             guard let targetNoteId, PersistenceManager.isInitialized else { return title }
             return PersistenceManager.shared.storableTitle(title, noteId: targetNoteId, serverProfileId: profileId)
         }
-        let entry = JournalCapture.Entry(
+        let typed = JournalCapture.Entry(
             text: trimmed,
             addTime: addTime,
             capturedAt: now,
@@ -45,10 +45,13 @@ enum JournalShortcut {
             targetNoteId: targetNoteId,
             targetTitle: storedTitle
         )
-        return Capture(outcome: try await add(entry, queue: queue), entryId: entry.id)
+        let entry = sealedIfProtected(typed)
+        return Capture(outcome: try await add(entry, typed: typed, queue: queue), entryId: entry.id)
     }
 
-    private static func add(_ entry: JournalCapture.Entry, queue: JournalCaptureQueue) async throws -> Outcome {
+    /// `entry` is what the queue keeps (sealed when its note is protected); `typed` is the same capture as typed, for
+    /// writing it at once when the queue can't be saved.
+    private static func add(_ entry: JournalCapture.Entry, typed: JournalCapture.Entry, queue: JournalCaptureQueue) async throws -> Outcome {
         let profileId = entry.profileId
 
         // Saved first, so the text survives the action being stopped half way.
@@ -58,9 +61,9 @@ enum JournalShortcut {
             Log.sync.error("Couldn't save a journal capture on the device: \(error)")
             let session = try await ShortcutSession.acquire(profileId: profileId)
             do {
-                let note = entry.targetNoteId != nil
-                    ? try await NoteAppend.append(entry, client: session.client, protectedSessionActive: session.protectedSessionActive)
-                    : try await JournalCapture.append(entry, client: session.client, protectedSessionActive: session.protectedSessionActive)
+                let note = typed.targetNoteId != nil
+                    ? try await NoteAppend.append(typed, client: session.client, protectedSessionActive: session.protectedSessionActive)
+                    : try await JournalCapture.append(typed, client: session.client, protectedSessionActive: session.protectedSessionActive)
                 session.notesChanged([note.noteId])
                 return .added(noteTitle: note.title)
             } catch {
@@ -105,6 +108,55 @@ enum JournalShortcut {
             try? await queue.remove(id: entry.id)
             throw failure
         }
-        return (.savedOnDevice(result.stoppedBy ?? .offline), result.writtenNoteIds)
+        return (.savedOnDevice(result.waiting[entry.id] ?? result.stoppedBy ?? .offline), result.writtenNoteIds)
+    }
+
+    // MARK: - Sealing
+
+    /// Seals `entry`'s text before it's first saved when the synced notes already say its note is protected
+    /// (`CaptureSeal`), so it's never stored readable, offline too. Otherwise the flush seals it once the server says
+    /// so.
+    static func sealedIfProtected(_ entry: JournalCapture.Entry, store: CaptureSeal.Store = .keychain) -> JournalCapture.Entry {
+        // Unlocked through the server with no key on the phone: the text goes in now, and sealed it couldn't be opened.
+        if AppState.current?.protectedSessionActive == true, ProtectedNotesKey.shared.currentKey == nil { return entry }
+        guard !entry.isSealed, destinationLooksProtected(entry),
+              let sealed = CaptureSeal.seal(entry.text, profileId: entry.profileId, store: store)
+        else { return entry }
+        var copy = entry
+        copy.sealedText = sealed
+        copy.text = ""
+        return copy
+    }
+
+    /// Whether the synced notes show `entry`'s note as protected: Append to Note's note; for the journal, the day note,
+    /// or while it doesn't exist yet its month or year note or the journal itself (see
+    /// `JournalCapture.dayNoteWouldBeMadeInProtectedJournal`). False when nothing is synced.
+    static func destinationLooksProtected(_ entry: JournalCapture.Entry) -> Bool {
+        guard PersistenceManager.isInitialized else { return false }
+        let persistence = PersistenceManager.shared
+        let profileId = entry.profileId
+        func isProtected(_ noteId: String) -> Bool {
+            (try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId))?.isProtected ?? false
+        }
+        if let targetNoteId = entry.targetNoteId {
+            return isProtected(targetNoteId)
+        }
+        // The journal `JournalCapture.append` picks: the workspace's (or the hoisted note's) own, else the main one.
+        let hoistedNoteId = entry.workspaceNoteId ?? HoistedNoteStore.load(profileId: profileId)?.noteId
+        let scopedRootId = JournalScope.cachedScopedRootId(hoistedNoteId: hoistedNoteId, profileId: profileId)
+        if let dayNoteId = JournalScope.cachedDayNoteId(day: entry.isoDay, scopedRootId: scopedRootId, profileId: profileId) {
+            return isProtected(dayNoteId)
+        }
+        let roots = scopedRootId.map { [$0] } ?? persistence.cachedNoteIds(withLabel: "calendarRoot", serverProfileId: profileId)
+        let month = String(entry.isoDay.prefix(7))
+        let year = String(entry.isoDay.prefix(4))
+        for rootId in roots {
+            let subtree = persistence.cachedSubtreeNoteIds(rootNoteId: rootId, serverProfileId: profileId)
+            let path = persistence.cachedNoteIds(withLabel: "monthNote", value: month, serverProfileId: profileId).filter(subtree.contains)
+                + persistence.cachedNoteIds(withLabel: "yearNote", value: year, serverProfileId: profileId).filter(subtree.contains)
+                + [rootId]
+            if path.contains(where: isProtected) { return true }
+        }
+        return false
     }
 }

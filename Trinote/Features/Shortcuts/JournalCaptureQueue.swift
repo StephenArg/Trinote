@@ -12,20 +12,33 @@ actor JournalCaptureQueue {
         var written: [UUID: NoteIdTitle] = [:]
         /// Captures that can't be written (kept in the queue with `lastError` for the user to see and remove).
         var failed: [UUID: ShortcutError] = [:]
-        /// Why the flush stopped early, leaving the rest for later; nil when it got through the queue.
+        /// Captures waiting for protected notes to be unlocked, each with the reason (its note, or one before it for
+        /// the same note or journal, is protected). The flush went on with other destinations.
+        var waiting: [UUID: ShortcutError] = [:]
+        /// Why the flush stopped early, leaving the rest for later, or the first capture that waits for an unlock;
+        /// nil when it got through the queue.
         var stoppedBy: ShortcutError?
 
         var writtenNoteIds: Set<String> { Set(written.values.map(\.noteId)) }
     }
 
     private let fileURL: URL
+    private let sealStore: CaptureSeal.Store
+    /// Trilium's data key while protected notes are unlocked on this device, to open sealed text.
+    private let dataKey: @Sendable () -> Data?
     private var entries: [JournalCapture.Entry]?
     /// Captures written in this process and the note each went into, for the unlock hand-over to open it.
     private var writtenNotes: [UUID: NoteIdTitle] = [:]
     private var flushTask: Task<FlushResult, Never>?
 
-    init(fileURL: URL) {
+    init(
+        fileURL: URL,
+        sealStore: CaptureSeal.Store = .keychain,
+        dataKey: @escaping @Sendable () -> Data? = { ProtectedNotesKey.shared.currentKey }
+    ) {
         self.fileURL = fileURL
+        self.sealStore = sealStore
+        self.dataKey = dataKey
     }
 
     static var defaultFileURL: URL {
@@ -58,6 +71,12 @@ actor JournalCaptureQueue {
         writtenNotes[id]
     }
 
+    /// `entry`'s text, readable: sealed text is opened while protected notes are unlocked here; nil while it can't be.
+    func readableText(of entry: JournalCapture.Entry) -> String? {
+        guard let sealed = entry.sealedText else { return entry.text }
+        return CaptureSeal.open(sealed, dataKey: dataKey())
+    }
+
     // MARK: - Changing
 
     func enqueue(_ entry: JournalCapture.Entry) throws {
@@ -88,9 +107,10 @@ actor JournalCaptureQueue {
     // MARK: - Flushing
 
     /// Writes the profile's captures oldest first, each to its own day's note. A capture leaves the queue only once
-    /// written. The flush stops at the first failure that may pass (offline, signed out, protected notes locked);
-    /// a capture that can't be written at all is marked and skipped. A flush already running is waited for first, so
-    /// two flushes never write the same capture.
+    /// written. The flush stops at the first failure that may pass (offline, signed out); a capture whose note is
+    /// protected while protected notes are locked waits, with the later ones for the same note or journal, and its
+    /// text is sealed (`CaptureSeal`), while the others go on. A capture that can't be written at all is marked and
+    /// skipped. A flush already running is waited for first, so two flushes never write the same capture.
     @discardableResult
     func flush(
         client: any TriliumClientProtocol,
@@ -116,11 +136,19 @@ actor JournalCaptureQueue {
         protectedSessionActive: Bool
     ) async -> FlushResult {
         var result = FlushResult()
+        /// Destinations waiting for an unlock, so their later captures keep their order behind them.
+        var waitingDestinations: [String: ShortcutError] = [:]
         for entry in pending(profileId: profileId) {
+            if let reason = waitingDestinations[entry.destinationKey] {
+                result.waiting[entry.id] = reason
+                sealIfPossible(id: entry.id)
+                continue
+            }
             do {
-                let note = entry.targetNoteId != nil
-                    ? try await NoteAppend.append(entry, client: client, protectedSessionActive: protectedSessionActive)
-                    : try await JournalCapture.append(entry, client: client, protectedSessionActive: protectedSessionActive)
+                let readable = try opened(entry)
+                let note = readable.targetNoteId != nil
+                    ? try await NoteAppend.append(readable, client: client, protectedSessionActive: protectedSessionActive)
+                    : try await JournalCapture.append(readable, client: client, protectedSessionActive: protectedSessionActive)
                 result.written[entry.id] = note
                 writtenNotes[entry.id] = note
                 do {
@@ -130,6 +158,13 @@ actor JournalCaptureQueue {
                 }
             } catch {
                 let reason = ShortcutError.from(error)
+                if reason.waitsForUnlock {
+                    waitingDestinations[entry.destinationKey] = reason
+                    result.waiting[entry.id] = reason
+                    if result.stoppedBy == nil { result.stoppedBy = reason }
+                    sealIfPossible(id: entry.id)
+                    continue
+                }
                 if reason.keepsJournalCapture {
                     result.stoppedBy = reason
                     break
@@ -142,6 +177,38 @@ actor JournalCaptureQueue {
             Log.sync.info("Added \(result.written.count) saved journal capture(s)")
         }
         return result
+    }
+
+    /// `entry` with its sealed text opened, ready to write. Throws the protected-note reason while protected notes are
+    /// locked here (it waits), and `sealedTextUnreadable` when they're unlocked but with another document's key.
+    private func opened(_ entry: JournalCapture.Entry) throws -> JournalCapture.Entry {
+        guard let sealed = entry.sealedText else { return entry }
+        let key = dataKey()
+        guard let text = CaptureSeal.open(sealed, dataKey: key) else {
+            if key == nil {
+                throw entry.targetNoteId != nil ? ShortcutError.noteProtected : ShortcutError.journalNoteProtected
+            }
+            throw ShortcutError.sealedTextUnreadable
+        }
+        var readable = entry
+        readable.text = text
+        readable.sealedText = nil
+        return readable
+    }
+
+    /// Seals capture `id`'s text when it's still stored as typed and this server's public key is known (`CaptureSeal`).
+    private func sealIfPossible(id: UUID) {
+        var all = loaded()
+        guard let index = all.firstIndex(where: { $0.id == id }), !all[index].isSealed,
+              let sealed = CaptureSeal.seal(all[index].text, profileId: all[index].profileId, store: sealStore)
+        else { return }
+        all[index].sealedText = sealed
+        all[index].text = ""
+        do {
+            try save(all)
+        } catch {
+            Log.sync.error("Couldn't seal a Shortcuts capture waiting for protected notes: \(error)")
+        }
     }
 
     // MARK: - File

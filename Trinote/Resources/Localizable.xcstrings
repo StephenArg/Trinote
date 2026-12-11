@@ -7641,6 +7641,89 @@
         }
       }
     },
+    "Encrypted until you unlock protected notes" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "مُشفّر حتى تفتح قفل الملاحظات المحمية"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zašifrováno, dokud neodemknete chráněné poznámky"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verschlüsselt, bis du geschützte Notizen entsperrst"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Encrypted until you unlock protected notes"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cifrado hasta que desbloquees las notas protegidas"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chiffré jusqu’à ce que vous déverrouilliez les notes protégées"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "सुरक्षित नोट अनलॉक करने तक एन्क्रिप्टेड"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Titkosítva, amíg fel nem oldod a védett jegyzeteket"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cifrato finché non sblocchi le note protette"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zaszyfrowane do czasu odblokowania chronionych notatek"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Зашифровано до разблокировки защищённых заметок"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已加密，解锁受保护的笔记后可见"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已加密，解鎖受保護的筆記後可見"
+          }
+        }
+      }
+    },
     "End" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -9297,6 +9380,89 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "要在結束時通知，全天提醒的結束日期必須晚於開始日期。"
+          }
+        }
+      }
+    },
+    "For a protected note while protected notes are locked: Save Until Unlocked keeps the text on this device without asking and adds it the next time you unlock protected notes in Trinote. Unlock in Trinote offers to open Trinote and unlock them now." : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لملاحظة محمية بينما الملاحظات المحمية مقفلة: «الحفظ حتى فتح القفل» يحتفظ بالنص على هذا الجهاز دون سؤال ويضيفه في المرة القادمة التي تفتح فيها قفل الملاحظات المحمية في Trinote. «فتح القفل في Trinote» يعرض فتح Trinote وفتح قفلها الآن."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pro chráněnou poznámku, když jsou chráněné poznámky zamčené: Uložit do odemknutí bez ptaní ponechá text v tomto zařízení a přidá ho, až příště v Trinote odemknete chráněné poznámky. Odemknout v Trinote nabídne otevřít Trinote a odemknout je hned."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Für eine geschützte Notiz, während geschützte Notizen gesperrt sind: „Bis zum Entsperren speichern“ behält den Text ohne Nachfrage auf diesem Gerät und fügt ihn hinzu, sobald du geschützte Notizen in Trinote das nächste Mal entsperrst. „In Trinote entsperren“ bietet an, Trinote zu öffnen und sie jetzt zu entsperren."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "For a protected note while protected notes are locked: Save Until Unlocked keeps the text on this device without asking and adds it the next time you unlock protected notes in Trinote. Unlock in Trinote offers to open Trinote and unlock them now."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para una nota protegida mientras las notas protegidas están bloqueadas: Guardar hasta desbloquear guarda el texto en este dispositivo sin preguntar y lo añade la próxima vez que desbloquees las notas protegidas en Trinote. Desbloquear en Trinote ofrece abrir Trinote y desbloquearlas ahora."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pour une note protégée lorsque les notes protégées sont verrouillées : Garder jusqu’au déverrouillage conserve le texte sur cet appareil sans rien demander et l’ajoute la prochaine fois que vous déverrouillez les notes protégées dans Trinote. Déverrouiller dans Trinote propose d’ouvrir Trinote pour les déverrouiller maintenant."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "सुरक्षित नोट के लिए, जब सुरक्षित नोट लॉक हों: “अनलॉक होने तक सहेजें” बिना पूछे टेक्स्ट को इस डिवाइस पर रखता है और अगली बार Trinote में सुरक्षित नोट अनलॉक करने पर उसे जोड़ देता है। “Trinote में अनलॉक करें” अभी Trinote खोलकर उन्हें अनलॉक करने का विकल्प देता है।"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Védett jegyzethez, amíg a védett jegyzetek zárolva vannak: a Mentés feloldásig kérdés nélkül ezen az eszközön tartja a szöveget, és hozzáadja, amikor legközelebb feloldod a védett jegyzeteket a Trinote-ban. A Feloldás a Trinote-ban felajánlja, hogy megnyitja a Trinote-ot, és most feloldod őket."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Per una nota protetta mentre le note protette sono bloccate: Salva fino allo sblocco conserva il testo su questo dispositivo senza chiedere e lo aggiunge la prossima volta che sblocchi le note protette in Trinote. Sblocca in Trinote propone di aprire Trinote e sbloccarle subito."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dla chronionej notatki, gdy chronione notatki są zablokowane: Zapisz do odblokowania bez pytania zachowuje tekst na tym urządzeniu i dodaje go, gdy następnym razem odblokujesz chronione notatki w Trinote. Odblokuj w Trinote proponuje otwarcie Trinote i odblokowanie ich teraz."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Для защищённой заметки, пока защищённые заметки заблокированы: «Сохранить до разблокировки» без вопросов сохраняет текст на этом устройстве и добавляет его, когда вы в следующий раз разблокируете защищённые заметки в Trinote. «Разблокировать в Trinote» предлагает открыть Trinote и разблокировать их сейчас."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用于受保护的笔记（在受保护的笔记锁定时）：“保存，解锁后添加”会直接把文字保存在本机，不再询问，并在你下次在 Trinote 中解锁受保护的笔记时添加。“在 Trinote 中解锁”会提示打开 Trinote 立即解锁。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用於受保護的筆記（在受保護的筆記鎖定時）：「儲存，解鎖後新增」會直接把文字儲存在本機，不再詢問，並在你下次在 Trinote 中解鎖受保護的筆記時新增。「在 Trinote 中解鎖」會提示開啟 Trinote 立即解鎖。"
           }
         }
       }
@@ -18099,6 +18265,89 @@
         }
       }
     },
+    "Save Until Unlocked" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "الحفظ حتى فتح القفل"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uložit do odemknutí"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bis zum Entsperren speichern"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save Until Unlocked"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guardar hasta desbloquear"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Garder jusqu’au déverrouillage"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "अनलॉक होने तक सहेजें"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mentés feloldásig"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Salva fino allo sblocco"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zapisz do odblokowania"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сохранить до разблокировки"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存，解锁后添加"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "儲存，解鎖後新增"
+          }
+        }
+      }
+    },
     "Saved by Add to Today's Journal or Append to Note while the server couldn't be reached, the login had expired, or protected notes were locked. Journal text is added to the day it was captured on." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -18344,6 +18593,89 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已儲存在本機。Trinote 下次連線伺服器時會新增到「%@」。"
+          }
+        }
+      }
+    },
+    "Saved on this device. It will be added to “%@” when you unlock protected notes in Trinote." : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تم الحفظ على هذا الجهاز. ستتم إضافته إلى «%@» عند فتح قفل الملاحظات المحمية في Trinote."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uloženo v tomto zařízení. Do „%@“ se přidá, až v Trinote odemknete chráněné poznámky."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf diesem Gerät gespeichert. Es wird zu „%@“ hinzugefügt, sobald du geschützte Notizen in Trinote entsperrst."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved on this device. It will be added to “%@” when you unlock protected notes in Trinote."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guardado en este dispositivo. Se añadirá a «%@» cuando desbloquees las notas protegidas en Trinote."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enregistré sur cet appareil. Il sera ajouté à « %@ » quand vous déverrouillerez les notes protégées dans Trinote."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस डिवाइस पर सहेजा गया। Trinote में सुरक्षित नोट्स अनलॉक करने पर यह “%@” में जोड़ दिया जाएगा।"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mentve ezen az eszközön. Akkor kerül be ide: „%@”, amikor feloldod a védett jegyzeteket a Trinote-ban."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Salvato su questo dispositivo. Verrà aggiunto a «%@» quando sbloccherai le note protette in Trinote."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zapisano na tym urządzeniu. Zostanie dodane do „%@”, gdy odblokujesz chronione notatki w Trinote."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сохранено на этом устройстве. Текст будет добавлен в «%@», когда вы разблокируете защищённые заметки в Trinote."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已保存在本机。在 Trinote 中解锁受保护笔记后会将其添加到“%@”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已儲存在本機。在 Trinote 中解鎖受保護筆記後會將其新增到「%@」。"
           }
         }
       }
@@ -26648,6 +26980,89 @@
         }
       }
     },
+    "This text was encrypted with a key your protected notes no longer use, so it can't be added." : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "شُفّر هذا النص بمفتاح لم تعد ملاحظاتك المحمية تستخدمه، لذا لا يمكن إضافته."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tento text byl zašifrován klíčem, který vaše chráněné poznámky už nepoužívají, takže ho nelze přidat."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Text wurde mit einem Schlüssel verschlüsselt, den deine geschützten Notizen nicht mehr verwenden, daher kann er nicht hinzugefügt werden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This text was encrypted with a key your protected notes no longer use, so it can't be added."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este texto se cifró con una clave que tus notas protegidas ya no usan, así que no se puede añadir."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce texte a été chiffré avec une clé que vos notes protégées n’utilisent plus ; il ne peut donc pas être ajouté."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यह टेक्स्ट ऐसी कुंजी से एन्क्रिप्ट किया गया था जिसका आपके सुरक्षित नोट अब उपयोग नहीं करते, इसलिए इसे जोड़ा नहीं जा सकता।"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ezt a szöveget olyan kulccsal titkosították, amelyet a védett jegyzeteid már nem használnak, ezért nem adható hozzá."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Questo testo è stato cifrato con una chiave che le tue note protette non usano più, quindi non può essere aggiunto."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ten tekst został zaszyfrowany kluczem, którego twoje chronione notatki już nie używają, więc nie można go dodać."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот текст зашифрован ключом, который ваши защищённые заметки больше не используют, поэтому его нельзя добавить."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此文字的加密密钥已不再用于你的受保护笔记，因此无法添加。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此文字的加密金鑰已不再用於你的受保護筆記，因此無法新增。"
+          }
+        }
+      }
+    },
     "This time has already passed." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -28308,6 +28723,89 @@
         }
       }
     },
+    "Unlock in Trinote" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "فتح القفل في Trinote"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Odemknout v Trinote"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In Trinote entsperren"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unlock in Trinote"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desbloquear en Trinote"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Déverrouiller dans Trinote"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote में अनलॉक करें"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Feloldás a Trinote-ban"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sblocca in Trinote"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Odblokuj w Trinote"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Разблокировать в Trinote"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 Trinote 中解锁"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 Trinote 中解鎖"
+          }
+        }
+      }
+    },
     "Unlock Protected Notes" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -29798,6 +30296,89 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你想新增什麼？"
+          }
+        }
+      }
+    },
+    "When Protected" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "عندما تكون الملاحظة محمية"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Když je chráněná"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn geschützt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "When Protected"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si la nota está protegida"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si la note est protégée"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "सुरक्षित होने पर"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ha védett"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se la nota è protetta"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gdy notatka jest chroniona"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Если заметка защищена"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "受保护时"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "受保護時"
           }
         }
       }

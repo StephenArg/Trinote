@@ -33,10 +33,22 @@ struct AddToJournalIntent: AppIntent, ForegroundContinuableIntent {
     )
     var workspace: WorkspaceEntity?
 
+    @Parameter(
+        title: LocalizedStringResource("When Protected", comment: "Shortcuts parameter: what happens when the note is protected and protected notes are locked"),
+        description: LocalizedStringResource("For a protected note while protected notes are locked: Save Until Unlocked keeps the text on this device without asking and adds it the next time you unlock protected notes in Trinote. Unlock in Trinote offers to open Trinote and unlock them now.", comment: "Shortcuts parameter description: When Protected"),
+        default: .saveUntilUnlocked
+    )
+    var whenProtected: ProtectedCaptureMode
+
+    /// Shows the text continuing in the foreground (iOS 26 and later), for Unlock in Trinote.
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { [.background, .foreground(.dynamic)] }
+
     static var parameterSummary: some ParameterSummary {
         Summary("Add \(\.$text) to today's journal") {
             \.$addTime
             \.$workspace
+            \.$whenProtected
         }
     }
 
@@ -50,10 +62,13 @@ struct AddToJournalIntent: AppIntent, ForegroundContinuableIntent {
                 dialog: IntentDialog(LocalizedStringResource("Added to today's journal.", comment: "Shortcuts: text was added to the journal note"))
             )
         case .savedOnDevice(.journalNoteProtected):
-            throw unlockHandOverError(
-                entryId: capture.entryId,
-                dialog: IntentDialog(LocalizedStringResource("Today's journal note is protected. Continue in Trinote to unlock it and add the text.", comment: "Shortcuts: offer to open Trinote to unlock the protected journal note"))
-            )
+            if whenProtected == .unlockInTrinote {
+                await handOverToUnlock(
+                    entryId: capture.entryId,
+                    dialog: IntentDialog(LocalizedStringResource("Today's journal note is protected. Continue in Trinote to unlock it and add the text.", comment: "Shortcuts: offer to open Trinote to unlock the protected journal note"))
+                )
+            }
+            return .result(value: "", dialog: IntentDialog(Self.savedOnDeviceMessage(.journalNoteProtected)))
         case .savedOnDevice(let reason):
             return .result(value: "", dialog: IntentDialog(Self.savedOnDeviceMessage(reason)))
         }
@@ -105,10 +120,22 @@ struct AppendToNoteIntent: AppIntent, ForegroundContinuableIntent {
     )
     var addTime: Bool
 
+    @Parameter(
+        title: LocalizedStringResource("When Protected", comment: "Shortcuts parameter: what happens when the note is protected and protected notes are locked"),
+        description: LocalizedStringResource("For a protected note while protected notes are locked: Save Until Unlocked keeps the text on this device without asking and adds it the next time you unlock protected notes in Trinote. Unlock in Trinote offers to open Trinote and unlock them now.", comment: "Shortcuts parameter description: When Protected"),
+        default: .saveUntilUnlocked
+    )
+    var whenProtected: ProtectedCaptureMode
+
+    /// Shows the text continuing in the foreground (iOS 26 and later), for Unlock in Trinote.
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { [.background, .foreground(.dynamic)] }
+
     static var parameterSummary: some ParameterSummary {
         Summary("Append \(\.$text) to \(\.$note)") {
             \.$workspace
             \.$addTime
+            \.$whenProtected
         }
     }
 
@@ -128,10 +155,13 @@ struct AppendToNoteIntent: AppIntent, ForegroundContinuableIntent {
                 dialog: IntentDialog(LocalizedStringResource("Added to “\(title)”.", comment: "Shortcuts: text was appended to the note; the argument is its title"))
             )
         case .savedOnDevice(.noteProtected):
-            throw unlockHandOverError(
-                entryId: capture.entryId,
-                dialog: IntentDialog(LocalizedStringResource("“\(title)” is protected. Continue in Trinote to unlock it and add the text.", comment: "Shortcuts: offer to open Trinote to unlock the protected note; the argument is its title"))
-            )
+            if whenProtected == .unlockInTrinote {
+                await handOverToUnlock(
+                    entryId: capture.entryId,
+                    dialog: IntentDialog(LocalizedStringResource("“\(title)” is protected. Continue in Trinote to unlock it and add the text.", comment: "Shortcuts: offer to open Trinote to unlock the protected note; the argument is its title"))
+                )
+            }
+            return .result(value: "", dialog: IntentDialog(Self.savedOnDeviceMessage(.noteProtected, title: title)))
         case .savedOnDevice(let reason):
             return .result(value: "", dialog: IntentDialog(Self.savedOnDeviceMessage(reason, title: title)))
         }
@@ -141,22 +171,66 @@ struct AppendToNoteIntent: AppIntent, ForegroundContinuableIntent {
         switch reason {
         case .sessionExpired:
             LocalizedStringResource("Saved on this device. Sign in again in Trinote and it will be added to “\(title)”.", comment: "Shortcuts: appended text kept on the device because the login expired; the argument is the note's title")
+        case .noteProtected:
+            LocalizedStringResource("Saved on this device. It will be added to “\(title)” when you unlock protected notes in Trinote.", comment: "Shortcuts: appended text kept on the device because the note is protected and locked; the argument is the note's title")
         default:
             LocalizedStringResource("Saved on this device. It will be added to “\(title)” when Trinote next connects to your server.", comment: "Shortcuts: appended text kept on the device because the server couldn't be reached; the argument is the note's title")
         }
     }
 }
 
-/// A protected note while protected notes are locked: the text is already saved on the device; Shortcuts offers to
-/// continue in Trinote, which asks for the document password in its own (hidden) field, adds the text and opens the
-/// note. Declining keeps the text for the next unlock.
+/// What Add to Today's Journal and Append to Note do with text for a protected note while protected notes are
+/// locked. Either way the text is already saved on the device, and goes in at the next unlock in Trinote.
+enum ProtectedCaptureMode: String, Sendable, CaseIterable, AppEnum {
+    /// Keep it without asking; the action ends at once.
+    case saveUntilUnlocked
+    /// Offer to continue in Trinote, which asks for the document password in its own hidden field.
+    case unlockInTrinote
+
+    static let typeDisplayRepresentation = TypeDisplayRepresentation(
+        name: LocalizedStringResource("When Protected", comment: "Shortcuts parameter: what happens when the note is protected and protected notes are locked")
+    )
+    static let caseDisplayRepresentations: [ProtectedCaptureMode: DisplayRepresentation] = [
+        .saveUntilUnlocked: DisplayRepresentation(title: LocalizedStringResource("Save Until Unlocked", comment: "Shortcuts option: keep the text for a protected note on the device, without asking, until protected notes are unlocked")),
+        .unlockInTrinote: DisplayRepresentation(title: LocalizedStringResource("Unlock in Trinote", comment: "Shortcuts option: offer to open Trinote to unlock protected notes and add the text now")),
+    ]
+}
+
+/// A protected note while protected notes are locked, with Unlock in Trinote: the text is already saved on the
+/// device; Shortcuts offers to continue in Trinote, which asks for the document password in its own (hidden) field,
+/// adds the text and opens the note. The intent waits for the answer and always returns afterwards, so declining
+/// ends the action (the text waits for the next unlock) rather than leaving it running.
 extension ForegroundContinuableIntent {
+    /// Whether Trinote came to the foreground to unlock.
     @MainActor
-    func unlockHandOverError(entryId: UUID, dialog: IntentDialog) -> Error {
-        needsToContinueInForegroundError(dialog) {
-            ExternalOpenInbox.post(.unlockForCapture(entryId))
-            await AppState.current?.handleExternalOpenRequests()
+    @discardableResult
+    func handOverToUnlock(entryId: UUID, dialog: IntentDialog) async -> Bool {
+        if #available(iOS 26.0, *) {
+            guard systemContext.currentMode.canContinueInForeground else { return false }
+            do {
+                try await continueInForeground(dialog, alwaysConfirm: true)
+            } catch {
+                return false
+            }
+            await Self.startCaptureUnlock(entryId: entryId)
+            return true
         }
+        do {
+            try await requestToContinueInForeground(dialog) {
+                await Self.startCaptureUnlock(entryId: entryId)
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Asks the running app for the password prompt; on a cold launch the app picks the request up once it has
+    /// started (`ExternalOpenInbox`).
+    @MainActor
+    private static func startCaptureUnlock(entryId: UUID) async {
+        ExternalOpenInbox.post(.unlockForCapture(entryId))
+        await AppState.current?.handleExternalOpenRequests()
     }
 }
 

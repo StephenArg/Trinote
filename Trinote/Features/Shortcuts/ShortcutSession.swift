@@ -126,6 +126,11 @@ extension AppState {
     /// Adds the journal captures Shortcuts saved on this device (see `JournalCaptureQueue`). Runs once the session is
     /// ready (launch, foreground, sign-in, refresh) and when protected notes are unlocked.
     func flushShortcutJournalCaptures() async {
+        // Unlocked on this device (offline too): note the public key Shortcuts seal waiting text with. A server switch
+        // ends the protected session and forgets the data key, so the key in memory is this server's.
+        if protectedSessionActive, let profileId = activeProfile?.id, let dataKey = ProtectedNotesKey.shared.currentKey {
+            CaptureSeal.rememberPublicKey(profileId: profileId, dataKey: dataKey)
+        }
         guard isAuthenticated, isOnline, let client, let profileId = activeProfile?.id else { return }
         let queue = JournalCaptureQueue.shared
         guard await queue.hasPending(profileId: profileId) else { return }

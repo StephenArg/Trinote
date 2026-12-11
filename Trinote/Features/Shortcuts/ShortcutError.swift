@@ -21,6 +21,9 @@ enum ShortcutError: Error, LocalizedError, Equatable, CustomLocalizedStringResou
     case noteNotFound
     /// An action that opens Trinote ran before the app finished starting.
     case appNotReady
+    /// Text sealed while protected notes were locked (`CaptureSeal`) that the current data key doesn't open (another
+    /// Trilium document is behind this server now).
+    case sealedTextUnreadable
     case server(String)
 
     var errorDescription: String? {
@@ -45,6 +48,8 @@ enum ShortcutError: Error, LocalizedError, Equatable, CustomLocalizedStringResou
             String(localized: "The note couldn't be found. It may have been deleted.", comment: "Shortcuts: Append to Note's note no longer exists")
         case .appNotReady:
             String(localized: "Trinote didn't finish starting. Try again.", comment: "Shortcuts: an action that opens the app timed out waiting for it")
+        case .sealedTextUnreadable:
+            String(localized: "This text was encrypted with a key your protected notes no longer use, so it can't be added.", comment: "Shortcuts: text saved encrypted for a protected note can't be opened with the protected notes' current key")
         case .server(let message):
             String(format: String(localized: "Trilium couldn't save it: %@", comment: "Shortcuts: server refused the change; argument is the server's message"), locale: .current, message)
         }
@@ -60,8 +65,14 @@ enum ShortcutError: Error, LocalizedError, Equatable, CustomLocalizedStringResou
     var keepsJournalCapture: Bool {
         switch self {
         case .offline, .sessionExpired, .journalNoteProtected, .noteProtected: true
-        case .needsText, .notSignedIn, .journalNoteNotText, .noteNotText, .noteNotFound, .appNotReady, .server: false
+        case .needsText, .notSignedIn, .journalNoteNotText, .noteNotText, .noteNotFound, .appNotReady, .sealedTextUnreadable, .server: false
         }
+    }
+
+    /// The note is protected and protected notes are locked: the capture waits for an unlock, while captures for
+    /// other notes go ahead.
+    var waitsForUnlock: Bool {
+        self == .journalNoteProtected || self == .noteProtected
     }
 
     static func from(_ error: Error) -> ShortcutError {

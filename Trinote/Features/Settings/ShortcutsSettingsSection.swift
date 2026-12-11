@@ -54,6 +54,8 @@ struct ShortcutsSettingsSection: View {
 struct WaitingJournalCapturesView: View {
     @Environment(AppState.self) private var appState
     @State private var entries: [JournalCapture.Entry] = []
+    /// Each capture's text, readable; missing for text sealed while protected notes are locked (`CaptureSeal`).
+    @State private var readableTexts: [UUID: String] = [:]
     @State private var isAdding = false
 
     var body: some View {
@@ -65,9 +67,17 @@ struct WaitingJournalCapturesView: View {
                 }
                 ForEach(entries) { entry in
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(entry.text)
-                            .lineLimit(6)
-                            .textSelection(.enabled)
+                        if let text = readableTexts[entry.id] {
+                            Text(text)
+                                .lineLimit(6)
+                                .textSelection(.enabled)
+                        } else {
+                            Label(
+                                String(localized: "Encrypted until you unlock protected notes", comment: "Waiting Shortcuts text: text for a protected note, sealed on the device until protected notes are unlocked"),
+                                systemImage: "lock.fill"
+                            )
+                            .foregroundStyle(.secondary)
+                        }
                         Text(Self.destination(of: entry) + " · " + entry.capturedAt.formatted(date: .abbreviated, time: .shortened))
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -101,6 +111,10 @@ struct WaitingJournalCapturesView: View {
             }
         }
         .task { await reload() }
+        .onChange(of: appState.protectedSessionActive) {
+            // Sealed text reads once protected notes are unlocked, and hides again when they lock.
+            Task { await reload() }
+        }
     }
 
     /// Where the text goes: the note Append to Note picked, or the journal.
@@ -120,7 +134,14 @@ struct WaitingJournalCapturesView: View {
             entries = []
             return
         }
-        entries = await JournalCaptureQueue.shared.pending(profileId: profileId)
+        let queue = JournalCaptureQueue.shared
+        let pending = await queue.pending(profileId: profileId)
+        var texts: [UUID: String] = [:]
+        for entry in pending {
+            texts[entry.id] = await queue.readableText(of: entry)
+        }
+        entries = pending
+        readableTexts = texts
     }
 
     private func addNow() async {
