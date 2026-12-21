@@ -17,10 +17,11 @@ struct InkAppearance: Equatable, Sendable {
 }
 
 /// The pictures a handwriting note shows, once loaded: its images by attachment, and the PDF pages that lie on its
-/// sheets by PDF and page. Each is also kept as Trilium shows it in a dark theme (`invert(93%) hue-rotate(180deg)`).
+/// sheets by PDF and page. A PDF page is the paper written on, so it is also kept as Trilium shows it in a dark theme
+/// (`invert(93%) hue-rotate(180deg)`), where the ink turns light. An image is drawn as it is in either theme: Trilium
+/// darkens images too, which turns a photo into its negative.
 final class InkAssetStore {
     private var images: [String: CGImage] = [:]
-    private var darkImages: [String: CGImage] = [:]
     private var pdfPages: [InkSheetSpec.PDFSource: CGImage] = [:]
     private var darkPDFPages: [InkSheetSpec.PDFSource: CGImage] = [:]
     private var textCache: [String: NSAttributedString] = [:]
@@ -29,7 +30,6 @@ final class InkAssetStore {
 
     func setImage(_ image: CGImage, attachmentId: String) {
         images[attachmentId] = image
-        darkImages[attachmentId] = nil
     }
 
     func setPDFPage(_ image: CGImage, source: InkSheetSpec.PDFSource) {
@@ -37,13 +37,8 @@ final class InkAssetStore {
         darkPDFPages[source] = nil
     }
 
-    func image(attachmentId: String, isDark: Bool) -> CGImage? {
-        guard let image = images[attachmentId] else { return nil }
-        guard isDark else { return image }
-        if let dark = darkImages[attachmentId] { return dark }
-        let dark = Self.darkened(image) ?? image
-        darkImages[attachmentId] = dark
-        return dark
+    func image(attachmentId: String) -> CGImage? {
+        images[attachmentId]
     }
 
     func pdfPage(_ source: InkSheetSpec.PDFSource, isDark: Bool) -> CGImage? {
@@ -76,8 +71,8 @@ final class InkAssetStore {
 
     private static let filterContext = CIContext(options: [.workingColorSpace: NSNull()])
 
-    /// Trilium's dark-theme picture: each channel inverted by 93 %, then the hue turned half-way round, which keeps
-    /// a picture's colours while its white paper goes dark.
+    /// Trilium's dark-theme PDF page: each channel inverted by 93 %, then the hue turned half-way round, which keeps
+    /// a page's colours while its white paper goes dark.
     static func darkened(_ image: CGImage) -> CGImage? {
         guard let filter = CIFilter(name: "CIColorMatrix") else { return nil }
         let input = CIImage(cgImage: image)
@@ -191,6 +186,20 @@ final class InkScene: @unchecked Sendable {
         var drawsPaper = true
         /// Draws ink as saved, the theme's ink black: the saved picture is darkened by whoever shows it.
         var adaptsColors = true
+        /// What is drawn besides the paper: the saved picture draws each part as a layer of its own.
+        var parts: Parts = .all
+    }
+
+    /// The parts of a note, from the bottom up.
+    struct Parts: OptionSet {
+        let rawValue: Int
+        /// The pages of PDFs that lie on the sheets.
+        static let pdfPages = Parts(rawValue: 1 << 0)
+        /// The pictures placed on the note.
+        static let pictures = Parts(rawValue: 1 << 1)
+        /// Strokes, text boxes and note boxes.
+        static let ink = Parts(rawValue: 1 << 2)
+        static let all: Parts = [.pdfPages, .pictures, .ink]
     }
 
     let paper: InkDocument.Paper
@@ -254,7 +263,7 @@ final class InkScene: @unchecked Sendable {
                 shapes.append(Shape(path: path, color: stroke.color, isHighlighter: stroke.isHighlighter, bounds: bounds))
             case .image(let image):
                 include(image.rect)
-                pictures.append(Picture(rect: image.rect, image: assets.image(attachmentId: image.attachmentId, isDark: appearance.isDark)))
+                pictures.append(Picture(rect: image.rect, image: assets.image(attachmentId: image.attachmentId)))
             case .text(let text):
                 let string = assets.text(html: text.html, fontSize: text.fontSize, color: appearance.text)
                 let width = max(1, text.width - 2 * InkFormat.textBoxPaddingX)
@@ -323,7 +332,8 @@ final class InkScene: @unchecked Sendable {
         if options.drawsPaper { drawPaper(in: context, dirty: dirty, hairline: hairline) }
 
         context.interpolationQuality = .high
-        for picture in pdfPages + pictures where picture.rect.intersects(dirty) {
+        let underInk = (options.parts.contains(.pdfPages) ? pdfPages : []) + (options.parts.contains(.pictures) ? pictures : [])
+        for picture in underInk where picture.rect.intersects(dirty) {
             if let image = picture.image {
                 // Core Graphics draws images bottom up.
                 context.saveGState()
@@ -337,6 +347,7 @@ final class InkScene: @unchecked Sendable {
                 context.fill(picture.rect)
             }
         }
+        guard options.parts.contains(.ink) else { return }
 
         let autoInk = options.adaptsColors ? appearance.text : CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
         for shape in shapes where shape.bounds.intersects(dirty) {
@@ -498,9 +509,15 @@ final class InkScene: @unchecked Sendable {
         }
     }
 
-    /// The picture Trilium keeps of the note as `handwriting-export.svg` (its `ink_thumbnail.ts`): the first sheet,
-    /// or everything on a canvas without bounds with 16 around it, at most 600 by 849 and never enlarged; the ink,
-    /// pictures and text without the paper; an SVG around one PNG, which whoever shows it darkens in a dark theme.
+    /// The class of the layers of the saved picture that a dark theme darkens (Trilium's `THEMED_CLASS`).
+    static let themedClass = "handwriting-themed"
+
+    /// The picture Trilium keeps of the note as `handwriting-export.svg`, as its `ink_thumbnail.ts` draws it since
+    /// December 2026: the first sheet, or everything on a canvas without bounds with 16 around it, at most 600 by 849
+    /// and never enlarged, without the paper. It lies in layers of the same size, from the bottom up: the PDF page,
+    /// the pictures, then the ink and the text boxes (on the PDF page's layer when no picture lies between them).
+    /// A dark theme darkens the layers of the `handwriting-themed` class and leaves the pictures in their own colours,
+    /// as Trilium's editor and Trinote show them. Before, one layer held everything and photos were darkened too.
     func thumbnailSVG() -> String {
         let empty = #"<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0"></svg>"#
         let area: CGRect
@@ -514,12 +531,27 @@ final class InkScene: @unchecked Sendable {
         let maxWidth: CGFloat = 600
         let maxHeight = (maxWidth * CGFloat(InkFormat.pageHeight) / CGFloat(InkFormat.pageWidth)).rounded()
         let scale = min(1, maxWidth / area.width, maxHeight / area.height)
-        guard let picture = image(of: area, scale: scale, options: Options(drawsPaper: false, adaptsColors: false)),
-              let png = picture.pngData() else { return empty }
-        let width = Int(picture.size.width)
-        let height = Int(picture.size.height)
+
+        let hasPDFPage = pdfPages.contains { $0.image != nil && $0.rect.intersects(area) }
+        let hasPictures = pictures.contains { $0.image != nil && $0.rect.intersects(area) }
+        var layers: [(parts: Parts, themed: Bool)] = []
+        if hasPDFPage { layers.append((hasPictures ? .pdfPages : [.pdfPages, .ink], true)) }
+        if hasPictures { layers.append((.pictures, false)) }
+        if !hasPDFPage || hasPictures { layers.append((.ink, true)) }
+
+        var width = 0
+        var height = 0
+        var images = ""
+        for layer in layers {
+            let options = Options(drawsPaper: false, adaptsColors: false, parts: layer.parts)
+            guard let picture = image(of: area, scale: scale, options: options), let png = picture.pngData() else { return empty }
+            width = Int(picture.size.width)
+            height = Int(picture.size.height)
+            let themed = layer.themed ? "class=\"\(Self.themedClass)\" " : ""
+            images += "<image \(themed)href=\"data:image/png;base64,\(png.base64EncodedString())\" width=\"\(width)\" height=\"\(height)\"/>"
+        }
         return "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"\(width)\" height=\"\(height)\" viewBox=\"0 0 \(width) \(height)\">"
-            + "<style>@media (prefers-color-scheme: dark) { svg { filter: invert(93%) hue-rotate(180deg); } }</style>"
-            + "<image href=\"data:image/png;base64,\(png.base64EncodedString())\" width=\"\(width)\" height=\"\(height)\"/></svg>"
+            + "<style>@media (prefers-color-scheme: dark) { .\(Self.themedClass) { filter: invert(93%) hue-rotate(180deg); } }</style>"
+            + images + "</svg>"
     }
 }

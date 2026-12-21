@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import CoreText
 
 /// A to-do checkbox in one task state, drawn as Trilium draws it: a filled rounded box with the state's icon in white.
 struct TaskStateBoxView: View {
@@ -8,25 +9,27 @@ struct TaskStateBoxView: View {
 
     @Environment(\.colorScheme) private var colorScheme
 
-    private static let boxiconsAvailable = UIFont(name: BoxiconsCatalog.fontPostScriptName, size: 12) != nil
-
-    private var glyph: Character? {
-        // None is an empty box, as in Trilium.
-        guard state.name != TaskStateCatalog.noneName, Self.boxiconsAvailable,
-              BoxiconsResolver.isCatalogIcon(state.iconClass)
+    /// The state's icon and how to draw it; none for None (an empty box, as in Trilium) or an icon Trinote lacks.
+    private var glyph: (text: String, font: UIFont, offset: CGFloat)? {
+        guard state.name != TaskStateCatalog.noneName,
+              let icon = IconClassResolver.resolve(state.iconClass),
+              let drawing = IconClassResolver.drawingFont(for: icon, size: size * 0.8)
         else { return nil }
-        return BoxiconsResolver.glyphCharacter(from: state.iconClass)
+        return (icon.glyph, drawing.font, drawing.verticalOffset)
     }
 
     var body: some View {
+        // Redraws once the server's icon packs are read.
+        let _ = IconPackStore.shared.revision
         RoundedRectangle(cornerRadius: size * 4 / 18, style: .continuous)
             .fill(Color(uiColor: TaskStateStyles.fillColor(for: state, dark: colorScheme == .dark)))
             .frame(width: size, height: size)
             .overlay {
                 if let glyph {
-                    Text(String(glyph))
-                        .font(.custom(BoxiconsCatalog.fontPostScriptName, fixedSize: size * 0.8))
+                    Text(glyph.text)
+                        .font(Font(glyph.font as CTFont))
                         .foregroundStyle(.white)
+                        .offset(y: glyph.offset)
                 }
             }
             .accessibilityHidden(true)

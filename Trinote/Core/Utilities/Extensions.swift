@@ -56,6 +56,10 @@ extension Notification.Name {
     static let trinoteProtectedNotesSynced = Notification.Name("TrinoteProtectedNotesSynced")
     /// A sync pull changed the server's to-do task states (`userInfo["profileId"]`).
     static let trinoteTaskStatesChanged = Notification.Name("TrinoteTaskStatesChanged")
+    /// The icon packs ready to draw changed (`IconPackStore`): icons resolved earlier are resolved again.
+    static let trinoteIconPacksChanged = Notification.Name("TrinoteIconPacksChanged")
+    /// A sync pull touched an icon pack (`IconPackSyncSignal`), so the packs are read again; userInfo: `profileId`.
+    static let trinoteIconPacksTouched = Notification.Name("TrinoteIconPacksTouched")
     /// A pull couldn't use the server's sync routes (Trilium sync 42+); userInfo: `profileId`, `refusal`
     /// (`SyncLoginRefusal`).
     static let trinoteSyncLoginRefused = Notification.Name("TrinoteSyncLoginRefused")
@@ -65,6 +69,8 @@ extension Notification.Name {
     static let trinoteRemindersChanged = Notification.Name("TrinoteRemindersChanged")
     /// Posted when an offline-created note receives a server id after sync. `userInfo["from"]` / `["to"]` are note ids.
     static let trinoteOfflineNoteIdReplaced = Notification.Name("TrinoteOfflineNoteIdReplaced")
+    /// The body upload queue changed: a flush ran, or the server refused a body (`PendingBodyUploadRefusal`).
+    static let trinotePendingBodyUploadsChanged = Notification.Name("TrinotePendingBodyUploadsChanged")
     /// Posted after Settings changed the Add Note tab's default place or the pinned note, so the tab bar reloads them.
     static let trinoteTabNotePreferencesChanged = Notification.Name("TrinoteTabNotePreferencesChanged")
     /// Posted when the user taps the Notes tab while it is already selected, so the notes tree pops back to itself.

@@ -197,6 +197,11 @@ final class NoteDetailViewModel {
     @ObservationIgnored nonisolated(unsafe) private var appearanceModeObserver: NSObjectProtocol?
     /// A Shortcut added to this note on the server (`.trinoteNoteContentChangedOutside`).
     @ObservationIgnored nonisolated(unsafe) private var outsideChangeObserver: NSObjectProtocol?
+    /// The body upload queue changed (`.trinotePendingBodyUploadsChanged`): re-reads `uploadRefusal`.
+    @ObservationIgnored nonisolated(unsafe) private var pendingUploadsObserver: NSObjectProtocol?
+    /// Why the server refused this note's queued body at the last try; nil when nothing was refused. The note keeps
+    /// the edit and shows this, and the upload is tried again at every sync (issue #48).
+    var uploadRefusal: String?
 
     init(noteId: String, appState: AppState, seedChildSummaries: [ChildNoteSummary]? = nil) {
         self.noteId = noteId
@@ -223,6 +228,13 @@ final class NoteDetailViewModel {
                 await self.refresh(force: true)
             }
         }
+        pendingUploadsObserver = NotificationCenter.default.addObserver(
+            forName: .trinotePendingBodyUploadsChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.refreshUploadRefusal() }
+        }
     }
 
     deinit {
@@ -231,6 +243,9 @@ final class NoteDetailViewModel {
         }
         if let outsideChangeObserver {
             NotificationCenter.default.removeObserver(outsideChangeObserver)
+        }
+        if let pendingUploadsObserver {
+            NotificationCenter.default.removeObserver(pendingUploadsObserver)
         }
     }
 
@@ -244,6 +259,7 @@ final class NoteDetailViewModel {
         noteId = newId
         loadFromCache()
         loadContentFromCache()
+        refreshUploadRefusal()
         // Receiving this notification proves the server accepted the create
         // (see `AppState.flushPendingNoteCreationsIfPossible`), so flip the
         // toolbar's `icloud.slash` indicator off in real time instead of
@@ -772,6 +788,7 @@ final class NoteDetailViewModel {
 
     func loadContent() async {
         let nid = self.noteId
+        refreshUploadRefusal()
         fileNoteOfficePreview = .idle
         fileNoteOutline = []
         officePreviewCacheKey = ""
@@ -813,6 +830,7 @@ final class NoteDetailViewModel {
         self.checkForDraft()
 
         if nid.isOfflineLocalNoteId {
+            showEmptyBodyOfNewNoteIfNeeded(note, loadedNoteId: nid)
             await applyIncludeNoteResolutionIfNeeded()
             return
         }
@@ -863,6 +881,12 @@ final class NoteDetailViewModel {
                     await resyncNoteTitlesWithProtectedSession()
                 }
             }
+            await applyIncludeNoteResolutionIfNeeded()
+            return
+        }
+
+        if let queued = queuedLocalBody() {
+            await showQueuedLocalBody(queued)
             await applyIncludeNoteResolutionIfNeeded()
             return
         }
@@ -1859,22 +1883,26 @@ final class NoteDetailViewModel {
         var fetchedData: Data?
         var fetchedHTML: String?
         var skipApplyingStaleMetaNote = false
-        do {
-            let data = try await client.getNoteContent(nid)
-            fetchedData = data
-            fetchedHTML = String(data: data, encoding: .utf8)
-        } catch {
-            let apiError = APIError.from(error)
-            if case .cancelled = apiError {
-                return
-            }
-            Log.api.error("Note detail refresh: getNoteContent failed — will apply meta only; content may stay stale or empty")
-            if let meta = metaResponse, meta.isProtected, Self.protectedSessionLikelyEnded(error),
-               await !appState.reopenServerProtectedSessionAfterItEnded() {
-                self.appState.protectedSessionActive = false
-                self.needsProtectedSession = true
-                skipApplyingStaleMetaNote = true
-                await resyncNoteTitlesWithProtectedSession()
+        // An edit saved here and still waiting to upload stays on screen; the server's body comes after it lands.
+        let queued = queuedLocalBody()
+        if queued == nil {
+            do {
+                let data = try await client.getNoteContent(nid)
+                fetchedData = data
+                fetchedHTML = String(data: data, encoding: .utf8)
+            } catch {
+                let apiError = APIError.from(error)
+                if case .cancelled = apiError {
+                    return
+                }
+                Log.api.error("Note detail refresh: getNoteContent failed — will apply meta only; content may stay stale or empty")
+                if let meta = metaResponse, meta.isProtected, Self.protectedSessionLikelyEnded(error),
+                   await !appState.reopenServerProtectedSessionAfterItEnded() {
+                    self.appState.protectedSessionActive = false
+                    self.needsProtectedSession = true
+                    skipApplyingStaleMetaNote = true
+                    await resyncNoteTitlesWithProtectedSession()
+                }
             }
         }
 
@@ -1896,6 +1924,10 @@ final class NoteDetailViewModel {
         }
 
         guard let data = fetchedData else {
+            if let queued {
+                await showQueuedLocalBody(queued)
+                await applyIncludeNoteResolutionIfNeeded()
+            }
             await loadChildNotes()
             await loadNotesEditedOnDay()
             return
@@ -2767,9 +2799,10 @@ final class NoteDetailViewModel {
         }
     }
 
-    /// Saves a handwriting note after writing on it: the JSON, queued like every other note body (so it uploads now
-    /// or once the server answers, and a change made elsewhere meanwhile is kept apart), and the picture Trilium
-    /// keeps of the note, which other notes and Trilium's own lists show.
+    /// Saves a handwriting note after writing on it: the JSON and the picture Trilium keeps of the note (which other
+    /// notes and Trilium's own lists show), queued together like every other note body, so they upload now or once
+    /// the server answers, in one save as Trilium's own editor sends them. A picture sent on its own could reach the
+    /// server while the body still waited, which left Trilium a picture of strokes on a blank note (issue #48).
     func saveHandwritingContent(json: String, thumbnailSVG: String) {
         guard let note, note.isHandwriting, let profileId = serverProfileId else { return }
         let nid = noteId
@@ -2777,7 +2810,8 @@ final class NoteDetailViewModel {
         do {
             cacheNoteContentIfAllowed(nid, content: data, profileId: profileId)
             try persistence.upsertPendingNoteBodyUpload(
-                noteId: nid, body: data, mime: note.mime, serverProfileId: profileId, baseUtcDateModified: nil
+                noteId: nid, body: data, mime: note.mime, serverProfileId: profileId, baseUtcDateModified: nil,
+                attachments: thumbnailSVG.isEmpty ? [] : [.handwritingPicture(svg: thumbnailSVG)]
             )
         } catch {
             saveError = error.localizedDescription
@@ -2790,10 +2824,6 @@ final class NoteDetailViewModel {
         serverContentHash = json.hashValue
         Log.api.info("Saved handwriting body locally (queued for sync): \(nid)")
         appState.backgroundSyncPendingChanges()
-        // Best effort, as for a canvas: Trilium makes the picture again the next time the note is written on there.
-        Task { [weak self] in
-            await self?.uploadNotePictureSVG(thumbnailSVG, title: TriliumNotePicture.handwritingTitle)
-        }
     }
 
     /// Saves spreadsheet content (Univer Sheets workbook JSON, wrapped in Trilium's
@@ -2913,8 +2943,8 @@ final class NoteDetailViewModel {
         await uploadNotePictureSVG(svg, title: TriliumNotePicture.canvasTitle)
     }
 
-    /// Uploads or replaces the SVG picture Trilium keeps of the note under `title` (`canvas-export.svg`,
-    /// `handwriting-export.svg`).
+    /// Uploads or replaces the SVG picture Trilium keeps of the note under `title` (`canvas-export.svg`; a handwriting
+    /// note's picture goes up with its body instead).
     private func uploadNotePictureSVG(_ svg: String, title: String) async {
         guard let client else { return }
         let nid = noteId
@@ -3160,7 +3190,7 @@ final class NoteDetailViewModel {
         let trimmed = iconClass?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalized: String? = {
             guard let trimmed, !trimmed.isEmpty, trimmed != "bx bx-empty" else { return nil }
-            return BoxiconsResolver.usableIconClass(from: trimmed) ?? trimmed
+            return IconClassResolver.usableIconClass(from: trimmed) ?? trimmed
         }()
 
         isSaving = true
@@ -6522,6 +6552,63 @@ final class NoteDetailViewModel {
         default:
             return false
         }
+    }
+
+    func refreshUploadRefusal() {
+        guard let profileId = serverProfileId else { return }
+        let refusal = persistence.pendingBodyRefusal(noteId: noteId, serverProfileId: profileId)
+        if uploadRefusal != refusal { uploadRefusal = refusal }
+    }
+
+    /// The refused-upload notice's Try Again: one more pass over the queue now.
+    func retryRefusedUpload() async {
+        await appState.flushPendingLocalChangesIfPossible()
+        refreshUploadRefusal()
+    }
+
+    /// The body saved here that is still waiting to upload. Until it lands it is what the note shows, whatever the
+    /// server holds meanwhile: showing the server's would hide the edit, and a handwriting note showed only the
+    /// strokes drawn elsewhere (issue #48). A real conflict is settled when it uploads.
+    private func queuedLocalBody() -> Data? {
+        guard let profileId = serverProfileId else { return nil }
+        return persistence.readablePendingNoteBody(noteId: noteId, serverProfileId: profileId)
+    }
+
+    private func showQueuedLocalBody(_ data: Data) async {
+        let html = String(data: data, encoding: .utf8)
+        content = data
+        rawContentString = html
+        var display = html
+        if let raw = html, bodyNeedsImageRewrite(raw) {
+            display = await inlineAttachmentImages(in: raw)
+        }
+        contentString = display
+    }
+
+    /// A note made on this device with nothing in it has an empty body, not one still loading: the cache keeps no body
+    /// for it. A handwriting note can't be written on until its body is known (its view waits for it), so a new one
+    /// stayed on "Loading handwriting…" and its edit button did nothing until it was opened again (issue #48).
+    /// `loadedNoteId` is the id the load began with: the server's id may have replaced it since.
+    func showEmptyBodyOfNewNoteIfNeeded(_ note: NoteItem, loadedNoteId: String) {
+        guard loadedNoteId.isOfflineLocalNoteId, note.isHandwriting, contentString == nil, content == nil else { return }
+        content = Data()
+        rawContentString = ""
+        contentString = ""
+    }
+
+    /// An icon pack file note's JSON (Trilium's official packs are file notes, whose body isn't always loaded): what is
+    /// loaded, else the cached body, else the server's.
+    func iconPackManifestText() async -> String? {
+        if let contentString { return contentString }
+        if let content, let text = String(data: content, encoding: .utf8) { return text }
+        if let profileId = serverProfileId,
+           let cached = try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId),
+           !cached.isProtected || appState.protectedSessionActive,
+           let data = cached.readableContent, let text = String(data: data, encoding: .utf8) {
+            return text
+        }
+        guard isOnline, let client, let data = try? await client.getNoteContent(noteId) else { return nil }
+        return String(data: data, encoding: .utf8)
     }
 
     private func loadContentFromCache() {

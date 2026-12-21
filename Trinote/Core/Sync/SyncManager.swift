@@ -422,6 +422,9 @@ final class SyncManager {
         if pull.touchesReminders {
             NotificationCenter.default.post(name: .trinoteRemindersChanged, object: nil, userInfo: ["profileId": profileId])
         }
+        if pull.touchesIconPacks {
+            NotificationCenter.default.post(name: .trinoteIconPacksTouched, object: nil, userInfo: ["profileId": profileId])
+        }
         guard pull.touchesTaskStates else { return }
         NotificationCenter.default.post(name: .trinoteTaskStatesChanged, object: nil, userInfo: ["profileId": profileId])
     }
@@ -739,6 +742,8 @@ final class SyncManager {
         var protectedNoteIds: Set<String> = []
         /// The pull changed a to-do task state definition.
         var touchesTaskStates = false
+        /// The pull changed an icon pack.
+        var touchesIconPacks = false
         /// The pull brought rows of Trilium's notification tables (sync 42+).
         var touchesNotifications = false
         /// The pull changed a reminder label or deleted a note.
@@ -918,6 +923,7 @@ final class SyncManager {
             result.notesToRefreshContent = applied.notesToRefreshContent
             result.protectedNoteIds.formUnion(applied.protectedNoteIds)
             if applied.touchesTaskStates { result.touchesTaskStates = true }
+            if applied.touchesIconPacks { result.touchesIconPacks = true }
             if applied.touchesNotifications { result.touchesNotifications = true }
             if applied.touchesReminders { result.touchesReminders = true }
             for erasedNoteId in applied.erasedNoteIds {

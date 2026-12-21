@@ -510,6 +510,14 @@ actor MockTriliumClient: TriliumClientProtocol {
         if let error = updateNoteContentError { throw error }
     }
 
+    var updateNoteDataCalls: [(noteId: String, content: String, attachments: [NoteDataAttachmentRow])] = []
+
+    func updateNoteData(_ noteId: String, content: String, attachments: [NoteDataAttachmentRow]) async throws {
+        updateNoteDataCalls.append((noteId, content, attachments))
+        if let error = updateNoteContentErrorsByNote[noteId] { throw error }
+        if let error = updateNoteContentError { throw error }
+    }
+
     var uploadNoteFileContentCalls: [(noteId: String, data: Data, filename: String, contentType: String, savesRevision: Bool)] = []
     var uploadNoteFileContentError: Error?
 
@@ -910,7 +918,34 @@ actor MockTriliumClient: TriliumClientProtocol {
         throw APIError.notFound(path)
     }
 
+    /// What `fetchIconPacksFromBootstrap` answers (nil: read the pack notes instead).
+    var iconPackBootstrapResult: Result<[IconPackBootstrapParser.ParsedPack]?, Error> = .success(nil)
+    var iconPackBootstrapCalls = 0
+    var serverAssetResults: [String: Result<Data, Error>] = [:]
+    var serverAssetCalls: [String] = []
+    var attachmentContentCalls: [String] = []
+
+    func setIconPackBootstrapResult(_ result: Result<[IconPackBootstrapParser.ParsedPack]?, Error>) {
+        iconPackBootstrapResult = result
+    }
+
+    func setServerAssetResult(path: String, _ result: Result<Data, Error>) {
+        serverAssetResults[path] = result
+    }
+
+    func fetchIconPacksFromBootstrap() async throws -> [IconPackBootstrapParser.ParsedPack]? {
+        iconPackBootstrapCalls += 1
+        return try iconPackBootstrapResult.get()
+    }
+
+    func getServerAsset(relativePath: String) async throws -> Data {
+        serverAssetCalls.append(relativePath)
+        if let result = serverAssetResults[relativePath] { return try result.get() }
+        throw APIError.notFound(relativePath)
+    }
+
     func getAttachmentContent(_ attachmentId: String) async throws -> Data {
+        attachmentContentCalls.append(attachmentId)
         if let data = attachmentContentById[attachmentId] { return data }
         if let result = attachmentContentResult { return try result.get() }
         return Data("file-content".utf8)

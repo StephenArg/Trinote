@@ -63,7 +63,7 @@ enum NoteIconClassResolver {
         parentNoteProvider: (String) -> ParentNoteContext?,
         templateIconClassProvider: (String) -> String?
     ) -> String? {
-        if let own = BoxiconsResolver.usableIconClass(from: ownIconClass) {
+        if let own = IconClassResolver.usableIconClass(from: ownIconClass) {
             return own
         }
 
@@ -83,7 +83,7 @@ enum NoteIconClassResolver {
 
             if let inherited = parent.attributes.first(where: {
                 $0.type == .label && $0.name == "iconClass" && $0.isInheritable
-            }).flatMap({ BoxiconsResolver.usableIconClass(from: $0.value) }) {
+            }).flatMap({ IconClassResolver.usableIconClass(from: $0.value) }) {
                 return inherited
             }
 

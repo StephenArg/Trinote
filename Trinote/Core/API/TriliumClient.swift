@@ -66,6 +66,9 @@ protocol TriliumClientProtocol: Actor, Sendable {
     func getSubtreeSize(_ noteId: String) async throws -> SubtreeSizeResponse
     func updateNote(_ noteId: String, request: UpdateNoteRequest) async throws -> NoteResponse
     func updateNoteContent(_ noteId: String, content: Data, contentType: String) async throws
+    /// `PUT /api/notes/:id/data` with `attachments`: the body and the attachments that go with it in one save, so the
+    /// server never holds a picture of a body it doesn't have (a handwriting note and `handwriting-export.svg`).
+    func updateNoteData(_ noteId: String, content: String, attachments: [NoteDataAttachmentRow]) async throws
     /// `PUT /api/notes/:id/file`, Trilium's own upload for an image or file note: the bytes as they are, whatever their
     /// MIME says, with the note's mime set to `contentType` and its `#originalFileName` to `filename`. Without
     /// `savesRevision` the server skips the revision it would save first (pointless for a note made a moment ago).
@@ -166,6 +169,13 @@ protocol TriliumClientProtocol: Actor, Sendable {
     func getNoteAttachments(_ noteId: String) async throws -> [AttachmentResponse]
     func getAttachment(_ attachmentId: String) async throws -> AttachmentResponse
     func getAttachmentContent(_ attachmentId: String) async throws -> Data
+    /// The icon packs Trilium (v0.102+) gives its own web client in `GET /bootstrap`, the hidden built-in ones included.
+    /// Nil when that reply has none, or when asking would harm the session (no session cookie, or an SSO hand-off
+    /// session without its OIDC cookie, which v0.105+ would sign out): the caller reads the pack notes instead.
+    func fetchIconPacksFromBootstrap() async throws -> [IconPackBootstrapParser.ParsedPack]?
+    /// A file the server's page refers to by a relative URL (a built-in icon pack's font under `assets/…`), resolved
+    /// against the server's address and kept on its origin.
+    func getServerAsset(relativePath: String) async throws -> Data
     /// Bytes of a file on the server's own origin outside Trilium (e.g. `/media/x.png` served by a reverse proxy),
     /// fetched with this session's cookies and Cloudflare Access headers. `path` is percent-encoded, starts with
     /// `/`, may carry `?query`, and is taken from the origin, not under the base URL's path.
@@ -928,22 +938,88 @@ actor TriliumClient: TriliumClientProtocol {
 
     // MARK: - CSRF token acquisition
 
+    /// `GET /bootstrap`, keeping the cookies it sets (the `_csrf` cookie among them).
+    private func requestBootstrap() async throws -> (Data, HTTPURLResponse) {
+        let url = try Self.makeURL(baseURL: baseURL, path: "/bootstrap", queryParams: nil)
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        applyAccessHeaders(to: &req)
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+
+        TriliumCookieResponseParser.storeCookies(from: http, in: httpCookieStorage)
+        manuallyStoreCsrfCookie(from: http)
+        stripSameSiteFromCookies()
+        return (data, http)
+    }
+
+    func fetchIconPacksFromBootstrap() async throws -> [IconPackBootstrapParser.ParsedPack]? {
+        // Without a session cookie the reply would start an anonymous session; an SSO hand-off session loses its sign-in.
+        guard hasSessionCookie() else { return nil }
+        if skipBootstrapWithoutOIDCSession, !hasOIDCSessionCookie() { return nil }
+        let (data, http) = try await requestBootstrap()
+        guard (200...299).contains(http.statusCode) else {
+            if http.statusCode == 404 { return nil }
+            throw APIError.serverError(statusCode: http.statusCode, message: nil)
+        }
+        // The reply carries the page's CSRF token too; keep header and cookie in step.
+        struct BootstrapResponse: Decodable { let csrfToken: String? }
+        if let token = (try? JSONDecoder().decode(BootstrapResponse.self, from: data))?.csrfToken, !token.isEmpty {
+            csrfToken = token
+        }
+        guard let config = IconPackBootstrapParser.iconConfig(fromBootstrapJSON: data) else { return nil }
+        guard config.needsGlyphStylesheet, let glyphURL = config.glyphCSSURL else {
+            return IconPackBootstrapParser.packs(config: config, glyphCSS: nil, registrySources: nil)
+        }
+        // v0.108+: the glyphs come in a stylesheet of their own, and the icons' search terms from the icon registry,
+        // which is only read when the server has packs besides Boxicons (it lists all of Boxicons too).
+        let glyphCSS = String(decoding: try await getServerAsset(relativePath: glyphURL), as: UTF8.self)
+        var registry: [[String: Any]]?
+        if config.offersPacksOfItsOwn {
+            do {
+                registry = try await iconRegistrySources()
+            } catch {
+                Log.api.warning("Could not read the icon registry, so pack icons are found by name only: \(error.localizedDescription)")
+            }
+        }
+        return IconPackBootstrapParser.packs(config: config, glyphCSS: glyphCSS, registrySources: registry)
+    }
+
+    /// `GET /api/other/icon-registry` (v0.108+): the packs Trilium's icon picker offers, every icon with its terms.
+    private func iconRegistrySources() async throws -> [[String: Any]] {
+        let data = try await getRaw("/api/other/icon-registry", queryParams: nil, csrf: false)
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw APIError.invalidResponse
+        }
+        return json["sources"] as? [[String: Any]] ?? []
+    }
+
+    func getServerAsset(relativePath: String) async throws -> Data {
+        let base = baseURL.absoluteString.hasSuffix("/") ? baseURL : baseURL.appendingPathComponent("")
+        guard !relativePath.hasPrefix("//"),
+              let url = URL(string: relativePath, relativeTo: base)?.absoluteURL,
+              ServerFileImageURLs.isSameOrigin(url, as: baseURL)
+        else { throw APIError.invalidURL }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        applyAccessHeaders(to: &req)
+        let (data, response) = try await session.data(for: req)
+        // Like `getServerFile`: a refusal here says nothing about the Trilium session.
+        guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+        guard (200...299).contains(http.statusCode) else {
+            throw APIError.serverError(statusCode: http.statusCode, message: nil)
+        }
+        return data
+    }
+
     /// v0.102+ serves CSRF via `GET /bootstrap` (JSON with `csrfToken` field).
     /// The response also sets the `_csrf` cookie needed for double-submit.
     private func fetchCsrfFromBootstrap() async -> Bool {
         do {
-            let url = try Self.makeURL(baseURL: baseURL, path: "/bootstrap", queryParams: nil)
-            var req = URLRequest(url: url)
-            req.httpMethod = "GET"
-            req.setValue("application/json", forHTTPHeaderField: "Accept")
-            req.cachePolicy = .reloadIgnoringLocalCacheData
-            applyAccessHeaders(to: &req)
-            let (data, response) = try await session.data(for: req)
-            guard let http = response as? HTTPURLResponse else { return false }
-
-            TriliumCookieResponseParser.storeCookies(from: http, in: httpCookieStorage)
-            manuallyStoreCsrfCookie(from: http)
-            stripSameSiteFromCookies()
+            let (data, http) = try await requestBootstrap()
 
             guard (200...299).contains(http.statusCode) else {
                 Log.auth.debug("fetchCsrfFromBootstrap: status \(http.statusCode), not a v0.102+ server")
@@ -1670,6 +1746,14 @@ actor TriliumClient: TriliumClientProtocol {
         }
         let ext = Self.filenameExtension(forMIME: contentType)
         try await putNoteFile(noteId: noteId, data: content, filename: "content.\(ext)", contentType: contentType, savesRevision: true)
+    }
+
+    func updateNoteData(_ noteId: String, content: String, attachments: [NoteDataAttachmentRow]) async throws {
+        struct Body: Encodable {
+            let content: String
+            let attachments: [NoteDataAttachmentRow]
+        }
+        try await putJSONVoid("/api/notes/\(noteId)/data", body: Body(content: content, attachments: attachments), csrf: true)
     }
 
     func uploadNoteFileContent(noteId: String, data: Data, filename: String, contentType: String, savesRevision: Bool) async throws {

@@ -48,6 +48,11 @@ enum BoxiconsResolver {
 
     private static let quoteTrimSet = CharacterSet(charactersIn: "\"'")
 
+    /// The classes in an `iconClass` value, with stray quotes and spaces gone.
+    static func tokens(from iconClass: String?) -> [String] {
+        sanitizedTokens(from: iconClass)
+    }
+
     private static func sanitizedTokens(from iconClass: String?) -> [String] {
         guard let iconClass else { return [] }
         let trimmed = iconClass

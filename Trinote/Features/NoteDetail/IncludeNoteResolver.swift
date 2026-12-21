@@ -586,7 +586,7 @@ struct IncludeNoteResolver {
             if !includeArchived, attrs.contains(where: { $0.type == "label" && $0.name == "archived" }) { continue }
             let type = NoteType(serverType: note?.noteType ?? "")
             let hasChildren = !(note?.childBranchIds.isEmpty ?? true)
-            let icon = BoxiconsResolver.usableIconClass(from: persistence.cachedEffectiveNoteIconClass(noteId: cid, serverProfileId: profileId))
+            let icon = IconClassResolver.usableIconClass(from: persistence.cachedEffectiveNoteIconClass(noteId: cid, serverProfileId: profileId))
                 ?? CollectionNoteModels.defaultIconClass(type: type, hasChildren: hasChildren)
             var title = note.map {
                 NoteItem.maskedStoredTitle($0.readableTitle, isProtected: $0.isProtected, protectedSessionActive: protectedSessionActive)

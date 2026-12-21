@@ -334,6 +334,15 @@ struct TrinoteShortcuts: AppShortcutsProvider {
             systemImageName: "square.and.pencil"
         )
         AppShortcut(
+            intent: OpenNoteIntent(),
+            phrases: [
+                "Open a note in \(.applicationName)",
+                "Show a \(.applicationName) note",
+            ],
+            shortTitle: LocalizedStringResource("Open Note", comment: "Shortcuts action title"),
+            systemImageName: "doc.text"
+        )
+        AppShortcut(
             intent: OpenTodaysJournalIntent(),
             phrases: [
                 "Open today's journal in \(.applicationName)",

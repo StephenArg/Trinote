@@ -56,7 +56,7 @@ struct NoteItem: Identifiable, Hashable, Sendable {
 
     /// Trilium `#iconClass` label when present on this note (may be empty or `bx bx-empty`).
     var resolvedIconClass: String? {
-        BoxiconsResolver.usableIconClass(from: iconClass)
+        IconClassResolver.usableIconClass(from: iconClass)
     }
 
     var sortableTitle: String { title.lowercased() }

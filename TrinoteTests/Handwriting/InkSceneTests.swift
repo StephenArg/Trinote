@@ -80,13 +80,67 @@ final class InkSceneTests: XCTestCase {
     func testThePictureOfAPagedNoteIsItsFirstSheetWithoutThePaper() throws {
         let scene = InkScene(document: document(Self.line, paper: "grid"), assets: InkAssetStore(), appearance: InkAppearance(isDark: false))
         let svg = scene.thumbnailSVG()
-        XCTAssertTrue(svg.hasPrefix(##"<svg xmlns="http://www.w3.org/2000/svg" width="600" height="849" viewBox="0 0 600 849"><style>@media (prefers-color-scheme: dark) { svg { filter: invert(93%) hue-rotate(180deg); } }</style><image href="data:image/png;base64,"##), String(svg.prefix(260)))
+        XCTAssertTrue(svg.hasPrefix(##"<svg xmlns="http://www.w3.org/2000/svg" width="600" height="849" viewBox="0 0 600 849"><style>@media (prefers-color-scheme: dark) { .handwriting-themed { filter: invert(93%) hue-rotate(180deg); } }</style><image class="handwriting-themed" href="data:image/png;base64,"##), String(svg.prefix(300)))
+        XCTAssertEqual(svg.components(separatedBy: "<image ").count - 1, 1, "ink alone is one layer")
         XCTAssertTrue(svg.hasSuffix(##"" width="600" height="849"/></svg>"##))
         let base64 = try XCTUnwrap(svg.components(separatedBy: "base64,").last?.components(separatedBy: "\"").first)
         let image = try XCTUnwrap(UIImage(data: try XCTUnwrap(Data(base64Encoded: base64))))
         // 600 / 794 of the note: the line from (100, 100) to (400, 100) lies around y = 76.
         XCTAssertGreaterThan(pixel(image, x: 150, y: 76).a, 200, "the ink")
         XCTAssertEqual(pixel(image, x: 150, y: 30).a, 0, "no paper: the picture is see-through where nothing is written")
+    }
+
+    /// The layers of a saved picture, from the bottom up: whether each is darkened in a dark theme, and its pixels.
+    private func layers(of svg: String) throws -> [(themed: Bool, image: UIImage)] {
+        try svg.components(separatedBy: "<image ").dropFirst().map { tag in
+            let base64 = try XCTUnwrap(tag.components(separatedBy: "base64,").last?.components(separatedBy: "\"").first)
+            let image = try XCTUnwrap(UIImage(data: try XCTUnwrap(Data(base64Encoded: base64))))
+            return (tag.hasPrefix(##"class="handwriting-themed" "##), image)
+        }
+    }
+
+    func testPicturesKeepTheirColorsInTheSavedPictureWhileTheInkIsDarkened() throws {
+        let red = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        }
+        let assets = InkAssetStore()
+        assets.setImage(try XCTUnwrap(red.cgImage), attachmentId: "att1")
+        let picture = ##"{"o":"image","id":"i1","at":1795889134672,"url":"api/attachments/att1/image/a.png","x":0,"y":0,"w":300,"h":200}"##
+        // Drawn in a dark theme on purpose: the saved picture is the same in either.
+        let scene = InkScene(document: document(picture + "," + Self.line), assets: assets, appearance: InkAppearance(isDark: true))
+        let svg = scene.thumbnailSVG()
+        XCTAssertTrue(svg.contains(##"<style>@media (prefers-color-scheme: dark) { .handwriting-themed { filter: invert(93%) hue-rotate(180deg); } }</style><image href="data:image/png;base64,"##))
+
+        let layers = try layers(of: svg)
+        XCTAssertEqual(layers.map(\.themed), [false, true], "the pictures under the ink, and only the ink darkened")
+        let pictures = layers[0].image
+        let ink = layers[1].image
+        XCTAssertEqual(pictures.size, ink.size)
+        // 600 / 794 of the note: the picture covers up to (227, 151), the line lies around y = 76 from x = 76.
+        let inPicture = pixel(pictures, x: 40, y: 120)
+        XCTAssertGreaterThan(inPicture.r, 240, "the picture in its own colors")
+        XCTAssertLessThan(inPicture.g, 15)
+        XCTAssertEqual(pixel(pictures, x: 400, y: 120).a, 0, "nothing beside the picture")
+        XCTAssertGreaterThan(pixel(ink, x: 150, y: 76).a, 200, "the ink on its own layer")
+        XCTAssertEqual(pixel(ink, x: 40, y: 120).a, 0, "with no picture in it")
+    }
+
+    func testAPDFPageAndTheInkOnItShareOneDarkenedLayer() throws {
+        let model = InkEditorModel(document: InkDocument(content: ##"{"version":2,"paper":"ruled","objects":[]}"##), assets: InkAssetStore())
+        model.visibleWorldRect = { CGRect(x: 0, y: 0, width: 794, height: 600) }
+        model.addPDF(attachmentId: "pdf1", pageSizes: [CGSize(width: 816, height: 1056)])
+        let source = try XCTUnwrap(model.document.sheets.first?.pdf)
+        let white = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        }
+        model.assets.setPDFPage(try XCTUnwrap(white.cgImage), source: source)
+        model.addStroke(points: [100, 100, 0.5, 200, 100, 0.5, 300, 100, 0.5], hasRealPressure: false)
+
+        let scene = InkScene(document: model.document, assets: model.assets, appearance: InkAppearance(isDark: false))
+        let layers = try layers(of: scene.thumbnailSVG())
+        XCTAssertEqual(layers.map(\.themed), [true], "the page is paper, darkened with the ink on it")
     }
 
     func testAnEmptyCanvasHasAnEmptyPicture() {

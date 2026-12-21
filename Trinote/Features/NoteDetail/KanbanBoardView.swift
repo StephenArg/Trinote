@@ -1118,7 +1118,7 @@ struct KanbanBoardView: View {
 
     @ViewBuilder
     private func columnIcon(_ column: KanbanBoardModels.Column) -> some View {
-        if BoxiconsResolver.isCatalogIcon(column.icon) {
+        if NoteIconView.isRenderable(column.icon) {
             NoteIconView(
                 iconClass: column.icon,
                 fallbackNoteType: .book,

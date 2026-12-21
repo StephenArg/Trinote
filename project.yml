@@ -34,8 +34,8 @@ settings:
     VERSIONING_SYSTEM: apple-generic
     # Source of truth for XcodeGen. Identity Version/Build is applied on the next
     # build (Scripts/sync_project_yml_version.sh writes the values back here).
-    MARKETING_VERSION: "1.25.1"
-    CURRENT_PROJECT_VERSION: "30"
+    MARKETING_VERSION: "1.25.2"
+    CURRENT_PROJECT_VERSION: "31"
 
 packages:
   Highlightr:
@@ -67,6 +67,7 @@ targets:
           - "**/Resources/BoxiconsVendor/**"
           - "**/*.entitlements"
       - path: TrinoteShared
+      - path: TrinoteWidgetShared
       # Folder references: preserve directory structure in the bundle for HTML relative paths.
       - path: Trinote/Resources/vendor
         type: folder
@@ -90,6 +91,9 @@ targets:
     dependencies:
       - package: Highlightr
       - target: TrinoteShare
+        embed: true
+        codeSign: true
+      - target: TrinoteWidgets
         embed: true
         codeSign: true
     preBuildScripts:
@@ -133,6 +137,37 @@ targets:
         GENERATE_INFOPLIST_FILE: false
         ENABLE_USER_SCRIPT_SANDBOXING: false
         CODE_SIGN_ENTITLEMENTS: TrinoteShare/TrinoteShare.entitlements
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "Apple Development"
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@executable_path/../../Frameworks"
+
+  TrinoteWidgets:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: TrinoteWidgets
+        excludes:
+          - "**/*.entitlements"
+          - "Info.plist"
+      - path: TrinoteWidgetShared
+    preBuildScripts:
+      - name: Apply Identity Version
+        script: |
+          bash "${SRCROOT}/Scripts/sync_project_yml_version.sh"
+        basedOnDependencyAnalysis: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.trinote.widgets
+        PRODUCT_NAME: TrinoteWidgets
+        INFOPLIST_FILE: TrinoteWidgets/Info.plist
+        GENERATE_INFOPLIST_FILE: false
+        ENABLE_USER_SCRIPT_SANDBOXING: false
+        CODE_SIGN_ENTITLEMENTS: TrinoteWidgets/TrinoteWidgets.entitlements
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_IDENTITY: "Apple Development"
         SKIP_INSTALL: YES

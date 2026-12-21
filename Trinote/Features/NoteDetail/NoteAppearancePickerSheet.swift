@@ -47,6 +47,8 @@ struct NoteAppearancePickerSheet: View {
                         onSelectIcon(iconClass)
                         dismiss()
                     }
+                    // Room between the Icon/Color tabs and the filter chips.
+                    .padding(.top, 6)
                 case .color:
                     NoteColorPickerContent(currentColorLabel: currentColorLabel) { colorLabel in
                         onSelectColor(colorLabel)
@@ -76,7 +78,7 @@ struct NoteAppearancePickerSheet: View {
     }
 }
 
-/// Picks a Boxicons glyph to insert in text as a Trilium inline icon.
+/// Picks an icon (Boxicons or one of the server's packs) to insert in text as a Trilium inline icon.
 struct InlineIconPickerSheet: View {
     let onPick: (String) -> Void
 
@@ -101,30 +103,59 @@ struct InlineIconPickerSheet: View {
 
 // MARK: - Icon tab
 
-private enum NoteIconPackFilter: String, CaseIterable, Identifiable {
+/// What the icon picker shows: every icon, one Boxicons style, or one of the server's icon packs.
+private enum IconPickerFilter: Hashable {
     case all
-    case regular
+    case outline
     case solid
     case brands
+    case pack(String)
 
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .all: return String(localized: "All", comment: "Icon picker filter")
-        case .regular: return String(localized: "Outline", comment: "Icon picker filter")
-        case .solid: return String(localized: "Solid", comment: "Icon picker filter")
-        case .brands: return String(localized: "Brands", comment: "Icon picker filter")
-        }
-    }
-
-    func matches(_ iconKey: String) -> Bool {
+    func matches(_ icon: PickerIcon) -> Bool {
         switch self {
         case .all: return true
-        case .regular: return iconKey.hasPrefix("bx-")
-        case .solid: return iconKey.hasPrefix("bxs-")
-        case .brands: return iconKey.hasPrefix("bxl-")
+        case .outline: return icon.prefix == IconPackBootstrapParser.bundledPrefix && icon.key.hasPrefix("bx-")
+        case .solid: return icon.prefix == IconPackBootstrapParser.bundledPrefix && icon.key.hasPrefix("bxs-")
+        case .brands: return icon.prefix == IconPackBootstrapParser.bundledPrefix && icon.key.hasPrefix("bxl-")
+        case let .pack(prefix): return icon.prefix == prefix
         }
+    }
+}
+
+/// An icon the picker offers.
+struct PickerIcon: Identifiable, Equatable {
+    let prefix: String
+    let key: String
+    /// The name shown to VoiceOver: a pack icon's first search term, a Boxicons key.
+    let name: String
+    let packTitle: String
+    /// Lowercased: the key and every search term.
+    let searchTerms: [String]
+
+    var iconClass: String { "\(prefix) \(key)" }
+    var id: String { iconClass }
+}
+
+/// Every icon the picker offers (Boxicons, then the server's packs), made once per change of the packs.
+@MainActor
+enum IconPickerCatalog {
+    private static var cache: (revision: Int, icons: [PickerIcon])?
+
+    static func icons(revision: Int) -> [PickerIcon] {
+        if let cache, cache.revision == revision { return cache.icons }
+        let boxiconsTitle = "Boxicons"
+        var icons = BoxiconsCatalog.allIconClasses.map { key in
+            PickerIcon(prefix: IconPackBootstrapParser.bundledPrefix, key: key, name: key, packTitle: boxiconsTitle,
+                       searchTerms: [key.lowercased()])
+        }
+        for pack in IconPackRegistry.shared.pickablePacks {
+            icons += pack.icons.map { icon in
+                PickerIcon(prefix: pack.prefix, key: icon.key, name: icon.name, packTitle: pack.title,
+                           searchTerms: [icon.key.lowercased()] + icon.terms.map { $0.lowercased() })
+            }
+        }
+        cache = (revision, icons)
+        return icons
     }
 }
 
@@ -132,23 +163,36 @@ struct NoteIconPickerContent: View {
     private static let iconsPerRow = 5
     private static let iconCellSize: CGFloat = 58
     private static let gridSpacing: CGFloat = 10
+    /// How old the server's packs may be when the picker opens before they are read again.
+    private static let packRefreshAge: TimeInterval = 60 * 60
 
     let currentIconClass: String?
     let onSelect: (String?) -> Void
 
     @State private var search = ""
-    @State private var packFilter: NoteIconPackFilter = .all
+    @State private var filter: IconPickerFilter = .all
 
-    private var selectedKey: String? {
-        BoxiconsResolver.iconKey(from: currentIconClass)
+    private var packStore: IconPackStore { IconPackStore.shared }
+
+    private var selectedClass: String? {
+        IconClassResolver.usableIconClass(from: currentIconClass)
     }
 
-    private var filteredIcons: [String] {
+    /// The filter in use; a pack that went away shows everything again.
+    private var activeFilter: IconPickerFilter {
+        if case let .pack(prefix) = filter, !packStore.pickablePacks.contains(where: { $0.prefix == prefix }) {
+            return .all
+        }
+        return filter
+    }
+
+    private var filteredIcons: [PickerIcon] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return BoxiconsCatalog.allIconClasses.filter { key in
-            guard packFilter.matches(key) else { return false }
+        let filter = activeFilter
+        return IconPickerCatalog.icons(revision: packStore.revision).filter { icon in
+            guard filter.matches(icon) else { return false }
             if query.isEmpty { return true }
-            return key.lowercased().contains(query)
+            return icon.searchTerms.contains { $0.contains(query) }
         }
     }
 
@@ -158,17 +202,12 @@ struct NoteIconPickerContent: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker(String(localized: "Icon pack", comment: "Icon picker filter"), selection: $packFilter) {
-                ForEach(NoteIconPackFilter.allCases) { filter in
-                    Text(filter.title).tag(filter)
-                }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal)
-            .padding(.bottom, 8)
+            filterChips
+                .padding(.bottom, 8)
 
             ScrollView {
-                if filteredIcons.isEmpty {
+                let icons = filteredIcons
+                if icons.isEmpty {
                     ContentUnavailableView(
                         String(localized: "No Icons", comment: "Icon picker empty"),
                         systemImage: "magnifyingglass",
@@ -177,25 +216,8 @@ struct NoteIconPickerContent: View {
                     .padding(.top, 40)
                 } else {
                     LazyVGrid(columns: columns, spacing: Self.gridSpacing) {
-                        ForEach(filteredIcons, id: \.self) { iconKey in
-                            let iconClass = BoxiconsResolver.triliumIconClass(for: iconKey)
-                            Button {
-                                onSelect(iconClass)
-                            } label: {
-                                NoteIconView(
-                                    iconClass: iconClass,
-                                    fallbackNoteType: .text,
-                                    size: .picker,
-                                    foregroundStyle: selectedKey == iconKey ? Color.accentColor : Color.primary
-                                )
-                                .frame(width: Self.iconCellSize, height: Self.iconCellSize)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .fill(selectedKey == iconKey ? Color.accentColor.opacity(0.15) : Color.clear)
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(iconKey)
+                        ForEach(icons) { icon in
+                            iconCell(icon)
                         }
                     }
                     .padding()
@@ -203,6 +225,90 @@ struct NoteIconPickerContent: View {
             }
         }
         .searchable(text: $search, prompt: String(localized: "Search icons", comment: "Icon picker search"))
+        .task {
+            // Quietly picks up packs added on the server since they were last read.
+            await AppState.current?.refreshIconPacks(maxAge: Self.packRefreshAge)
+        }
+    }
+
+    private var filterChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                IconFilterChip(title: String(localized: "All", comment: "Icon picker filter"), isSelected: activeFilter == .all) {
+                    filter = .all
+                }
+                IconFilterChip(title: String(localized: "Outlined", comment: "Icon picker filter: Boxicons drawn as outlines (not the file outline of headings)"), isSelected: activeFilter == .outline) {
+                    filter = .outline
+                }
+                IconFilterChip(title: String(localized: "Solid", comment: "Icon picker filter"), isSelected: activeFilter == .solid) {
+                    filter = .solid
+                }
+                IconFilterChip(title: String(localized: "Brands", comment: "Icon picker filter"), isSelected: activeFilter == .brands) {
+                    filter = .brands
+                }
+                ForEach(packStore.pickablePacks, id: \.prefix) { pack in
+                    IconFilterChip(title: pack.title, iconClass: pack.definition.iconClass, isSelected: activeFilter == .pack(pack.prefix)) {
+                        filter = .pack(pack.prefix)
+                    }
+                }
+            }
+            .padding(.horizontal)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(String(localized: "Icon pack", comment: "Icon picker filter"))
+    }
+
+    private func iconCell(_ icon: PickerIcon) -> some View {
+        let isSelected = selectedClass == icon.iconClass
+        return Button {
+            onSelect(icon.iconClass)
+        } label: {
+            NoteIconView(
+                iconClass: icon.iconClass,
+                fallbackNoteType: .text,
+                size: .picker,
+                foregroundStyle: isSelected ? Color.accentColor : Color.primary
+            )
+            .frame(width: Self.iconCellSize, height: Self.iconCellSize)
+            .background(
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(isSelected ? Color.accentColor.opacity(0.15) : Color.clear)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(icon.prefix == IconPackBootstrapParser.bundledPrefix ? icon.name : "\(icon.name), \(icon.packTitle)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// One choice in the icon picker's filter row: a quiet capsule, filled in gray when chosen.
+private struct IconFilterChip: View {
+    let title: String
+    var iconClass: String?
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let iconClass, NoteIconView.isRenderable(iconClass) {
+                    NoteIconView(iconClass: iconClass, fallbackNoteType: .text, size: .compact,
+                                 foregroundStyle: isSelected ? .primary : .secondary)
+                        .accessibilityHidden(true)
+                }
+                Text(title)
+                    .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Capsule().fill(isSelected ? Color(.secondarySystemFill) : Color.clear))
+            .overlay(Capsule().strokeBorder(Color(.separator), lineWidth: isSelected ? 0 : 1))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 

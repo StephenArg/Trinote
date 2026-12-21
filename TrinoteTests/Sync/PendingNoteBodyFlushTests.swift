@@ -134,6 +134,115 @@ final class PendingNoteBodyFlushTests: XCTestCase {
         XCTAssertEqual(Set(queuedNoteIds()), ["slow", "next"])
     }
 
+    // MARK: Refused bodies (issue #48)
+
+    func testRefusedUploadDoesNotHoldUpTheNextNoteAndIsRecorded() async throws {
+        try queue("refused", "<p>a</p>")
+        try queue("next", "<p>b</p>")
+        await client.setUpdateNoteContentError(APIError.serverError(statusCode: 413, message: nil), forNote: "refused")
+
+        await appState.flushPendingNoteBodyUploadsIfPossible(assumeSessionIsReady: true)
+
+        let uploaded = await uploadedNoteIds()
+        XCTAssertEqual(uploaded, ["refused", "next"], "the next note goes up anyway")
+        XCTAssertEqual(queuedNoteIds(), ["refused"], "the refused body stays queued")
+        let refusal = try XCTUnwrap(PersistenceManager.shared.pendingBodyRefusal(noteId: "refused", serverProfileId: profileId))
+        XCTAssertTrue(refusal.contains("413"))
+        XCTAssertNil(PersistenceManager.shared.pendingBodyRefusal(noteId: "next", serverProfileId: profileId))
+    }
+
+    func testAProxyAnsweringForADownServerStillStopsTheQueue() async throws {
+        try queue("first", "<p>a</p>")
+        try queue("second", "<p>b</p>")
+        await client.setUpdateNoteContentError(APIError.serverError(statusCode: 502, message: nil), forNote: "first")
+
+        await appState.flushPendingNoteBodyUploadsIfPossible(assumeSessionIsReady: true)
+
+        let uploaded = await uploadedNoteIds()
+        XCTAssertEqual(uploaded, ["first"])
+        XCTAssertNil(PersistenceManager.shared.pendingBodyRefusal(noteId: "first", serverProfileId: profileId))
+    }
+
+    func testSavingAgainClearsTheRefusal() throws {
+        try queue("refused", "<p>a</p>")
+        try PersistenceManager.shared.recordPendingBodyRefusal(noteId: "refused", serverProfileId: profileId, message: "no")
+        XCTAssertEqual(PersistenceManager.shared.pendingBodyRefusal(noteId: "refused", serverProfileId: profileId), "no")
+
+        try queue("refused", "<p>b</p>")
+
+        XCTAssertNil(PersistenceManager.shared.pendingBodyRefusal(noteId: "refused", serverProfileId: profileId))
+    }
+
+    func testRefusalClassification() {
+        XCTAssertTrue(PendingBodyUploadRefusal.isRefusal(.serverError(statusCode: 413, message: nil)))
+        XCTAssertTrue(PendingBodyUploadRefusal.isRefusal(.serverError(statusCode: 500, message: "Note 'x' is not available for change!")))
+        XCTAssertTrue(PendingBodyUploadRefusal.isRefusal(.rejected("no")))
+        XCTAssertFalse(PendingBodyUploadRefusal.isRefusal(.serverError(statusCode: 503, message: nil)))
+        XCTAssertFalse(PendingBodyUploadRefusal.isRefusal(.timeout))
+        XCTAssertFalse(PendingBodyUploadRefusal.isRefusal(.networkUnavailable))
+        XCTAssertFalse(PendingBodyUploadRefusal.isRefusal(.unauthorized))
+        XCTAssertFalse(PendingBodyUploadRefusal.isRefusal(.cancelled))
+    }
+
+    // MARK: Handwriting notes (issue #48)
+
+    func testHandwritingBodyGoesUpWithItsPictureInOneSave() async throws {
+        let json = #"{"version":2,"objects":[{"id":"a","w":3,"p":[10,10,128,1,1,0,1,1,0]}]}"#
+        let picture = NoteDataAttachmentRow.handwritingPicture(svg: "<svg/>")
+        try PersistenceManager.shared.upsertPendingNoteBodyUpload(
+            noteId: "hw", body: Data(json.utf8), mime: TriliumHandwriting.mime, serverProfileId: profileId,
+            attachments: [picture]
+        )
+
+        await appState.flushPendingNoteBodyUploadsIfPossible(assumeSessionIsReady: true)
+
+        let saves = await client.updateNoteDataCalls
+        XCTAssertEqual(saves.count, 1)
+        XCTAssertEqual(saves.first?.noteId, "hw")
+        XCTAssertEqual(saves.first?.content, json)
+        XCTAssertEqual(saves.first?.attachments, [picture])
+        XCTAssertEqual(picture.title, "handwriting-export.svg")
+        XCTAssertEqual(picture.role, "image")
+        let plain = await uploadedNoteIds()
+        XCTAssertTrue(plain.isEmpty, "not sent twice")
+        XCTAssertEqual(queuedNoteIds(), [])
+    }
+
+    func testRowOfANoteMadeOfflineMovesToItsServerIdWithItsPicture() throws {
+        let persistence = PersistenceManager.shared
+        let picture = NoteDataAttachmentRow.handwritingPicture(svg: "<svg/>")
+        try persistence.upsertPendingNoteBodyUpload(
+            noteId: "ol_madeHere", body: Data("{}".utf8), mime: TriliumHandwriting.mime, serverProfileId: profileId,
+            attachments: [picture]
+        )
+        try persistence.cacheNote(
+            from: TestFixtures.noteResponse(id: "serverId", type: "code", mime: TriliumHandwriting.mime),
+            serverProfileId: profileId
+        )
+
+        try persistence.remapLocalNoteIdReferences(from: "ol_madeHere", to: "serverId", serverProfileId: profileId)
+
+        let rows = try persistence.fetchPendingNoteBodyUploads(serverProfileId: profileId)
+        XCTAssertEqual(rows.map(\.noteId), ["serverId"])
+        XCTAssertEqual(rows.first?.readableAttachmentRows, [picture])
+        XCTAssertTrue(persistence.hasPendingNoteBodyUpload(noteId: "serverId", serverProfileId: profileId))
+    }
+
+    func testNewHandwritingNoteMadeHereCanBeWrittenOnAtOnce() {
+        // It used to stay on "Loading handwriting…": its empty body was never known, so its editor couldn't open.
+        let viewModel = NoteDetailViewModel(noteId: "ol_newInk", appState: appState)
+        let note = NoteItem(from: TestFixtures.noteResponse(id: "ol_newInk", type: "code", mime: TriliumHandwriting.mime))
+        XCTAssertNil(viewModel.contentString)
+
+        viewModel.showEmptyBodyOfNewNoteIfNeeded(note, loadedNoteId: "ol_newInk")
+
+        XCTAssertEqual(viewModel.contentString, "")
+        let text = NoteItem(from: TestFixtures.noteResponse(id: "ol_newText"))
+        let textModel = NoteDetailViewModel(noteId: "ol_newText", appState: appState)
+        textModel.showEmptyBodyOfNewNoteIfNeeded(text, loadedNoteId: "ol_newText")
+        XCTAssertNil(textModel.contentString, "only handwriting notes wait for a body this way")
+    }
+
     // MARK: Image and file notes
 
     private func queueBytes(_ noteId: String, _ body: Data, mime: String) throws {

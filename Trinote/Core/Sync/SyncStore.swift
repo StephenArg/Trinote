@@ -217,9 +217,14 @@ actor SyncStore {
     ) throws -> Int {
         defer { releaseContext() }
         let rows = try cache.fetchCachedNotes(ids: bodies.map(\.noteId), serverProfileId: profileId)
+        let waitingToUpload = try notesWithQueuedBodies(profileId: profileId)
         var stored = 0
         for (noteId, data) in bodies {
             guard let row = rows[noteId] else { continue }
+            // An edit made here that hasn't reached the server yet stays what the note shows: the server's body
+            // would replace it on screen while it still waits to upload (issue #48: a handwriting note showed only
+            // the strokes drawn elsewhere). The body is stale by its blob id, so a pull after the upload fetches it.
+            if waitingToUpload.contains(noteId) { continue }
             if let exclusion, exclusion.isNoteExcludedFromCache(noteId: noteId, parentNoteIds: row.parentNoteIds) {
                 continue
             }
@@ -228,6 +233,20 @@ actor SyncStore {
         }
         if modelContext.hasChanges { try modelContext.save() }
         return stored
+    }
+
+    /// Notes with a body saved on this device that is still waiting to upload.
+    private func notesWithQueuedBodies(profileId: String) throws -> Set<String> {
+        let pid = profileId
+        let rows = try modelContext.fetch(FetchDescriptor<PendingNoteBodyUpload>(predicate: #Predicate { $0.serverProfileId == pid }))
+        return Set(rows.map(\.noteId))
+    }
+
+    private func hasQueuedBody(noteId: String, profileId: String) -> Bool {
+        let rowId = "\(profileId):\(noteId)"
+        var descriptor = FetchDescriptor<PendingNoteBodyUpload>(predicate: #Predicate { $0.id == rowId })
+        descriptor.fetchLimit = 1
+        return ((try? modelContext.fetchCount(descriptor)) ?? 0) > 0
     }
 
     // MARK: - Deletions
@@ -292,6 +311,8 @@ actor SyncStore {
         var touchesNotifications = false
         /// The batch changed a reminder label or deleted a note (`ReminderSyncSignal`).
         var touchesReminders = false
+        /// The batch changed an icon pack (`IconPackSyncSignal`), which the app reads separately.
+        var touchesIconPacks = false
     }
 
     /// Applies one pulled batch of entity changes (notes, branches, attributes, blobs, reorderings, erasures) and
@@ -315,9 +336,10 @@ actor SyncStore {
         let blobIndex = Self.indexEntities(pull.blobs, idKey: "blobId")
         let optionIndex = Self.indexEntities(pull.options, idKey: "name")
         let taskStateSignal = TaskStateSyncSignal(knownNoteIds: TaskStateStore.rememberedNoteIds(profileId: profileId))
+        let iconPackSignal = IconPackSyncSignal(profileId: profileId)
 
         for ec in pull.entityChanges {
-            if !result.touchesTaskStates || !result.touchesReminders {
+            if !result.touchesTaskStates || !result.touchesReminders || !result.touchesIconPacks {
                 let row: [String: Any]?
                 switch ec.entityName {
                 case "notes": row = noteIndex[ec.entityId]
@@ -330,6 +352,9 @@ actor SyncStore {
                 }
                 if !result.touchesReminders {
                     result.touchesReminders = ReminderSyncSignal.touches(entityName: ec.entityName, row: row)
+                }
+                if !result.touchesIconPacks {
+                    result.touchesIconPacks = iconPackSignal.touches(entityName: ec.entityName, entityId: ec.entityId, row: row)
                 }
             }
             if SyncPullResponse.notificationEntityNames.contains(ec.entityName) {
@@ -595,7 +620,8 @@ actor SyncStore {
         if let contentStr = d["content"] as? String,
            let data = Data(base64Encoded: contentStr) ?? contentStr.data(using: .utf8),
            let noteId = d["noteId"] as? String,
-           !shouldSuppressIncomingNote(noteId, context: context) {
+           !shouldSuppressIncomingNote(noteId, context: context),
+           !hasQueuedBody(noteId: noteId, profileId: profileId) {
             let note = try? cache.fetchCachedNote(id: noteId, serverProfileId: profileId)
             let mediaAllowed = note.map {
                 context.media.allowsBody(type: $0.noteType, blobId: blobId, skippedBlobId: $0.contentSkippedBlobId)

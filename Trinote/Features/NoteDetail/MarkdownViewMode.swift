@@ -35,9 +35,11 @@ enum MarkdownViewMode: String, CaseIterable, Identifiable {
 struct MarkdownViewModePicker: View {
     @Binding var mode: MarkdownViewMode
     let modes: [MarkdownViewMode]
+    /// What VoiceOver calls the control; "Markdown View" unless given.
+    var label: String?
 
     var body: some View {
-        Picker(String(localized: "Markdown View", comment: "Accessibility: the control that switches how a Markdown note shows"), selection: $mode) {
+        Picker(label ?? String(localized: "Markdown View", comment: "Accessibility: the control that switches how a Markdown note shows"), selection: $mode) {
             ForEach(modes) { mode in
                 Text(mode.title).tag(mode)
             }

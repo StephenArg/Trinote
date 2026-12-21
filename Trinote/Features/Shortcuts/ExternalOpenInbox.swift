@@ -5,6 +5,9 @@ import Foundation
 enum ExternalOpenRequest: Sendable, Equatable {
     case todaysJournal
     case unlockForCapture(UUID)
+    /// A note a widget, the Control Center control or the Open Note action asked for (issue #49), on the server
+    /// `profileId` (empty: the one in use).
+    case note(profileId: String, noteId: String, title: String)
 }
 
 /// What the notes tree opens for a Shortcut: a note to read, a note to edit (one Create Note just made), or why it
@@ -41,6 +44,11 @@ extension AppState {
         switch request {
         case .unlockForCapture(let entryId):
             await startShortcutUnlock(entryId: entryId)
+        case .note(_, let noteId, _) where noteId.isEmpty:
+            // The Open Note control before a note was picked for it: opening Trinote is all it does.
+            return
+        case .note(let noteProfileId, let noteId, let title):
+            await openRequestedNote(profileId: noteProfileId.isEmpty ? profileId : noteProfileId, noteId: noteId, title: title)
         case .todaysJournal:
             // Already synced: open it at once, even while a cold launch is still restoring the session.
             let day = TodaysJournalNote.localISODay(Date())
@@ -58,6 +66,41 @@ extension AppState {
                 pendingExternalOpen = .failed(error.localizedDescription)
             }
         }
+    }
+
+    /// Opens a note a widget or Open Note asked for: on its own server (switching to it first, as Settings does), from
+    /// the notes on this device or, when it isn't one of them, from the server.
+    private func openRequestedNote(profileId: String, noteId: String, title: String) async {
+        let persistence = PersistenceManager.shared
+        if activeProfile?.id != profileId {
+            guard let profile = (try? persistence.fetchServerProfiles())?.first(where: { $0.id == profileId }) else {
+                pendingExternalOpen = .failed(String(
+                    localized: "The server of this note isn't signed in on this device any more.",
+                    comment: "Widget or Open Note: the note's server was removed"
+                ))
+                return
+            }
+            do {
+                try await activateProfile(profile)
+            } catch {
+                pendingExternalOpen = .failed(APIError.from(error).localizedDescription)
+                return
+            }
+        }
+        if let cached = try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId) {
+            let readable = cached.readableTitle
+            pendingExternalOpen = .note(NoteNavItem(noteId: noteId, title: readable.isEmpty ? title : readable))
+            return
+        }
+        await waitForSessionRestore()
+        if isOnline, let client, let found = try? await client.getNote(noteId), !found.isDeleted {
+            pendingExternalOpen = .note(NoteNavItem(noteId: noteId, title: found.title))
+            return
+        }
+        pendingExternalOpen = .failed(String(
+            localized: "This note isn't on this device. It may have been deleted, or it hasn't been downloaded yet.",
+            comment: "Widget or Open Note: the note can't be found"
+        ))
     }
 
     /// The notes tree has opened (or reported) `pendingExternalOpen`.

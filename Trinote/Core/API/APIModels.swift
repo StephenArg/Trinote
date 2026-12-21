@@ -716,6 +716,34 @@ struct CreateAttachmentRequest: Encodable {
     let position: Int?
 }
 
+/// An attachment saved with a note's body in one `PUT /api/notes/:id/data` (its `attachments`), as Trilium's own
+/// editors save a drawing with its picture. The server replaces the note's attachment of the same title, or makes one.
+struct NoteDataAttachmentRow: Codable, Equatable, Sendable {
+    let role: String
+    let mime: String
+    let title: String
+    /// Text as stored (an SVG); the server keeps it as sent.
+    let content: String
+    let position: Int
+
+    /// A handwriting note's picture, as Trilium's `getThumbnailRow` makes it (`handwriting_files.ts`).
+    static func handwritingPicture(svg: String) -> NoteDataAttachmentRow {
+        NoteDataAttachmentRow(
+            role: "image", mime: "image/svg+xml", title: TriliumNotePicture.handwritingTitle, content: svg, position: 0
+        )
+    }
+
+    /// Rows as the upload queue keeps them.
+    static func encoded(_ rows: [NoteDataAttachmentRow]) -> Data? {
+        rows.isEmpty ? nil : try? JSONEncoder().encode(rows)
+    }
+
+    static func decoded(_ data: Data?) -> [NoteDataAttachmentRow] {
+        guard let data, let rows = try? JSONDecoder().decode([NoteDataAttachmentRow].self, from: data) else { return [] }
+        return rows
+    }
+}
+
 /// `GET /api/quick-search?searchString=` (`/api/quick-search/:query` before Trilium 0.107) — the web's quick search.
 /// Trinote uses it for the snippet and breadcrumb Trilium builds per result. Every field is optional: older servers
 /// return fewer of them.

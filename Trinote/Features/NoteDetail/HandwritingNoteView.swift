@@ -99,6 +99,7 @@ struct HandwritingNoteView: View {
                     client: client,
                     // A note made offline isn't on the server yet, so nothing can be attached to it.
                     canUpload: viewModel.isOnline && !note.noteId.isOfflineLocalNoteId,
+                    imageData: { await viewModel.loadImageBytes(routeType: "attachments", entityId: $0) },
                     noteTitle: { viewModel.cachedNoteTitle($0) }
                 ) { json, thumbnailSVG in
                     viewModel.saveHandwritingContent(json: json, thumbnailSVG: thumbnailSVG)

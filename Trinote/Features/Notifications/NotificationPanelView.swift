@@ -585,7 +585,7 @@ struct NotificationIconView: View {
 
     var body: some View {
         Group {
-            if let iconClass, NoteIconView.renderableGlyph(from: iconClass) != nil {
+            if let iconClass, NoteIconView.isRenderable(iconClass) {
                 NoteIconView(iconClass: iconClass, fallbackNoteType: .text, size: .regular, foregroundStyle: tint)
             } else if let noteType {
                 NoteIconView(iconClass: noteIconClass, fallbackNoteType: noteType, size: .regular, foregroundStyle: tint)

@@ -179,7 +179,23 @@
     return null;
   }
 
+  /** A class naming one of the server's icon packs (`bx3 bx-star`) is that pack's icon: its glyph comes from the
+   * pack's stylesheet, never from the bundled Boxicons glyph of the same name. */
+  function namesIconPack(iconClass) {
+    const prefixes = global.__TRINOTE_ICON_PACK_PREFIXES__;
+    if (!prefixes || !prefixes.length) return false;
+    return String(iconClass || "")
+      .trim()
+      .split(/\s+/)
+      .some(function (token) {
+        return token !== "bx" && prefixes.indexOf(token) >= 0;
+      });
+  }
+
   function glyphFromCodepointMap(iconClass) {
+    if (namesIconPack(iconClass)) {
+      return null;
+    }
     const key = iconKeyFromClass(iconClass);
     if (!key) {
       return null;
@@ -289,7 +305,17 @@
     await ensureBoxiconsFont();
     const key = fontFamily + "|" + (content && content.length ? content.charCodeAt(0) : 0);
     if (fontWarmupCache.has(key)) return fontWarmupCache.get(key);
-    const promise = Promise.resolve();
+    let promise = Promise.resolve();
+    // An icon pack's font is only fetched once text uses it; a canvas draws with whatever is loaded, so load it first.
+    const family = String(fontFamily || "").replace(/["']/g, "").trim();
+    if (family && family !== BOXICONS_FAMILY && document.fonts && document.fonts.load) {
+      promise = document.fonts.load("20px " + fontFamily, content || undefined).then(
+        function () {},
+        function (e) {
+          logMarkers("loadIconFont FAILED font=" + fontFamily + " err=" + (e && e.message ? e.message : String(e)));
+        }
+      );
+    }
     fontWarmupCache.set(key, promise);
     return promise;
   }

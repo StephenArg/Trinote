@@ -330,6 +330,12 @@ final class PendingNoteBodyUpload {
     var baseUtcDateModified: String
     /// A protected note's edit, stored encrypted with Trilium's data key (`readableBody` opens it).
     var isEncrypted: Bool = false
+    /// Attachments that go up in the same save as the body (`NoteDataAttachmentRow`s as JSON): a handwriting note's
+    /// picture, so the server never holds a picture of strokes its body lacks (issue #48). Encrypted with the body.
+    @Attribute(.externalStorage) var attachmentRows: Data? = nil
+    /// Why the server refused this body at the last try (`PendingBodyUploadRefusal`); nil when it wasn't. The note
+    /// shows it, and the queue goes on with the next note instead of waiting behind this one.
+    var refusalMessage: String? = nil
 
     init(
         noteId: String,
@@ -657,6 +663,13 @@ extension PendingNoteBodyUpload {
     var readableBody: Data? {
         guard isEncrypted else { return body }
         return ProtectedNotesKey.shared.readableBody(stored: body)
+    }
+
+    /// The attachments that go up with the body; none while a protected note's can't be read.
+    var readableAttachmentRows: [NoteDataAttachmentRow] {
+        guard let attachmentRows else { return [] }
+        guard isEncrypted else { return NoteDataAttachmentRow.decoded(attachmentRows) }
+        return NoteDataAttachmentRow.decoded(ProtectedNotesKey.shared.readableBody(stored: attachmentRows))
     }
 }
 

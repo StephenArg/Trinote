@@ -360,6 +360,13 @@ struct GeoMapEditorView: UIViewRepresentable {
             }
         }
 
+        /// The stylesheet for the icon pack icons the markers and tracks use, added before they are drawn.
+        private static func iconPackStyles(markers: [GeoMapPin], tracks: [GeoMapTrack]) -> String {
+            GeoMapWebViewBoxiconsInjection.iconPackStylesScript(
+                forIconClasses: markers.compactMap(\.iconClass) + tracks.compactMap(\.iconClass)
+            )
+        }
+
         private static func markersFingerprint(_ pins: [GeoMapPin]) -> String {
             pins.map { "\($0.noteId)|\($0.title)|\($0.lat)|\($0.lng)|\($0.markerColorHex)|\($0.iconClass ?? "")" }.sorted().joined(separator: "\u{1e}")
         }
@@ -398,7 +405,7 @@ struct GeoMapEditorView: UIViewRepresentable {
             lastSyncedShapes = shapes
             Log.geoMap.info("[geo-map-debug] redraw pins=\(markers.count) tracks=\(tracks.count) shapes=\(shapes.count)")
             let js = """
-            window.geoMapEditor.loadMarkersData(\(markersJSON));
+            \(Self.iconPackStyles(markers: markers, tracks: tracks))window.geoMapEditor.loadMarkersData(\(markersJSON));
             window.geoMapEditor.loadTracksData(\(tracksJSON));
             window.geoMapEditor.loadShapesData(\(shapesJSON));
             """
@@ -414,7 +421,8 @@ struct GeoMapEditorView: UIViewRepresentable {
                 lastSyncedMarkersFingerprint = markerFP
                 Log.geoMap.info("[geo-map-debug] Swift sync pins → JS count=\(self.latestMarkers.count)")
                 if let markersJSON = Self.markersJSONArray(latestMarkers) {
-                    webView.evaluateJavaScript("window.geoMapEditor.loadMarkersData(\(markersJSON));") { _, error in
+                    let styles = Self.iconPackStyles(markers: latestMarkers, tracks: [])
+                    webView.evaluateJavaScript("\(styles)window.geoMapEditor.loadMarkersData(\(markersJSON));") { _, error in
                         if let error { Log.geoMap.error("geoMapEditor.loadMarkers sync failed: \(error.localizedDescription)") }
                     }
                 }
@@ -424,7 +432,8 @@ struct GeoMapEditorView: UIViewRepresentable {
                 lastSyncedTracksFingerprint = trackFP
                 Log.geoMap.info("[geo-map-debug] Swift sync tracks → JS count=\(self.latestTracks.count)")
                 if let tracksJSON = Self.tracksJSONArray(latestTracks) {
-                    webView.evaluateJavaScript("window.geoMapEditor.loadTracksData(\(tracksJSON));") { _, error in
+                    let styles = Self.iconPackStyles(markers: [], tracks: latestTracks)
+                    webView.evaluateJavaScript("\(styles)window.geoMapEditor.loadTracksData(\(tracksJSON));") { _, error in
                         if let error { Log.geoMap.error("geoMapEditor.loadTracks sync failed: \(error.localizedDescription)") }
                     }
                 }
@@ -502,7 +511,7 @@ struct GeoMapEditorView: UIViewRepresentable {
             }
             let js = """
             window.geoMapEditor.init(\(latestViewportJSON), \(latestSettingsJSON), \(imageJSON));
-            window.geoMapEditor.loadMarkersData(\(markersJSON));
+            \(Self.iconPackStyles(markers: latestMarkers, tracks: latestTracks))window.geoMapEditor.loadMarkersData(\(markersJSON));
             window.geoMapEditor.loadTracksData(\(tracksJSON));
             window.geoMapEditor.loadShapesData(\(shapesJSON));
             """
@@ -565,7 +574,8 @@ struct GeoMapEditorView: UIViewRepresentable {
 
         func loadTracks(_ json: String) {
             guard editorReady, mapReady, let webView else { return }
-            webView.evaluateJavaScript("window.geoMapEditor.loadTracksData(\(json));") { _, error in
+            let styles = Self.iconPackStyles(markers: [], tracks: latestTracks)
+            webView.evaluateJavaScript("\(styles)window.geoMapEditor.loadTracksData(\(json));") { _, error in
                 if let error { Log.geoMap.error("geoMapEditor.loadTracks failed: \(error.localizedDescription)") }
             }
         }

@@ -150,7 +150,7 @@ extension NoteDetailViewModel {
     }
 
     private func collectionChild(from item: NoteItem, hasChildren: Bool, resolver: TriliumLabelResolver) -> CollectionNoteModels.Child {
-        let icon = BoxiconsResolver.usableIconClass(from: effectiveIconClass(for: item))
+        let icon = IconClassResolver.usableIconClass(from: effectiveIconClass(for: item))
             ?? CollectionNoteModels.defaultIconClass(type: item.type, hasChildren: hasChildren)
         let stored = item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? item.noteId : item.title
         return CollectionNoteModels.Child(
@@ -180,7 +180,7 @@ extension NoteDetailViewModel {
 
     /// A child known only from the sub-notes list (its metadata is neither cached nor fetched yet).
     private func collectionChild(fromSummary summary: ChildNoteSummary) -> CollectionNoteModels.Child {
-        let icon = BoxiconsResolver.usableIconClass(from: summary.iconClass)
+        let icon = IconClassResolver.usableIconClass(from: summary.iconClass)
             ?? CollectionNoteModels.defaultIconClass(type: summary.type, hasChildren: summary.childCount > 0)
         return CollectionNoteModels.Child(
             noteId: summary.noteId,

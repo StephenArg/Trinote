@@ -1175,7 +1175,7 @@ final class PersistenceManager {
         let attrs = (try? fetchCachedAttributes(noteId: noteId, serverProfileId: serverProfileId)) ?? []
         let iconClass = attrs.first { $0.name == "iconClass" && $0.type == "label" }?.value
             ?? attrs.first { $0.name == "iconClass" }?.value
-        return BoxiconsResolver.usableIconClass(from: iconClass)
+        return IconClassResolver.usableIconClass(from: iconClass)
     }
 
     /// Effective `#iconClass` including template targets and inheritable labels from ancestors.
@@ -1242,7 +1242,7 @@ final class PersistenceManager {
         let attrs = (try? fetchCachedAttributes(noteId: target, serverProfileId: serverProfileId)) ?? []
         let raw = attrs.first { $0.name == "iconClass" && $0.type == "label" }?.value
             ?? attrs.first { $0.name == "iconClass" }?.value
-        if let usable = BoxiconsResolver.usableIconClass(from: raw) {
+        if let usable = IconClassResolver.usableIconClass(from: raw) {
             return usable
         }
 
@@ -2000,18 +2000,15 @@ final class PersistenceManager {
             )
         )
         if let row = bodyRows.first {
-            let body = row.body
-            let mime = row.mime
-            let baseUtc = row.baseUtcDateModified
-            context.delete(row)
+            // Moved as it is: its body and attachments stay as stored (a protected note's encrypted; queueing them
+            // again would encrypt them twice, or store them unreadable while locked). A row queued before the note
+            // reached the server has no base yet; the server's date of the new note is it.
+            row.noteId = newId
+            row.id = "\(profileId):\(newId)"
+            if row.baseUtcDateModified.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                row.baseUtcDateModified = (try fetchCachedNote(id: newId, serverProfileId: profileId))?.utcDateModified ?? ""
+            }
             try context.save()
-            try upsertPendingNoteBodyUpload(
-                noteId: newId,
-                body: body,
-                mime: mime,
-                serverProfileId: profileId,
-                baseUtcDateModified: baseUtc
-            )
         }
 
         let moveRows = try context.fetch(
@@ -2308,21 +2305,26 @@ final class PersistenceManager {
 
     // MARK: - Offline note body upload queue
 
+    /// - Parameter attachments: What goes up in the same save as `body` (a handwriting note's picture). Each save
+    ///   replaces the row's, as the newest body's picture is the one that matches it.
     func upsertPendingNoteBodyUpload(
         noteId: String,
         body: Data,
         mime: String,
         serverProfileId: String,
-        baseUtcDateModified: String? = nil
+        baseUtcDateModified: String? = nil,
+        attachments: [NoteDataAttachmentRow] = []
     ) throws {
         let rowId = "\(serverProfileId):\(noteId)"
         // A protected note's edit is stored encrypted while protected notes are unlocked (always, after an unlock
         // with the password); it opens again at upload.
         var storedBody = body
+        var storedAttachments = NoteDataAttachmentRow.encoded(attachments)
         var isEncrypted = false
         if (try? fetchCachedNote(id: noteId, serverProfileId: serverProfileId))?.isProtected == true {
             if let encrypted = ProtectedNotesKey.shared.storedBody(readable: body) {
                 storedBody = encrypted
+                storedAttachments = storedAttachments.flatMap { ProtectedNotesKey.shared.storedBody(readable: $0) }
                 isEncrypted = true
             } else {
                 Log.persistence.warning("Protected note \(noteId) edit queued without a key on the phone (unlocked through the server)")
@@ -2333,6 +2335,8 @@ final class PersistenceManager {
         let existingRow = try context.fetch(descriptor).first
         if let existing = existingRow {
             existing.body = storedBody
+            existing.attachmentRows = storedAttachments
+            existing.refusalMessage = nil
             existing.isEncrypted = isEncrypted
             existing.mime = mime
             existing.queuedAt = .now
@@ -2354,6 +2358,7 @@ final class PersistenceManager {
                 baseUtcDateModified: base
             )
             row.isEncrypted = isEncrypted
+            row.attachmentRows = storedAttachments
             context.insert(row)
         }
         try context.save()
@@ -2375,6 +2380,45 @@ final class PersistenceManager {
         var descriptor = FetchDescriptor<PendingNoteBodyUpload>(predicate: #Predicate { $0.id == rowId })
         descriptor.fetchLimit = 1
         return ((try? context.fetchCount(descriptor)) ?? 0) > 0
+    }
+
+    /// The body saved on this device for `noteId` that hasn't reached the server yet, readable (a protected note's only
+    /// while protected notes are unlocked); nil when nothing waits. Until it uploads it is what the note says here,
+    /// whatever the server holds meanwhile.
+    func readablePendingNoteBody(noteId: String, serverProfileId: String) -> Data? {
+        let rowId = "\(serverProfileId):\(noteId)"
+        var descriptor = FetchDescriptor<PendingNoteBodyUpload>(predicate: #Predicate { $0.id == rowId })
+        descriptor.fetchLimit = 1
+        return (try? context.fetch(descriptor).first)?.readableBody
+    }
+
+    /// The newest unprotected cached notes of a server, by `utcDateModified`, for the widget pickers (issue #49).
+    func fetchRecentlyModifiedUnprotectedNotes(serverProfileId: String, limit: Int) throws -> [CachedNote] {
+        let pid = serverProfileId
+        var descriptor = FetchDescriptor<CachedNote>(
+            predicate: #Predicate { $0.serverProfileId == pid && $0.isProtected == false },
+            sortBy: [SortDescriptor(\.utcDateModified, order: .reverse)]
+        )
+        descriptor.fetchLimit = limit
+        return try context.fetch(descriptor)
+    }
+
+    /// Notes the server refused the queued body of (`recordPendingBodyRefusal`), and why.
+    func pendingBodyRefusal(noteId: String, serverProfileId: String) -> String? {
+        let rowId = "\(serverProfileId):\(noteId)"
+        var descriptor = FetchDescriptor<PendingNoteBodyUpload>(predicate: #Predicate { $0.id == rowId })
+        descriptor.fetchLimit = 1
+        return (try? context.fetch(descriptor).first)?.refusalMessage
+    }
+
+    /// Notes why the server refused `noteId`'s queued body. The body stays queued and is tried again at every flush.
+    func recordPendingBodyRefusal(noteId: String, serverProfileId: String, message: String) throws {
+        let rowId = "\(serverProfileId):\(noteId)"
+        var descriptor = FetchDescriptor<PendingNoteBodyUpload>(predicate: #Predicate { $0.id == rowId })
+        descriptor.fetchLimit = 1
+        guard let row = try context.fetch(descriptor).first, row.refusalMessage != message else { return }
+        row.refusalMessage = message
+        try context.save()
     }
 
     func deletePendingNoteBodyUpload(noteId: String, serverProfileId: String) throws {

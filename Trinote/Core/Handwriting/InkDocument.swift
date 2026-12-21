@@ -402,6 +402,12 @@ struct InkDocument {
         return "api/attachments/\(attachmentId)/image/\(name)"
     }
 
+    /// The name at the end of a picture's URL, decoded: "My photo.png" for `api/attachments/{id}/image/My%20photo.png`.
+    static func imageFilename(fromURL url: String) -> String {
+        let last = url.split(separator: "/", omittingEmptySubsequences: false).last.map(String.init) ?? ""
+        return last.removingPercentEncoding ?? last
+    }
+
     /// The attachment of `api/attachments/{id}/open` (Trilium's `PDF_URL_PATTERN`).
     static func pdfAttachmentId(_ url: String) -> String? {
         guard url.range(of: #"^api/attachments/[a-zA-Z0-9_]+/open$"#, options: .regularExpression) != nil else { return nil }
@@ -613,7 +619,12 @@ struct InkDocument {
                 ("p", "[" + InkFormat.encodePoints(stroke.points).map(String.init).joined(separator: ",") + "]"),
             ]
         case .image(let image):
-            changes = Self.rectChanges(image.rect)
+            var imageChanges = Self.rectChanges(image.rect)
+            // A picture cropped or turned is a new attachment; one only moved keeps its URL as written.
+            if case .image(let old) = entries[index].kind, old.url != image.url {
+                imageChanges.append(("url", Self.jsonString(image.url)))
+            }
+            changes = imageChanges
         case .text(let text):
             changes = [
                 ("x", Self.jsonNumber(Self.round(text.x, 10))), ("y", Self.jsonNumber(Self.round(text.y, 10))),

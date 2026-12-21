@@ -7,14 +7,17 @@ import WebKit
 
 /// Writing on a handwriting note, with every tool and option of Trilium's handwriting editor: pen, highlighter, eraser
 /// (whole strokes or parts), select (tap, lasso, move, resize, recolour, duplicate, delete), text boxes, pan; colours
-/// with a custom one, thickness, pressure sensitivity, finger drawing, paper, layout, and pictures, PDFs and other
-/// notes put on the paper. Done saves the note as Trilium does, with the picture of it that Trilium keeps.
+/// with a custom one, thickness, pressure sensitivity, finger drawing, paper, layout, and pictures (cropped and
+/// turned here too), PDFs and other notes put on the paper. Done saves the note as Trilium does, with the picture of
+/// it that Trilium keeps.
 struct HandwritingEditorView: View {
     let title: String
     let noteId: String
     /// Uploads pictures and PDFs; `nil`, or `canUpload` false, while the server is out of reach.
     let client: (any TriliumClientProtocol)?
     let canUpload: Bool
+    /// A picture attachment's file, from the cache or the server, for cropping and turning it.
+    let imageData: (String) async -> Data?
     /// The note's JSON as it is now saved, and its `handwriting-export.svg`.
     let onSave: (_ json: String, _ thumbnailSVG: String) -> Void
 
@@ -30,6 +33,9 @@ struct HandwritingEditorView: View {
     @State private var showCustomSensitivity = false
     @State private var busyMessage: String?
     @State private var failureMessage: String?
+    /// The failure alert's title, when it isn't about adding something.
+    @State private var failureTitle: String?
+    @State private var pictureCrop: PictureCropRequest?
     @Environment(\.dismiss) private var dismiss
 
     /// Holds the writing surface, which knows where the view is.
@@ -40,6 +46,13 @@ struct HandwritingEditorView: View {
     enum FileImportKind: Identifiable {
         case image, pdf
         var id: Self { self }
+    }
+
+    /// A picture opened in the crop screen: the picture `imageId` as it is drawn.
+    struct PictureCropRequest: Identifiable {
+        let id = UUID()
+        let imageId: String
+        let picture: CGImage
     }
 
     /// A text box being written: a new one at `point`, or the box `boxId`.
@@ -58,6 +71,7 @@ struct HandwritingEditorView: View {
         noteId: String,
         client: (any TriliumClientProtocol)?,
         canUpload: Bool,
+        imageData: @escaping (String) async -> Data?,
         noteTitle: @escaping (String) -> String?,
         onSave: @escaping (_ json: String, _ thumbnailSVG: String) -> Void
     ) {
@@ -65,6 +79,7 @@ struct HandwritingEditorView: View {
         self.noteId = noteId
         self.client = client
         self.canUpload = canUpload
+        self.imageData = imageData
         self.onSave = onSave
         let model = InkEditorModel(document: document, assets: assets)
         model.noteTitle = noteTitle
@@ -76,7 +91,12 @@ struct HandwritingEditorView: View {
             canvas
                 .ignoresSafeArea(.container, edges: .horizontal)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    HandwritingToolsBar(model: model, onEditText: editSelectedTextBox)
+                    HandwritingToolsBar(
+                        model: model,
+                        onEditText: editSelectedTextBox,
+                        onRotatePicture: rotateSelectedPicture,
+                        onCropPicture: cropSelectedPicture
+                    )
                 }
                 .overlay(alignment: .topTrailing) { pageCounter }
                 .overlay { busyOverlay }
@@ -136,9 +156,17 @@ struct HandwritingEditorView: View {
             guard case .success(let url) = result else { return }
             Task { await addFile(at: url, isPDF: kind == .pdf) }
         }
+        .fullScreenCover(item: $pictureCrop) { request in
+            HandwritingPictureCropView(picture: request.picture) { edit in
+                Task { await applyPictureEdit(edit, to: request.imageId) }
+            }
+        }
         .alert(
-            String(localized: "Couldn't Add It", comment: "Handwriting editor: a picture or PDF couldn't be added"),
-            isPresented: Binding(get: { failureMessage != nil }, set: { if !$0 { failureMessage = nil } })
+            failureTitle ?? String(localized: "Couldn't Add It", comment: "Handwriting editor: a picture or PDF couldn't be added"),
+            isPresented: Binding(
+                get: { failureMessage != nil },
+                set: { if !$0 { failureMessage = nil; failureTitle = nil } }
+            )
         ) {
             Button(String(localized: "OK", comment: "Dismiss"), role: .cancel) {}
         } message: {
@@ -248,7 +276,8 @@ struct HandwritingEditorView: View {
             return
         }
         let json = model.savedJSON(view: surface.surface?.currentView())
-        // The picture is Trilium's: ink as saved on no paper, which whoever shows it darkens.
+        // The picture is Trilium's: ink as saved on no paper, which whoever shows it darkens, over pictures that keep
+        // their colours.
         let picture = InkScene(document: model.document, assets: model.assets, appearance: InkAppearance(isDark: false))
         onSave(json, picture.thumbnailSVG())
         dismiss()
@@ -357,6 +386,84 @@ struct HandwritingEditorView: View {
         }
     }
 
+    /// Turns the selected picture a quarter turn to the left, as Photos' rotate button does.
+    private func rotateSelectedPicture() {
+        guard let image = model.selectedImage else { return }
+        Task { await applyPictureEdit(InkPictureEdit(quarterTurns: 3), to: image.id) }
+    }
+
+    /// Opens the selected picture in the crop screen.
+    private func cropSelectedPicture() {
+        guard let image = model.selectedImage else { return }
+        guard canUpload, client != nil else {
+            failPictureEdit(Self.pictureEditOffline)
+            return
+        }
+        guard let picture = model.assets.image(attachmentId: image.attachmentId) else {
+            failPictureEdit(String(
+                localized: "The picture is still loading. Try again in a moment.",
+                comment: "Handwriting editor: crop asked for before the picture loaded"
+            ))
+            return
+        }
+        pictureCrop = PictureCropRequest(imageId: image.id, picture: picture)
+    }
+
+    /// Saves the picture `imageId` cropped and turned as a new attachment of the note, from its file where it can
+    /// be read, and puts it in the picture's place.
+    private func applyPictureEdit(_ edit: InkPictureEdit, to imageId: String) async {
+        guard !edit.isUnchanged, busyMessage == nil, let image = model.image(id: imageId) else { return }
+        guard canUpload, let client else {
+            failPictureEdit(Self.pictureEditOffline)
+            return
+        }
+        busyMessage = String(localized: "Saving the picture…", comment: "Handwriting editor: uploading a cropped or turned picture")
+        defer { busyMessage = nil }
+        let original = await imageData(image.attachmentId)
+        let fallback = model.assets.image(attachmentId: image.attachmentId)
+        let name = InkDocument.imageFilename(fromURL: image.url)
+        let maxSide = HandwritingAssetLoader.maxImageSide
+        let rendered = await Task.detached(priority: .userInitiated) {
+            InkPictureEdit.render(edit, originalData: original, fallback: fallback, originalName: name, maxDisplaySide: maxSide)
+        }.value
+        guard let rendered else {
+            failPictureEdit(Self.pictureEditFailed)
+            return
+        }
+        do {
+            let attachmentId = try await client.uploadNoteAttachment(noteId: noteId, data: rendered.file, filename: rendered.filename, contentType: rendered.mime)
+            model.assets.setImage(rendered.picture, attachmentId: attachmentId)
+            model.replaceImage(
+                id: imageId,
+                with: edit,
+                url: InkDocument.imageURL(attachmentId: attachmentId, filename: rendered.filename),
+                attachmentId: attachmentId
+            )
+        } catch {
+            Log.api.error("Failed to save a cropped or turned picture on a handwriting note: \(error)")
+            failPictureEdit(Self.pictureEditFailed)
+        }
+    }
+
+    private func failPictureEdit(_ message: String) {
+        failureTitle = String(localized: "Couldn't Change the Picture", comment: "Handwriting editor: a picture couldn't be cropped or turned")
+        failureMessage = message
+    }
+
+    private static var pictureEditOffline: String {
+        String(
+            localized: "Pictures can be cropped and rotated while the server is reachable.",
+            comment: "Handwriting editor: crop or rotate asked for while offline"
+        )
+    }
+
+    private static var pictureEditFailed: String {
+        String(
+            localized: "The changed picture couldn't be saved on the server. Try again.",
+            comment: "Handwriting editor: a cropped or turned picture couldn't be made or uploaded"
+        )
+    }
+
     /// Uploads a PDF as an attachment of the note and lays its pages under the writing, one per sheet, after the
     /// sheets in use (Trilium's `addPdf`).
     private func addPDF(data: Data, filename: String) async {
@@ -409,24 +516,38 @@ struct HandwritingEditorView: View {
 private struct HandwritingToolsBar: View {
     let model: InkEditorModel
     var onEditText: () -> Void
+    var onRotatePicture: () -> Void
+    var onCropPicture: () -> Void
 
     var body: some View {
         VStack(spacing: 6) {
-            HandwritingToolOptions(model: model, onEditText: onEditText)
+            HandwritingToolOptions(model: model, onEditText: onEditText, onRotatePicture: onRotatePicture, onCropPicture: onCropPicture)
                 .frame(minHeight: 40)
             HStack(spacing: 2) {
                 ForEach(InkEditorModel.Tool.allCases) { tool in
                     Button {
                         model.tool = tool
                     } label: {
-                        Image(systemName: HandwritingToolNames.symbol(for: tool))
-                            .font(.title3)
-                            .frame(maxWidth: 52, minHeight: 40)
-                            .frame(maxWidth: .infinity)
-                            .background(model.tool == tool ? Color.accentColor.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: 9))
+                        // Named under the symbol, so Select is plain to find again.
+                        VStack(spacing: 2) {
+                            Image(systemName: HandwritingToolNames.symbol(for: tool))
+                                .font(.title3)
+                                .frame(height: 24)
+                            Text(HandwritingToolNames.name(of: tool))
+                                .font(.caption2)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.6)
+                        }
+                        .padding(.horizontal, 2)
+                        .frame(minHeight: 44)
+                        .frame(maxWidth: .infinity)
+                        .background(model.tool == tool ? Color.accentColor.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: 9))
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityElement(children: .ignore)
                     .accessibilityLabel(HandwritingToolNames.name(of: tool))
+                    .accessibilityAddTraits(.isButton)
                     .accessibilityAddTraits(model.tool == tool ? .isSelected : [])
                 }
             }
@@ -440,6 +561,8 @@ private struct HandwritingToolsBar: View {
 private struct HandwritingToolOptions: View {
     let model: InkEditorModel
     var onEditText: () -> Void
+    var onRotatePicture: () -> Void
+    var onCropPicture: () -> Void
 
     var body: some View {
         switch model.tool {
@@ -474,7 +597,7 @@ private struct HandwritingToolOptions: View {
             .pickerStyle(.segmented)
             .padding(.horizontal, 16)
         case .select:
-            HandwritingSelectionOptions(model: model, onEditText: onEditText)
+            HandwritingSelectionOptions(model: model, onEditText: onEditText, onRotatePicture: onRotatePicture, onCropPicture: onCropPicture)
         case .text:
             hint(String(localized: "Tap where the text goes, or tap a text box to change it.", comment: "Handwriting editor: the text tool's hint"))
         case .pan:
@@ -494,6 +617,8 @@ private struct HandwritingToolOptions: View {
 private struct HandwritingSelectionOptions: View {
     let model: InkEditorModel
     var onEditText: () -> Void
+    var onRotatePicture: () -> Void
+    var onCropPicture: () -> Void
 
     var body: some View {
         switch model.selection {
@@ -515,6 +640,19 @@ private struct HandwritingSelectionOptions: View {
                     }
                     iconButton(String(localized: "Duplicate", comment: "Handwriting editor: copy the selection"), systemImage: "plus.square.on.square") {
                         model.duplicateSelection()
+                    }
+                    if model.selectedImage != nil {
+                        Divider().frame(height: 28)
+                        iconButton(
+                            String(localized: "Rotate Left", comment: "Handwriting editor: turn the selected picture a quarter turn to the left"),
+                            systemImage: "rotate.left",
+                            action: onRotatePicture
+                        )
+                        iconButton(
+                            String(localized: "Crop and Rotate", comment: "Handwriting editor: crop or turn the selected picture"),
+                            systemImage: "crop.rotate",
+                            action: onCropPicture
+                        )
                     }
                     if let style = model.selectionStyle {
                         Divider().frame(height: 28)
@@ -888,7 +1026,8 @@ enum HandwritingToolNames {
         case .pen: return "pencil.tip"
         case .highlighter: return "highlighter"
         case .eraser: return "eraser"
-        case .select: return "lasso"
+        // The pointer people know for selecting; drawing around things still selects them too.
+        case .select: return "cursorarrow"
         case .text: return "character.textbox"
         case .pan: return "hand.raised"
         }
@@ -955,7 +1094,7 @@ enum HandwritingToolNames {
 @MainActor
 enum HandwritingAssetLoader {
     /// The longest side a picture is kept at: more than a phone shows, less than fills its memory.
-    private static let maxImageSide: CGFloat = 2048
+    static let maxImageSide: CGFloat = 2048
     private static let maxPDFPageSide: CGFloat = 2400
 
     /// Loads what `document` needs and `store` lacks. `imageData` gives an image attachment's bytes, `fileData` any
@@ -967,9 +1106,10 @@ enum HandwritingAssetLoader {
         fileData: (String) async -> Data?
     ) async -> Bool {
         var changed = false
-        for attachmentId in Set(document.images.map(\.attachmentId)) where store.image(attachmentId: attachmentId, isDark: false) == nil {
+        for attachmentId in Set(document.images.map(\.attachmentId)) where store.image(attachmentId: attachmentId) == nil {
             guard let data = await imageData(attachmentId) else { continue }
-            var picture = UIImage(data: data).flatMap { downscaled($0, maxSide: maxImageSide) }
+            // Upright, as a browser draws it: a photo can be stored sideways with its turn noted in its EXIF data.
+            var picture = UIImage(data: data).flatMap { downscaled($0.normalizedToUpOrientation(), maxSide: maxImageSide) }
             // An SVG isn't a picture iOS decodes: a web view draws it once.
             if picture == nil, InkSVGRasterizer.looksLikeSVG(data) {
                 picture = await InkSVGRasterizer.rasterize(data, maxSide: maxImageSide)

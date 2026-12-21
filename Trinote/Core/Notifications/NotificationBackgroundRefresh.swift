@@ -2,8 +2,9 @@ import BackgroundTasks
 import Foundation
 import UIKit
 
-/// Background App Refresh for notifications (at iOS's discretion, asked for every 30 minutes or so): reads the list,
-/// posts banners for new `high` generations, sends answers that waited and sets the coming reminders up again.
+/// Background App Refresh for notifications and note widgets (at iOS's discretion, asked for every 30 minutes or so):
+/// reads the list, posts banners for new `high` generations, sends answers that waited and sets the coming reminders
+/// up again; reads the notes the widgets show again (issue #49).
 enum NotificationBackgroundRefresh {
     static let taskIdentifier = "com.trinote.notifications.refresh"
     static let interval: TimeInterval = 30 * 60
@@ -52,12 +53,25 @@ enum NotificationBackgroundRefresh {
     private static func run() async -> Bool {
         if let appState = AppState.current, !appState.isLoading {
             await appState.refreshNotificationsInBackground()
+            if NoteWidgetPublisher.hasConfiguredWidgets, appState.isAuthenticated, appState.isOnline,
+               let client = appState.client, let profile = appState.activeProfile {
+                await NoteWidgetBackgroundRefresh.refresh(
+                    client: client, profileId: profile.id, serverName: NoteWidgetPublisher.serverName(for: profile)
+                )
+            }
             return true
         }
         // iOS started Trinote for this alone: no window, no app state. The session comes from the stored login.
         do {
             let profileId = try await ShortcutSession.activeProfileId()
             let client = try await ShortcutSession.acquire(profileId: profileId).client
+            // Note widgets first: they work with every Trilium version (issue #49).
+            if NoteWidgetPublisher.hasConfiguredWidgets {
+                let profile = (try? PersistenceManager.shared.fetchServerProfiles())?.first { $0.id == profileId }
+                await NoteWidgetBackgroundRefresh.refresh(
+                    client: client, profileId: profileId, serverName: profile.flatMap(NoteWidgetPublisher.serverName(for:))
+                )
+            }
             if let triliumClient = client as? TriliumClient,
                let info = await triliumClient.lastFetchedAppInfo,
                !TriliumServerCompatibility.usesSyncV42(info) {

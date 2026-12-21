@@ -1316,14 +1316,14 @@ final class TreeViewModel {
 
     private func templateIconClass(for target: String) -> String? {
         if let templateNote = noteCache[target],
-           let icon = BoxiconsResolver.usableIconClass(from: templateNote.iconClass) {
+           let icon = IconClassResolver.usableIconClass(from: templateNote.iconClass) {
             return icon
         }
         if loadedNotesByTitle == nil {
             loadedNotesByTitle = Dictionary(noteCache.values.map { ($0.title.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
         }
         if let match = loadedNotesByTitle?[target.lowercased()],
-           let icon = BoxiconsResolver.usableIconClass(from: match.iconClass) {
+           let icon = IconClassResolver.usableIconClass(from: match.iconClass) {
             return icon
         }
         guard let profileId = serverProfileId else {

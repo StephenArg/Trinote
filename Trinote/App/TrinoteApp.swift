@@ -84,6 +84,12 @@ struct TrinoteApp: App {
     init() {
         // Before any view reads the saved tabs: a device coming from an earlier build gets the new default bar.
         MainTabPreferences.migrateIfNeeded()
+        // Open Note (Shortcuts, the Control Center control) runs in the app; a cold launch picks the note up once
+        // the app has started (issue #49).
+        OpenNoteRouter.handler = { profileId, noteId, title in
+            ExternalOpenInbox.post(.note(profileId: profileId, noteId: noteId, title: title))
+            await AppState.current?.handleExternalOpenRequests()
+        }
     }
 
     private var resolvedColorScheme: ColorScheme? {

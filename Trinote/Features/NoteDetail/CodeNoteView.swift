@@ -46,6 +46,8 @@ struct CodeNoteView: View {
     /// which takes the body's background too). The body then reaches down to the bottom of the screen. Nil keeps the
     /// body as tall as its text.
     var fillReserve: CGFloat?
+    /// Set for an icon pack note (Trilium v0.102+): the JSON gets a Source / Preview switch, the preview a grid of its icons.
+    var iconPack: IconPackNoteInfo?
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var bodyWidth: CGFloat = 0
@@ -55,6 +57,8 @@ struct CodeNoteView: View {
     /// Source, Split or Preview for Markdown notes, remembered across notes. Preview first, since reading is what this
     /// view is for.
     @AppStorage("markdownReadingViewMode") private var markdownModeRaw = MarkdownViewMode.preview.rawValue
+    /// Source or Preview for icon pack notes, remembered across them; the preview first, as in Trilium.
+    @AppStorage("iconPackReadingViewMode") private var iconPackModeRaw = MarkdownViewMode.preview.rawValue
     /// Last markdown we fully converted into `renderedHTML` (for state-change-only skip).
     @State private var lastConvertedMarkdown: String?
     /// The task states `renderedHTML` was converted with.
@@ -76,9 +80,20 @@ struct CodeNoteView: View {
         Binding(get: { markdownMode }, set: { markdownModeRaw = $0.rawValue })
     }
 
+    private static let iconPackModes: [MarkdownViewMode] = [.source, .preview]
+
+    private var iconPackMode: MarkdownViewMode {
+        MarkdownViewMode.stored(iconPackModeRaw, offering: Self.iconPackModes, fallback: .preview)
+    }
+
+    private var iconPackModeBinding: Binding<MarkdownViewMode> {
+        Binding(get: { iconPackMode }, set: { iconPackModeRaw = $0.rawValue })
+    }
+
     /// What the body shows: always the source for code.
     private var shownMode: MarkdownViewMode {
-        isMarkdown ? markdownMode : .source
+        if iconPack != nil { return iconPackMode }
+        return isMarkdown ? markdownMode : .source
     }
 
     /// The body's least height when it fills the screen: the visible space below the controls, less what follows.
@@ -97,20 +112,23 @@ struct CodeNoteView: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 8) {
-                    Button {
-                        showLanguagePicker = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(CodeNoteLanguage.displayTitle(for: mime))
-                                .font(.caption.weight(.medium))
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.caption2.weight(.semibold))
+                    // Only where the language can change (not an icon pack kept as a file note).
+                    if onMimeSelected != nil {
+                        Button {
+                            showLanguagePicker = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(CodeNoteLanguage.displayTitle(for: mime))
+                                    .font(.caption.weight(.medium))
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption2.weight(.semibold))
+                            }
                         }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .accessibilityLabel(String(localized: "Code language", comment: "Accessibility: code note language pill"))
+                        .accessibilityHint(String(localized: "Changes the note’s language", comment: "Accessibility hint for language pill"))
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    .accessibilityLabel(String(localized: "Code language", comment: "Accessibility: code note language pill"))
-                    .accessibilityHint(String(localized: "Changes the note’s language", comment: "Accessibility hint for language pill"))
                     Spacer()
                     if let onRun {
                         Button(action: onRun) {
@@ -134,7 +152,15 @@ struct CodeNoteView: View {
                 .padding(.horizontal)
                 .padding(.vertical, 8)
 
-                if isMarkdown {
+                if iconPack != nil {
+                    MarkdownViewModePicker(
+                        mode: iconPackModeBinding,
+                        modes: Self.iconPackModes,
+                        label: String(localized: "Icon Pack View", comment: "Accessibility: the control that switches an icon pack note between its JSON and its icons")
+                    )
+                    .padding(.horizontal)
+                    .padding(.bottom, 8)
+                } else if isMarkdown {
                     MarkdownViewModePicker(mode: markdownModeBinding, modes: MarkdownViewMode.readingModes)
                         .padding(.horizontal)
                         .padding(.bottom, 8)
@@ -146,9 +172,15 @@ struct CodeNoteView: View {
 
             switch shownMode {
             case .preview:
-                renderedView(findControl: findControl)
-                    .frame(minHeight: bodyFillHeight, alignment: .top)
-                    .background(Color(.secondarySystemGroupedBackground))
+                if let iconPack {
+                    IconPackPreviewView(content: content, info: iconPack)
+                        .frame(minHeight: bodyFillHeight, alignment: .top)
+                        .background(Color(.secondarySystemGroupedBackground))
+                } else {
+                    renderedView(findControl: findControl)
+                        .frame(minHeight: bodyFillHeight, alignment: .top)
+                        .background(Color(.secondarySystemGroupedBackground))
+                }
             case .source:
                 sourceView(findControl: findControl)
             case .split:

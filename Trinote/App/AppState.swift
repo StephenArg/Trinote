@@ -14,6 +14,8 @@ final class AppState {
         didSet {
             if activeProfile?.id != oldValue?.id {
                 taskStates.activate(profileId: activeProfile?.id)
+                observeIconPacksIfNeeded()
+                iconPacks.activate(profileId: activeProfile?.id)
                 // Readable copies of protected notes kept by earlier versions go (once); they come back encrypted.
                 if let profileId = activeProfile?.id {
                     persistence.removeReadableProtectedCopiesIfNeeded(serverProfileId: profileId)
@@ -37,6 +39,7 @@ final class AppState {
                 OfflineSearchIndex.shared.scheduleRefresh(profileId: profileId, minimumInterval: 60)
                 Task { await self.refreshAIConfig() }
                 Task { await self.refreshTaskStates() }
+                Task { await self.refreshIconPacks(maxAge: Self.iconPackRefreshAge) }
                 Task { await self.refreshNotifications() }
             }
         }
@@ -56,6 +59,10 @@ final class AppState {
     private(set) var serverAutoLinkPreviewsEnabled = true
     /// The server's to-do task states and Trinote's tap choice, for the active profile.
     let taskStates = TaskStateStore()
+    /// The active server's icon packs, kept on the device.
+    let iconPacks = IconPackStore.shared
+    @ObservationIgnored private var iconPacksChangedObserver: NSObjectProtocol?
+    @ObservationIgnored private var iconPacksTouchedObserver: NSObjectProtocol?
     /// The active server's notifications (Trilium sync 42+), kept for offline use.
     let notificationCenter = NotificationCenterStore()
     @ObservationIgnored private var notificationCenterConfigured = false
@@ -106,6 +113,8 @@ final class AppState {
     /// Set while a relaunch reopens a session, so it keeps its last activity instead of starting the clock again.
     @ObservationIgnored private var resumedProtectedSessionLastActivity: Date?
     @ObservationIgnored private var protectedNotesSyncedObserver: NSObjectProtocol?
+    /// Notes changed (a sync, a save, an upload): the widgets' copies follow (`observeNotesForWidgets`).
+    @ObservationIgnored var noteWidgetObservers: [NSObjectProtocol] = []
     /// The server's `protectedSessionTimeout` in seconds by server profile id, as read this run (`GET /api/options`).
     private var serverProtectedSessionTimeouts: [String: TimeInterval] = [:]
     /// When Trinote last unlocked, opened, or saved a protected note; nil while no session is active.
@@ -185,7 +194,7 @@ final class AppState {
     /// Bumped to end the running retry loop (a loop only carries on while it holds the current value).
     @ObservationIgnored private var serverRetryGeneration = 0
     @ObservationIgnored private var serverRetryLoopRunning = false
-    @ObservationIgnored private var isInBackground = false
+    @ObservationIgnored private(set) var isInBackground = false
     @ObservationIgnored private var pathCheckDebounce: Task<Void, Never>?
 
     /// Reads the Wi-Fi name and VPN state for servers that have an Internal URL (issue #6); never asked otherwise.
@@ -219,6 +228,7 @@ final class AppState {
         if isAuthenticated {
             Task { await self.refreshAIConfig() }
             Task { await self.refreshTaskStates() }
+            Task { await self.refreshIconPacks(maxAge: Self.iconPackRefreshAge) }
         }
     }
 
@@ -423,7 +433,8 @@ final class AppState {
         // No re-checking a server that can't be reached while in the background; the return to the foreground checks.
         isInBackground = true
         stopServerRetryLoop()
-        if supportsNotifications { NotificationBackgroundRefresh.schedule() }
+        // Note widgets refresh in the background too (issue #49).
+        if supportsNotifications || NoteWidgetPublisher.hasConfiguredWidgets { NotificationBackgroundRefresh.schedule() }
         localTransfer.onBackground()
         syncManager.beginBackgroundTimeExtensionIfNeeded()
         imageCachePrefetcher.beginBackgroundTimeExtensionIfNeeded()
@@ -433,6 +444,8 @@ final class AppState {
             await flushPendingLocalChanges(waitingAtMost: Self.backgroundUploadWaitSeconds)
             endUploadBackgroundTime()
         }
+        // What the app leaves with, edits made offline included, is what the widgets show.
+        await NoteWidgetPublisher.shared.publish(appState: self)
         if protectedSessionActive, ProtectedSessionLockPolicy.current == .serverTimeout {
             // After Server Timeout: the session runs on in the background; `onForegroundResume` catches up on a
             // timeout that passed meanwhile.
@@ -1293,7 +1306,7 @@ final class AppState {
               let profile = activeProfile
         else { return }
         let profileId = profile.id
-        let pending: [(noteId: String, body: Data, mime: String, queuedAt: Date, baseUtcDateModified: String)]
+        let pending: [(noteId: String, body: Data, mime: String, queuedAt: Date, baseUtcDateModified: String, attachments: [NoteDataAttachmentRow])]
         do {
             // Values, read now: another flush can delete these rows while this one waits on the network (the
             // WebSocket handler runs deletions outside the serializer), and a deleted model's attributes can't be read.
@@ -1301,7 +1314,7 @@ final class AppState {
             // until then.
             pending = try persistence.fetchPendingNoteBodyUploads(serverProfileId: profileId)
                 .compactMap { row in
-                    row.readableBody.map { (row.noteId, $0, row.mime, row.queuedAt, row.baseUtcDateModified) }
+                    row.readableBody.map { (row.noteId, $0, row.mime, row.queuedAt, row.baseUtcDateModified, row.readableAttachmentRows) }
                 }
         } catch {
             Log.sync.warning("Failed to read pending body uploads: \(error)")
@@ -1389,7 +1402,7 @@ final class AppState {
                     }
                     if isRealConflict {
                         if fresh.isProtected {
-                            try await client.updateNoteContent(row.noteId, content: rowBody, contentType: row.mime)
+                            try await uploadQueuedBody(client: client, noteId: row.noteId, body: rowBody, mime: row.mime, attachments: row.attachments)
                             Log.sync.warning(
                                 "Offline body conflict for protected note \(row.noteId): applied overwrite (duplicate not supported)."
                             )
@@ -1411,6 +1424,10 @@ final class AppState {
                                 body: rowBody,
                                 isProtected: persistence.isNewNoteProtected(parentNoteId: parentId, serverProfileId: profileId)
                             )
+                            if !row.attachments.isEmpty, let text = String(data: rowBody, encoding: .utf8) {
+                                // The copy gets the picture of its own body.
+                                try? await client.updateNoteData(response.note.noteId, content: text, attachments: row.attachments)
+                            }
                             try? persistence.cacheNoteIfAllowed(from: response.note, serverProfileId: profileId, policy: cacheExclusion)
                             try? persistence.cacheBranchIfAllowed(
                                 from: response.branch,
@@ -1440,7 +1457,7 @@ final class AppState {
                         savesRevision: true
                     )
                 } else {
-                    try await client.updateNoteContent(row.noteId, content: rowBody, contentType: row.mime)
+                    try await uploadQueuedBody(client: client, noteId: row.noteId, body: rowBody, mime: row.mime, attachments: row.attachments)
                 }
                 // Fetch the server's new utcDateModified after our upload so that
                 // (a) the cache is current for future pending rows, and
@@ -1465,15 +1482,42 @@ final class AppState {
                 }
                 Log.sync.info("Flushed offline-edited body for note \(rowNoteId)")
             } catch {
-                if noteMissingOnServer, case .notFound = APIError.from(error) {
+                let apiError = APIError.from(error)
+                if noteMissingOnServer, case .notFound = apiError {
                     // Deleted on the server: the upload can never succeed, and it would hold up every row after it.
                     try? persistence.deletePendingNoteBodyUpload(noteId: rowNoteId, serverProfileId: profileId)
                     Log.sync.warning("Dropped pending body upload for \(rowNoteId): the note no longer exists on the server")
                     continue
                 }
+                if PendingBodyUploadRefusal.isRefusal(apiError) {
+                    // The server's answer about this body: it stays queued and shown on its note, and the rows after
+                    // it go up (one refused row used to hold up every later save, issue #48).
+                    try? persistence.recordPendingBodyRefusal(
+                        noteId: rowNoteId, serverProfileId: profileId, message: PendingBodyUploadRefusal.message(for: apiError)
+                    )
+                    Log.sync.warning("Server refused the pending body for \(rowNoteId); going on with the next: \(error)")
+                    continue
+                }
                 Log.sync.warning("Pending body upload failed for \(rowNoteId): \(error)")
                 break
             }
+        }
+        NotificationCenter.default.post(name: .trinotePendingBodyUploadsChanged, object: nil)
+    }
+
+    /// A queued body as it goes up: with the attachments queued with it (a handwriting note's picture) in one save, as
+    /// Trilium saves them, so the server never holds a picture of strokes its body lacks; alone otherwise.
+    private func uploadQueuedBody(
+        client: any TriliumClientProtocol,
+        noteId: String,
+        body: Data,
+        mime: String,
+        attachments: [NoteDataAttachmentRow]
+    ) async throws {
+        if !attachments.isEmpty, let text = String(data: body, encoding: .utf8) {
+            try await client.updateNoteData(noteId, content: text, attachments: attachments)
+        } else {
+            try await client.updateNoteContent(noteId, content: body, contentType: mime)
         }
     }
 
@@ -1601,6 +1645,7 @@ final class AppState {
             connectionError = error.localizedDescription
         }
         shareImport.checkForPendingPayload()
+        observeNotesForWidgets()
         // After `isLoading` clears: a Shortcut that opened the app may be waiting for a note.
         Task { @MainActor in await self.handleExternalOpenRequests() }
         // …or a notification banner that was tapped.
@@ -1863,6 +1908,7 @@ final class AppState {
                     await self?.refreshServerAppInfo()
                     await self?.refreshAIConfig()
                     await self?.refreshTaskStates()
+                    await self?.refreshIconPacks(maxAge: Self.iconPackRefreshAge)
                     if self?.supportsNotifications == true {
                         self?.notificationCenter.connectionRestarted()
                     }
@@ -1957,6 +2003,46 @@ final class AppState {
             Task { @MainActor in
                 guard let self, profileId == self.activeProfile?.id else { return }
                 await self.refreshTaskStates()
+            }
+        }
+    }
+
+    // MARK: - Icon packs
+
+    /// How old the icon packs read from the server may get before a sign-in or reconnect reads them again. Changes made
+    /// meanwhile arrive through sync (`IconPackSyncSignal`); the reply can be large with a big pack.
+    static let iconPackRefreshAge: TimeInterval = 6 * 60 * 60
+
+    /// Re-reads the server's icon packs, unless the last read is younger than `maxAge`. Offline, the kept ones stay.
+    func refreshIconPacks(maxAge: TimeInterval = 0) async {
+        observeIconPacksIfNeeded()
+        guard let profile = activeProfile else { return }
+        iconPacks.activate(profileId: profile.id)
+        guard isOnline, isAuthenticated, let client else { return }
+        await iconPacks.refresh(client: client, profileId: profile.id, maxAge: maxAge)
+    }
+
+    private func observeIconPacksIfNeeded() {
+        if iconPacksChangedObserver == nil {
+            // Icons resolved before the packs changed are resolved again: the cache's answers, then the tree's rows.
+            iconPacksChangedObserver = NotificationCenter.default.addObserver(
+                forName: .trinoteIconPacksChanged, object: nil, queue: .main
+            ) { _ in
+                Task { @MainActor in
+                    PersistenceManager.shared.invalidateDerivedCaches()
+                    NotificationCenter.default.post(name: .trinoteTreeShouldRefresh, object: nil)
+                }
+            }
+        }
+        if iconPacksTouchedObserver == nil {
+            iconPacksTouchedObserver = NotificationCenter.default.addObserver(
+                forName: .trinoteIconPacksTouched, object: nil, queue: .main
+            ) { [weak self] notification in
+                let profileId = notification.userInfo?["profileId"] as? String
+                Task { @MainActor in
+                    guard let self, profileId == self.activeProfile?.id else { return }
+                    await self.refreshIconPacks()
+                }
             }
         }
     }
@@ -2723,6 +2809,8 @@ final class AppState {
         HoistedNoteStore.remove(profileId: profile.id)
         ProtectedSessionTimeout.forgetServerValue(profileId: profile.id)
         TaskStateStore.forget(profileId: profile.id)
+        IconPackStore.forget(profileId: profile.id)
+        NoteWidgetPublisher.shared.forget(profileId: profile.id)
         do {
             try persistence.clearCache(for: profile.id)
             try persistence.deleteProfile(profile)
@@ -2781,9 +2869,15 @@ final class AppState {
         isAuthenticated = false
     }
 
-    /// Handles `trinote://` URLs opened by the Share Extension or Safari SSO handoff.
+    /// Handles `trinote://` URLs opened by the Share Extension, Safari SSO handoff or a note widget.
     func handleIncomingURL(_ url: URL) {
         if SSOHandoffInbox.deliver(url) { return }
+        // A note widget, tapped (issue #49).
+        if let target = NoteWidgetURL.parse(url) {
+            ExternalOpenInbox.post(.note(profileId: target.profileId, noteId: target.noteId, title: ""))
+            Task { @MainActor in await self.handleExternalOpenRequests() }
+            return
+        }
         shareImport.handleOpenURL(url)
     }
 

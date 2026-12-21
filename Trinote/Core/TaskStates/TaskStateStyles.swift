@@ -227,12 +227,13 @@ enum CSSColorHue {
     ]
 }
 
-/// A Boxicons glyph drawn white into a small PNG `data:` URL, for a checkbox's `background-image`. Cached per icon.
+/// A state's icon (Boxicons or one of the server's icon packs) drawn white into a small PNG `data:` URL, for a
+/// checkbox's `background-image`. Cached per icon until the icon packs change.
 enum TaskStateGlyphImage {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var cache: [String: String?] = [:]
 
-    /// Nil for an icon outside the bundled Boxicons set (a custom icon pack): the box keeps its color, without a glyph.
+    /// Nil for an icon Trinote can't draw (a pack it doesn't have): the box keeps its color, without a glyph.
     static func dataURL(forIconClass iconClass: String) -> String? {
         lock.lock()
         if let cached = cache[iconClass] {
@@ -247,19 +248,25 @@ enum TaskStateGlyphImage {
         return url
     }
 
+    /// Forgets the images: a pack's icons may draw differently now, or at all.
+    static func clearCache() {
+        lock.lock()
+        cache.removeAll()
+        lock.unlock()
+    }
+
     private static func render(_ iconClass: String) -> String? {
-        guard BoxiconsResolver.isCatalogIcon(iconClass),
-              let glyph = BoxiconsResolver.glyphCharacter(from: iconClass),
-              let font = UIFont(name: BoxiconsCatalog.fontPostScriptName, size: 40)
-        else { return nil }
         let side: CGFloat = 40
+        guard let icon = IconClassResolver.resolve(iconClass),
+              let drawing = IconClassResolver.drawingFont(for: icon, size: side)
+        else { return nil }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 2
         format.opaque = false
-        let text = NSAttributedString(string: String(glyph), attributes: [.font: font, .foregroundColor: UIColor.white])
+        let text = NSAttributedString(string: icon.glyph, attributes: [.font: drawing.font, .foregroundColor: UIColor.white])
         let size = text.size()
         let image = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { _ in
-            text.draw(at: CGPoint(x: (side - size.width) / 2, y: (side - size.height) / 2))
+            text.draw(at: CGPoint(x: (side - size.width) / 2, y: (side - size.height) / 2 + drawing.verticalOffset))
         }
         guard let png = image.pngData() else { return nil }
         return "data:image/png;base64,\(png.base64EncodedString())"

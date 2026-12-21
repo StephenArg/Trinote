@@ -293,31 +293,47 @@ final class InkEditorModel {
     // MARK: Selecting
 
     /// Selects what lies under a tap: the topmost stroke within `radius`, else the topmost picture, text box or
-    /// note box. A tap on nothing clears the selection.
+    /// note box. A tap on what is already selected selects the next thing under it, so a picture written on can
+    /// still be selected by itself. A tap on nothing clears the selection.
     func select(at point: CGPoint, radius: CGFloat) {
+        let candidates = selections(at: point, radius: radius)
+        guard !candidates.isEmpty else {
+            setSelection(.none)
+            return
+        }
+        if let current = candidates.firstIndex(of: selection) {
+            setSelection(candidates[(current + 1) % candidates.count])
+        } else {
+            setSelection(candidates[0])
+        }
+    }
+
+    /// What a tap at `point` can select, topmost first: strokes (with their groups), then pictures, text boxes and
+    /// note boxes.
+    private func selections(at point: CGPoint, radius: CGFloat) -> [Selection] {
+        var found: [Selection] = []
+        func add(_ selection: Selection) {
+            if !found.contains(selection) { found.append(selection) }
+        }
         for entry in document.entries.reversed() {
             if case .stroke(let stroke) = entry.kind,
                InkStrokeOutline.strokeHitsSegment(stroke, from: point, to: point, radius: radius) {
-                setSelection(.objects(withGroups([stroke.id])))
-                return
+                add(.objects(withGroups([stroke.id])))
             }
         }
         for entry in document.entries.reversed() {
             switch entry.kind {
             case .text(let text) where (textBoxFrames[text.id] ?? textBoxRect(text)).contains(point):
-                setSelection(.textBox(text.id))
-                return
+                add(.textBox(text.id))
             case .note(let note) where note.rect.contains(point):
-                setSelection(.noteBox(note.id))
-                return
+                add(.noteBox(note.id))
             case .image(let image) where image.rect.contains(point):
-                setSelection(.objects([image.id]))
-                return
+                add(.objects([image.id]))
             default:
                 continue
             }
         }
-        setSelection(.none)
+        return found
     }
 
     /// Selects the strokes and pictures a lasso (flat `x, y` pairs) holds most of.
@@ -614,6 +630,34 @@ final class InkEditorModel {
         tool = .select
         setSelection(.objects([image.id]))
         onChange?(nil)
+    }
+
+    /// The picture with this id, as it is now.
+    func image(id: String) -> InkImage? {
+        guard case .image(let image)? = document.entry(id: id)?.kind else { return nil }
+        return image
+    }
+
+    /// The picture selected on its own, which can be cropped and turned.
+    var selectedImage: InkImage? {
+        guard case .objects(let ids) = selection, ids.count == 1, let id = ids.first else { return nil }
+        return image(id: id)
+    }
+
+    /// Puts the picture with `edit` (uploaded as the attachment `attachmentId` at `url`) in place of the picture `id`,
+    /// in one step to undo. It keeps its id, its place among the others and when it was made, as Trilium keeps them
+    /// for a moved picture, and lies where `edit` puts the picture as it is now. Nothing happens when the picture is
+    /// gone.
+    func replaceImage(id: String, with edit: InkPictureEdit, url: String, attachmentId: String) {
+        guard let index = document.index(ofEntry: id), case .image(var image) = document.entries[index].kind else { return }
+        let dirty = image.rect
+        record()
+        image.url = url
+        image.attachmentId = attachmentId
+        image.rect = edit.worldRect(from: image.rect)
+        document.update(.image(image), at: index)
+        onSelectionChange?()
+        onChange?(dirty.union(image.rect))
     }
 
     /// The PDFs whose pages lie on the note's sheets.

@@ -131,6 +131,30 @@ final class FullSyncTests: XCTestCase {
         XCTAssertEqual(try persistence.fetchCachedNote(id: "c", serverProfileId: profileId)?.contentBlobId, "blob-c2")
     }
 
+    func testABodyChangedOnTheServerDoesNotReplaceAnEditStillWaitingToUpload() async throws {
+        // Issue #48: strokes drawn on the phone vanished from it once the server's copy (drawn elsewhere) was pulled,
+        // while they still waited to upload.
+        try await runFullSync()
+        let edited = Data("<p>edited here</p>".utf8)
+        try persistence.cacheNoteContent("c", content: edited, serverProfileId: profileId, contentBlobId: "blob-c")
+        try persistence.upsertPendingNoteBodyUpload(noteId: "c", body: edited, mime: "text/html", serverProfileId: profileId)
+        await client.setNoteContentResult("c", .success(Data("<p>edited elsewhere</p>".utf8)))
+        await serveTree(cBlobId: "blob-c2")
+
+        try await runFullSync()
+
+        let c = try XCTUnwrap(persistence.fetchCachedNote(id: "c", serverProfileId: profileId))
+        XCTAssertEqual(c.readableContent, edited, "the edit stays until it uploads")
+        XCTAssertNotEqual(c.contentBlobId, "blob-c2", "still stale, so a pull after the upload fetches the server's body")
+
+        try persistence.deletePendingNoteBodyUpload(noteId: "c", serverProfileId: profileId)
+        try await runFullSync()
+        XCTAssertEqual(
+            try persistence.fetchCachedNote(id: "c", serverProfileId: profileId)?.readableContent,
+            Data("<p>edited elsewhere</p>".utf8)
+        )
+    }
+
     func testFirstFullSyncSeedsTheCursorBeforeTheWalkAndLaterOnesPullFromIt() async throws {
         await client.setServerHistory(maxEntityChangeId: 42)
 

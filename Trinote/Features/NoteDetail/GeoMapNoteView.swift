@@ -207,7 +207,7 @@ private struct GeoMapWebView: UIViewRepresentable {
             }
             let js = """
             window.geoMapViewer.init(\(viewportJSON), \(settingsJSON), \(imageJSON));
-            window.geoMapViewer.loadMarkersData(\(markersJSON));
+            \(Self.iconPackStyles(markers: markers, tracks: tracks))window.geoMapViewer.loadMarkersData(\(markersJSON));
             window.geoMapViewer.loadTracksData(\(tracksJSON));
             window.geoMapViewer.loadShapesData(\(shapesJSON));
             """
@@ -236,7 +236,8 @@ private struct GeoMapWebView: UIViewRepresentable {
                 lastMarkersFP = markerFP
                 Log.geoMap.info("[markers] Swift viewer sync pins → JS \(GeoMapBridgeLogging.markersSummary(self.markers))")
                 if let markersJSON = Self.markersJSON(markers) {
-                    webView.evaluateJavaScript("window.geoMapViewer.loadMarkersData(\(markersJSON));")
+                    let styles = Self.iconPackStyles(markers: markers, tracks: [])
+                    webView.evaluateJavaScript("\(styles)window.geoMapViewer.loadMarkersData(\(markersJSON));")
                 }
             }
             let trackFP = Self.tracksFingerprint(tracks)
@@ -244,7 +245,8 @@ private struct GeoMapWebView: UIViewRepresentable {
                 lastTracksFP = trackFP
                 Log.geoMap.info("[markers] Swift viewer sync tracks → JS \(GeoMapBridgeLogging.tracksSummary(self.tracks))")
                 if let tracksJSON = Self.tracksJSON(tracks) {
-                    webView.evaluateJavaScript("window.geoMapViewer.loadTracksData(\(tracksJSON));")
+                    let styles = Self.iconPackStyles(markers: [], tracks: tracks)
+                    webView.evaluateJavaScript("\(styles)window.geoMapViewer.loadTracksData(\(tracksJSON));")
                 }
             }
             if shapes != lastShapes {
@@ -267,6 +269,13 @@ private struct GeoMapWebView: UIViewRepresentable {
                abs(containerBounds.height - lastInvalidateBounds.height) < 0.5 { return }
             lastInvalidateBounds = containerBounds
             webView.evaluateJavaScript("try{window.geoMapViewer.invalidateSize();}catch(e){}")
+        }
+
+        /// The stylesheet for the icon pack icons the markers and tracks use, added before they are drawn.
+        private static func iconPackStyles(markers: [GeoMapPin], tracks: [GeoMapTrack]) -> String {
+            GeoMapWebViewBoxiconsInjection.iconPackStylesScript(
+                forIconClasses: markers.compactMap(\.iconClass) + tracks.compactMap(\.iconClass)
+            )
         }
 
         private static func markersFingerprint(_ pins: [GeoMapPin]) -> String {

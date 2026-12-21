@@ -128,6 +128,28 @@ final class InkEditorModelTests: XCTestCase {
         XCTAssertEqual(model.selection, .objects(Set(ids)))
     }
 
+    func testTappingAgainSelectsThePictureUnderTheWriting() throws {
+        let model = model()
+        model.addImage(url: InkDocument.imageURL(attachmentId: "att1", filename: "a.png"), attachmentId: "att1", naturalSize: CGSize(width: 400, height: 300))
+        let image = try XCTUnwrap(model.document.images.first)
+        let y = Double(image.rect.midY)
+        model.addStroke(points: horizontal(y: y, from: Double(image.rect.minX) + 20, to: Double(image.rect.minX) + 200), hasRealPressure: false)
+        let stroke = try XCTUnwrap(model.document.strokes.first)
+        model.tool = .select
+        let onWriting = CGPoint(x: image.rect.minX + 100, y: image.rect.midY)
+
+        model.select(at: onWriting, radius: 6)
+        XCTAssertEqual(model.selection, .objects([stroke.id]), "the writing is on top")
+        model.select(at: onWriting, radius: 6)
+        XCTAssertEqual(model.selection, .objects([image.id]), "a second tap reaches the picture under it")
+        XCTAssertNotNil(model.selectedImage)
+        model.select(at: onWriting, radius: 6)
+        XCTAssertEqual(model.selection, .objects([stroke.id]), "and a third comes back round")
+
+        model.select(at: CGPoint(x: image.rect.maxX - 10, y: image.rect.maxY - 10), radius: 6)
+        XCTAssertEqual(model.selection, .objects([image.id]), "a tap away from the writing takes the picture at once")
+    }
+
     func testMovingResizingAndRestylingTheSelection() throws {
         let model = model()
         model.addStroke(points: horizontal(y: 100), hasRealPressure: false)

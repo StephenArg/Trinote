@@ -10,6 +10,38 @@ enum GeoMapWebViewBoxiconsInjection {
             userContentController.addUserScript(fontScript)
             Log.geoMap.info("[markers] injected boxicons font into WKWebView")
         }
+        userContentController.addUserScript(makeIconPackUserScript())
+    }
+
+    /// The server's icon pack prefixes (so a marker like `bx3 bx-star` isn't drawn with the bundled Boxicons glyph of
+    /// the same name), and the helper that adds a stylesheet for the packs' icons once.
+    private static func makeIconPackUserScript() -> WKUserScript {
+        let prefixes = IconPackRegistry.shared.prefixes
+        let prefixesJSON = (try? JSONEncoder().encode(prefixes)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+        let source = """
+        window.__TRINOTE_ICON_PACK_PREFIXES__=\(prefixesJSON);
+        window.__trinoteAddIconStyles=function(css){
+          if(!css)return;
+          var added=window.__trinoteAddedIconStyles||(window.__trinoteAddedIconStyles={});
+          if(added[css])return;
+          added[css]=true;
+          var style=document.createElement('style');
+          style.textContent=css;
+          (document.head||document.documentElement).appendChild(style);
+        };
+        """
+        return WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+    }
+
+    /// JavaScript that adds the stylesheet for the pack icons among `iconClasses` (markers and tracks), to run before
+    /// they are drawn; `""` when none is a pack icon.
+    static func iconPackStylesScript(forIconClasses iconClasses: [String]) -> String {
+        let css = TriliumInlineIconStyles.packCSS(forIconClasses: iconClasses)
+        guard !css.isEmpty,
+              let data = try? JSONEncoder().encode(css),
+              let literal = String(data: data, encoding: .utf8)
+        else { return "" }
+        return "try{window.__trinoteAddIconStyles&&window.__trinoteAddIconStyles(\(literal));}catch(e){}\n"
     }
 
     private static func makeCodepointsUserScript() -> WKUserScript? {

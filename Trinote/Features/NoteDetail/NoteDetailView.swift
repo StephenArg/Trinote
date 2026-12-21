@@ -158,6 +158,8 @@ struct NoteDetailView: View {
     @State private var findControl = FindOnPageControl()
     @State private var findDeepLinkConsumed = false
     @State private var noteDetailShareURLSheetItem: NoteDetailShareURLSheetItem?
+    /// The refused-upload notice beside the title (issue #48).
+    @State private var showUploadRefusal = false
     @State private var showMoveParentPicker = false
     @State private var showAppearancePicker = false
     @State private var showNoteTypePicker = false
@@ -1691,6 +1693,9 @@ struct NoteDetailView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
+                        if let vm = viewModel, let refusal = vm.uploadRefusal {
+                            uploadRefusalButton(vm: vm, refusal: refusal)
+                        }
                         Text(principalTitleText)
                             .font(.headline)
                             .lineLimit(1)
@@ -1709,6 +1714,46 @@ struct NoteDetailView: View {
             ShareSheet(items: [item.url])
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
+        }
+    }
+
+    /// Shown while the server refuses this note's saved changes: they stay on the device and go up at every sync.
+    private func uploadRefusalButton(vm: NoteDetailViewModel, refusal: String) -> some View {
+        Button {
+            showUploadRefusal = true
+        } label: {
+            Image(systemName: "exclamationmark.icloud")
+                .font(.caption)
+                .foregroundStyle(.orange)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(String(localized: "Changes not saved on the server", comment: "VoiceOver: note whose saved changes the server refused"))
+        .popover(isPresented: $showUploadRefusal) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(String(localized: "Not Saved on the Server", comment: "Title: the server refused a note's saved changes"))
+                    .font(.headline)
+                Text(String(
+                    localized: "Your changes to this note are kept on this device, but the server refused them. Trinote tries again at every sync.",
+                    comment: "The server refused a note's saved changes"
+                ))
+                .font(.subheadline)
+                Text(refusal)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                HStack {
+                    Spacer()
+                    Button(String(localized: "Try Again", comment: "Retry uploading a note's refused changes")) {
+                        showUploadRefusal = false
+                        Task { await vm.retryRefusedUpload() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(idealWidth: 340, maxWidth: 380)
+            .padding()
+            .presentationCompactAdaptation(.popover)
         }
     }
 
@@ -3072,6 +3117,14 @@ struct NoteDetailView: View {
         return readingClearanceShown(vm, note: note) ? readingClearance : 0
     }
 
+    /// An icon pack note's prefix and how to get its font, for its preview.
+    private func iconPackInfo(for note: NoteItem, vm: NoteDetailViewModel) -> IconPackNoteInfo {
+        let noteId = note.noteId
+        return IconPackNoteInfo(prefix: note.iconPackPrefix) {
+            await appState.iconPacks.previewFont(noteId: noteId, client: appState.isOnline ? vm.client : nil)
+        }
+    }
+
     @ViewBuilder
     private func noteBody(_ vm: NoteDetailViewModel, note: NoteItem, findControl: FindOnPageControl) -> some View {
         if vm.isLoadingContent {
@@ -3183,11 +3236,20 @@ struct NoteDetailView: View {
                 checkboxOnlyRevision: vm.checkboxOnlyContentRevision,
                 runTitle: vm.scriptRunKind == nil ? nil : ScriptRunKind.runTitle(for: note),
                 onRun: vm.scriptRunKind == nil ? nil : { runScript(vm) },
-                fillReserve: codeBodyFillReserve(vm, note: note)
+                fillReserve: codeBodyFillReserve(vm, note: note),
+                iconPack: note.isIconPackNote ? iconPackInfo(for: note, vm: vm) : nil
             ))
         case .image:
             guard let data = vm.content else { return AnyView(EmptyView()) }
             return AnyView(ImageNoteView(data: data, title: uiTitle(for: note)))
+        case .file where note.isIconPackNote:
+            // Trilium's official icon packs are JSON file notes: shown as their icons, like Trilium does.
+            return AnyView(IconPackFileNoteView(
+                mime: note.mime,
+                info: iconPackInfo(for: note, vm: vm),
+                findControl: findControl,
+                loadContent: { await vm.iconPackManifestText() }
+            ))
         case .file:
             return AnyView(FileNoteView(note: note, attachments: vm.attachments, viewModel: vm) { noteId, _ in
                 openLinkedNote(noteId)

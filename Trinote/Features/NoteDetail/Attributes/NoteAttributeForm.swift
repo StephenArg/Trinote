@@ -489,7 +489,8 @@ struct NoteAttributeForm: View {
         case .textarea: return String(localized: "Multi-line Text", comment: "Label type, as in Trilium")
         case .number: return String(localized: "Number", comment: "Label type, as in Trilium")
         case .boolean: return String(localized: "Checkbox", comment: "Label type, as in Trilium")
-        case .select: return String(localized: "Select", comment: "Label type, as in Trilium")
+        // Its own key: "Select" is the verb (the tree, photos and the handwriting tool), this a list to choose from.
+        case .select: return String(localized: "Select (label type)", defaultValue: "Select", comment: "Label type, as in Trilium: a list of values to choose from")
         case .date: return String(localized: "Date", comment: "Label type, as in Trilium")
         case .datetime: return String(localized: "Date & Time", comment: "Label type, as in Trilium")
         case .time: return String(localized: "Time", comment: "Label type, as in Trilium")
