@@ -69,7 +69,7 @@ final class NoteWidgetPublisherTests: XCTestCase {
 
         XCTAssertEqual(copy.state, .content)
         XCTAssertEqual(copy.title, "Shopping")
-        XCTAssertEqual(copy.lines, [NoteWidgetLine(kind: .todo, text: "Milk", isChecked: true)])
+        XCTAssertEqual(copy.lines, [NoteWidgetLine(kind: .todo, text: "Milk", isChecked: true, todoIndex: 0)])
     }
 
     func testCopyShowsAnEditStillWaitingToUpload() throws {

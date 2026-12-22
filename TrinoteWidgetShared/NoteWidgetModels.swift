@@ -40,6 +40,21 @@ struct NoteWidgetLine: Codable, Hashable, Sendable {
     var level: Int = 0
     /// A numbered list item's number ("3."); bullets draw a dot.
     var marker: String?
+    /// A to-do item's place among the note's to-do items, counting from 0 in the order they're written (empty ones
+    /// too): what a tick in the widget changes. Nil for other lines, and in copies written before ticking existed.
+    var todoIndex: Int?
+}
+
+/// A to-do item ticked or unticked in a widget, for the app to write into the note.
+struct NoteWidgetTodoToggle: Codable, Hashable, Sendable {
+    let profileId: String
+    let noteId: String
+    /// The item's `NoteWidgetLine.todoIndex`.
+    let todoIndex: Int
+    /// The item's text as the widget showed it: the item is found by it when the note changed meanwhile.
+    let text: String
+    /// Ticked (true) or unticked.
+    let isChecked: Bool
 }
 
 /// The widgets' kinds, shared by the app (which reloads them) and the extension (which declares them).
@@ -70,6 +85,17 @@ struct NoteWidgetSnapshot: Codable, Hashable, Sendable {
     let state: State
     let lines: [NoteWidgetLine]
     let updatedAt: Date
+
+    /// The copy with `toggle` shown: what the widget draws until the app has written the tick into the note.
+    func applying(_ toggle: NoteWidgetTodoToggle) -> NoteWidgetSnapshot {
+        var lines = self.lines
+        guard let index = lines.firstIndex(where: { $0.todoIndex == toggle.todoIndex }) else { return self }
+        lines[index].isChecked = toggle.isChecked
+        return NoteWidgetSnapshot(
+            noteId: noteId, profileId: profileId, title: title, symbol: symbol, typeLabel: typeLabel, state: state,
+            lines: lines, updatedAt: updatedAt
+        )
+    }
 
     /// The same note and content, whenever it was written: what decides whether the widget must be redrawn.
     func hasSameContent(as other: NoteWidgetSnapshot) -> Bool {

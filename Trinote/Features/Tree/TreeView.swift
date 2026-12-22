@@ -205,6 +205,9 @@ struct TreeView: View {
     @State private var moveNoteError: String?
     /// Opens a note by id and title: tab bar taps, and today's journal note.
     @State private var tabsBarNav: NoteNavItem?
+    /// A note asked for from outside the tree's own rows (a widget, a control, a Shortcut, a shared import), on its
+    /// way: see `presentFromOutside`.
+    @State private var outsideOpenTask: Task<Void, Never>?
     @State private var isOpeningTodaysJournalNote = false
     @State private var todaysJournalNoteError: String?
     /// Mirrors `LastActiveOpenTabStore` for the active profile so the tab bar updates when the store changes.
@@ -1575,6 +1578,11 @@ struct TreeView: View {
         guard showNoteTabsBar else { return }
         guard let profileId = appState.activeProfile?.id else { return }
         if Self.autoRestoreOpenTabHandledForProfileId == profileId { return }
+        // A widget, a control or a Shortcut asked for a note: that note opens, not the last tab on top of it.
+        if ExternalOpenInbox.hasPending || appState.pendingExternalOpen != nil || outsideOpenTask != nil {
+            Self.autoRestoreOpenTabHandledForProfileId = profileId
+            return
+        }
 
         let pm = PersistenceManager.shared
         guard pm.openNoteTabCount(serverProfileId: profileId) > 0 else {
@@ -1868,19 +1876,7 @@ struct TreeView: View {
         }
         // Pop any open note / subtree / tab destination first. Setting `navigateToNoteForEdit`
         // while another destination is already pushed leaves the user on the old note.
-        let hadExistingDestination = navigateToNote != nil
-            || navigateToNoteForEdit != nil
-            || drillDownTarget != nil
-            || tabsBarNav != nil
-        navigateToNote = nil
-        navigateToNoteForEdit = nil
-        drillDownTarget = nil
-        tabsBarNav = nil
-        if hadExistingDestination {
-            DispatchQueue.main.async {
-                navigateToNoteForEdit = target
-            }
-        } else {
+        presentFromOutside {
             navigateToNoteForEdit = target
         }
     }
@@ -1893,20 +1889,43 @@ struct TreeView: View {
             return
         }
         // As with shared imports: pop what's open first, or the user stays on the old note.
-        let hadExistingDestination = navigateToNote != nil
-            || navigateToNoteForEdit != nil
-            || drillDownTarget != nil
-            || tabsBarNav != nil
-        navigateToNote = nil
-        navigateToNoteForEdit = nil
-        drillDownTarget = nil
-        tabsBarNav = nil
-        if hadExistingDestination {
-            DispatchQueue.main.async {
-                tabsBarNav = note
-            }
-        } else {
+        presentFromOutside {
             tabsBarNav = note
+        }
+    }
+
+    /// Pushes a note asked for from outside the tree's own rows once what's open is closed and the screen has
+    /// settled. Such a request arrives while the app comes to the front and the Notes tab is brought forward (a
+    /// widget, a control, a Shortcut), or as a sheet goes away; pushing in that same moment, or one turn after
+    /// popping what was open while that pop still animates, could leave a blank page with no title and no buttons.
+    /// So the app becomes active first, what's open closes without animating, and the push waits for both to land.
+    private func presentFromOutside(_ push: @escaping @MainActor () -> Void) {
+        outsideOpenTask?.cancel()
+        outsideOpenTask = Task { @MainActor in
+            var waited = 0
+            while UIApplication.shared.applicationState != .active, waited < 30 {
+                try? await Task.sleep(for: .milliseconds(100))
+                waited += 1
+            }
+            guard !Task.isCancelled else { return }
+            let hadExistingDestination = navigateToNote != nil
+                || navigateToNoteForEdit != nil
+                || drillDownTarget != nil
+                || tabsBarNav != nil
+            if hadExistingDestination {
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    navigateToNote = nil
+                    navigateToNoteForEdit = nil
+                    drillDownTarget = nil
+                    tabsBarNav = nil
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(hadExistingDestination ? 450 : 150))
+            guard !Task.isCancelled else { return }
+            push()
+            outsideOpenTask = nil
         }
     }
 

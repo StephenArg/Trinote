@@ -67,9 +67,13 @@ struct NoteWidgetStore: Sendable {
         return try? Self.decoder.decode(NoteWidgetSnapshot.self, from: data)
     }
 
-    /// Writes `snapshot` unless the stored one already says the same; returns whether it wrote.
+    /// Writes `snapshot`, with the ticks still waiting to be written into the note shown, unless the stored one
+    /// already says the same; returns whether it wrote.
     @discardableResult
     func writeSnapshot(_ snapshot: NoteWidgetSnapshot) throws -> Bool {
+        let snapshot = readPendingToggles()
+            .filter { $0.profileId == snapshot.profileId && $0.noteId == snapshot.noteId }
+            .reduce(snapshot) { $0.applying($1) }
         if let stored = readSnapshot(profileId: snapshot.profileId, noteId: snapshot.noteId), stored.hasSameContent(as: snapshot) {
             return false
         }
@@ -95,11 +99,84 @@ struct NoteWidgetStore: Sendable {
         try? FileManager.default.removeItem(at: url)
     }
 
+    // MARK: Scrolling
+
+    private var scrollURL: URL? { root?.appendingPathComponent("scroll.json") }
+
+    /// Where a widget's note is scrolled to, by widget size: one note scrolls alike in the widgets of one size.
+    static func scrollKey(profileId: String, noteId: String, family: String) -> String {
+        "\(snapshotFileName(profileId: profileId, noteId: noteId))#\(family)"
+    }
+
+    private func readScrollOffsets() -> [String: Int] {
+        guard let url = scrollURL, let data = try? Data(contentsOf: url),
+              let offsets = try? Self.decoder.decode([String: Int].self, from: data) else { return [:] }
+        return offsets
+    }
+
+    /// The first line shown, 0 at the top.
+    func scrollOffset(key: String) -> Int {
+        readScrollOffsets()[key] ?? 0
+    }
+
+    /// Moves the first line shown by `delta` lines, from the top to `limit` (where the last page starts).
+    func scroll(key: String, by delta: Int, limit: Int) {
+        guard let url = scrollURL else { return }
+        var offsets = readScrollOffsets()
+        let offset = min(max(0, (offsets[key] ?? 0) + delta), max(0, limit))
+        offsets[key] = offset == 0 ? nil : offset
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Self.encoder.encode(offsets).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    // MARK: Ticks waiting for the app
+
+    private var pendingTogglesURL: URL? { root?.appendingPathComponent("pending-toggles.json") }
+
+    /// Ticks the widget took but the app hasn't written into their notes yet, oldest first.
+    func readPendingToggles() -> [NoteWidgetTodoToggle] {
+        guard let url = pendingTogglesURL, let data = try? Data(contentsOf: url),
+              let toggles = try? Self.decoder.decode([NoteWidgetTodoToggle].self, from: data) else { return [] }
+        return toggles
+    }
+
+    private func writePendingToggles(_ toggles: [NoteWidgetTodoToggle]) {
+        guard let url = pendingTogglesURL else { return }
+        if toggles.isEmpty {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Self.encoder.encode(toggles).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    /// Keeps a tick for the app and shows it in the note's copy at once. A later tick of the same item replaces it.
+    func addPendingToggle(_ toggle: NoteWidgetTodoToggle) {
+        var toggles = readPendingToggles().filter {
+            !($0.profileId == toggle.profileId && $0.noteId == toggle.noteId && $0.todoIndex == toggle.todoIndex)
+        }
+        toggles.append(toggle)
+        writePendingToggles(toggles)
+        if let snapshot = readSnapshot(profileId: toggle.profileId, noteId: toggle.noteId) {
+            _ = try? writeSnapshot(snapshot)
+        }
+    }
+
+    /// A tick written into its note. One that a newer tick of the item replaced meanwhile isn't there any more.
+    func removePendingToggle(_ toggle: NoteWidgetTodoToggle) {
+        let toggles = readPendingToggles()
+        let kept = toggles.filter { $0 != toggle }
+        if kept.count != toggles.count { writePendingToggles(kept) }
+    }
+
     /// Everything of a server: when it is signed out or removed, nothing of its notes stays outside the app.
     func removeAll(profileId: String) {
         for key in snapshotKeys() where key.profileId == profileId {
             removeSnapshot(profileId: key.profileId, noteId: key.noteId)
         }
+        let toggles = readPendingToggles()
+        let keptToggles = toggles.filter { $0.profileId != profileId }
+        if keptToggles.count != toggles.count { writePendingToggles(keptToggles) }
         var directory = readDirectory()
         let kept = directory.entries.filter { $0.profileId != profileId }
         if kept.count != directory.entries.count {

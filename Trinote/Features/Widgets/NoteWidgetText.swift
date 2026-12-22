@@ -4,8 +4,8 @@ import Foundation
 /// numbered items, and paragraphs, from a text note's HTML or a Markdown note; a code note's first lines; a
 /// handwriting note's text boxes. Other types have no text to show.
 enum NoteWidgetText {
-    /// More than the largest widget shows; the extension fits what it can.
-    static let maxLines = 30
+    /// The lines a widget can scroll through, a page at a time.
+    static let maxLines = 200
     static let maxLineLength = 200
 
     /// The preview lines, or nil for a note whose type has no text to show.
@@ -31,7 +31,7 @@ enum NoteWidgetText {
     // MARK: HTML
 
     private static let blockTags = "p|div|h[1-6]|li|ul|ol|br|blockquote|pre|tr|table|section|figure|figcaption|hr|aside|details|summary|dd|dt"
-    private static let blockTagPattern = try! NSRegularExpression(
+    static let blockTagPattern = try! NSRegularExpression(
         pattern: "<\\s*(/?)\\s*(\(blockTags))\\b([^>]*)>", options: [.caseInsensitive]
     )
 
@@ -58,6 +58,9 @@ enum NoteWidgetText {
         var level = 0
         /// A to-do item's tick when its checkbox and its text are in blocks of their own (the editor's markup).
         var itemChecked: Bool?
+        /// The to-do items so far, empty ones too (`NoteWidgetTodoEditor` counts them alike), and the current one's place.
+        var todoCount = 0
+        var itemTodoIndex: Int?
 
         func flush() {
             let raw = buffer
@@ -70,7 +73,10 @@ enum NoteWidgetText {
             let text = collapse(NotePlainText.fromHTML(withoutCheckboxes))
             guard !text.isEmpty, lines.count < maxLines else { return }
             let checked = kind == .todo ? (itemChecked ?? false) : nil
-            lines.append(NoteWidgetLine(kind: kind, text: clip(text), isChecked: checked, level: level, marker: marker))
+            lines.append(NoteWidgetLine(
+                kind: kind, text: clip(text), isChecked: checked, level: level, marker: marker,
+                todoIndex: kind == .todo ? itemTodoIndex : nil
+            ))
             if kind == .todo || kind == .bullet {
                 // Later lines of the same item continue it.
                 kind = .paragraph
@@ -105,6 +111,7 @@ enum NoteWidgetText {
             case "li":
                 flush()
                 itemChecked = nil
+                itemTodoIndex = nil
                 if isClosing {
                     kind = .paragraph
                     marker = nil
@@ -117,6 +124,8 @@ enum NoteWidgetText {
                         if list.isTodo {
                             kind = .todo
                             marker = nil
+                            itemTodoIndex = todoCount
+                            todoCount += 1
                         } else {
                             kind = .bullet
                             marker = list.isOrdered ? "\(list.count)." : nil
@@ -149,7 +158,7 @@ enum NoteWidgetText {
 
     // MARK: Markdown
 
-    private static let todoPattern = try! NSRegularExpression(pattern: "^(\\s*)[-*+]\\s+\\[([ xX])\\]\\s+(.*)$")
+    static let todoPattern = try! NSRegularExpression(pattern: "^(\\s*)[-*+]\\s+\\[([ xX])\\]\\s+(.*)$")
     private static let bulletPattern = try! NSRegularExpression(pattern: "^(\\s*)[-*+]\\s+(.*)$")
     private static let numberedPattern = try! NSRegularExpression(pattern: "^(\\s*)(\\d+)[.)]\\s+(.*)$")
     private static let headingPattern = try! NSRegularExpression(pattern: "^#{1,6}\\s+(.*?)\\s*#*\\s*$")
@@ -157,6 +166,7 @@ enum NoteWidgetText {
     static func fromMarkdown(_ markdown: String) -> [NoteWidgetLine] {
         var lines: [NoteWidgetLine] = []
         var inFence = false
+        var todoCount = 0
         for rawLine in MarkdownBlockMarkers.stripping(markdown).components(separatedBy: .newlines) {
             guard lines.count < maxLines else { break }
             if rawLine.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
@@ -173,9 +183,14 @@ enum NoteWidgetText {
             func group(_ match: NSTextCheckingResult, _ index: Int) -> String { ns.substring(with: match.range(at: index)) }
             func indentLevel(_ indent: String) -> Int { indent.replacingOccurrences(of: "\t", with: "  ").count / 2 }
             if let match = todoPattern.firstMatch(in: rawLine, range: range) {
+                let todoIndex = todoCount
+                todoCount += 1
                 let text = inline(group(match, 3))
                 guard !text.isEmpty else { continue }
-                lines.append(NoteWidgetLine(kind: .todo, text: clip(text), isChecked: group(match, 2) != " ", level: indentLevel(group(match, 1))))
+                lines.append(NoteWidgetLine(
+                    kind: .todo, text: clip(text), isChecked: group(match, 2) != " ", level: indentLevel(group(match, 1)),
+                    todoIndex: todoIndex
+                ))
             } else if let match = headingPattern.firstMatch(in: rawLine, range: range) {
                 let text = inline(group(match, 1))
                 if !text.isEmpty { lines.append(NoteWidgetLine(kind: .heading, text: clip(text))) }
@@ -196,7 +211,7 @@ enum NoteWidgetText {
     }
 
     /// Markdown's inline marks taken out: links show their text, emphasis and code marks go.
-    private static func inline(_ text: String) -> String {
+    static func inline(_ text: String) -> String {
         var result = text.replacingOccurrences(of: "!?\\[([^\\]]*)\\]\\([^)]*\\)", with: "$1", options: .regularExpression)
         for mark in ["**", "__", "~~", "`"] {
             result = result.replacingOccurrences(of: mark, with: "")
@@ -217,12 +232,12 @@ enum NoteWidgetText {
         return lines
     }
 
-    private static func collapse(_ text: String) -> String {
+    static func collapse(_ text: String) -> String {
         text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static func clip(_ text: String) -> String {
+    static func clip(_ text: String) -> String {
         text.count > maxLineLength ? String(text.prefix(maxLineLength - 1)) + "…" : text
     }
 }

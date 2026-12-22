@@ -28,6 +28,9 @@ enum ExternalOpenInbox {
         pending = request
     }
 
+    /// Whether a request waits: a cold launch from a widget doesn't restore the last open tab over it.
+    static var hasPending: Bool { pending != nil }
+
     static func take() -> ExternalOpenRequest? {
         defer { pending = nil }
         return pending

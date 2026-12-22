@@ -90,6 +90,10 @@ struct TrinoteApp: App {
             ExternalOpenInbox.post(.note(profileId: profileId, noteId: noteId, title: title))
             await AppState.current?.handleExternalOpenRequests()
         }
+        // A to-do item ticked in a widget: iOS runs the tick here, starting Trinote in the background when needed.
+        NoteWidgetTodoRouter.handler = { toggle in
+            NoteWidgetTodoSync.receive(toggle)
+        }
     }
 
     private var resolvedColorScheme: ColorScheme? {

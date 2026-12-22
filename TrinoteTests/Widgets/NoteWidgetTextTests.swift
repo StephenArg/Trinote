@@ -17,8 +17,8 @@ final class NoteWidgetTextTests: XCTestCase {
         """)
         XCTAssertEqual(lines, [
             NoteWidgetLine(kind: .heading, text: "Groceries"),
-            NoteWidgetLine(kind: .todo, text: "Milk", isChecked: true),
-            NoteWidgetLine(kind: .todo, text: "Bread & butter", isChecked: false),
+            NoteWidgetLine(kind: .todo, text: "Milk", isChecked: true, todoIndex: 0),
+            NoteWidgetLine(kind: .todo, text: "Bread & butter", isChecked: false, todoIndex: 1),
         ])
     }
 
@@ -44,7 +44,7 @@ final class NoteWidgetTextTests: XCTestCase {
     }
 
     func testLinesAreCapped() {
-        let body = (1...80).map { "<p>Line \($0)</p>" }.joined()
+        let body = (1...(NoteWidgetText.maxLines + 50)).map { "<p>Line \($0)</p>" }.joined()
         XCTAssertEqual(html(body).count, NoteWidgetText.maxLines)
     }
 
@@ -53,9 +53,9 @@ final class NoteWidgetTextTests: XCTestCase {
         let lines = NoteWidgetText.lines(noteType: "code", mime: "text/x-markdown", body: Data(markdown.utf8)) ?? []
         XCTAssertEqual(lines, [
             NoteWidgetLine(kind: .heading, text: "Shopping"),
-            NoteWidgetLine(kind: .todo, text: "Milk", isChecked: true),
-            NoteWidgetLine(kind: .todo, text: "Bread", isChecked: false),
-            NoteWidgetLine(kind: .todo, text: "Rye", isChecked: false, level: 1),
+            NoteWidgetLine(kind: .todo, text: "Milk", isChecked: true, todoIndex: 0),
+            NoteWidgetLine(kind: .todo, text: "Bread", isChecked: false, todoIndex: 1),
+            NoteWidgetLine(kind: .todo, text: "Rye", isChecked: false, level: 1, todoIndex: 2),
             NoteWidgetLine(kind: .bullet, text: "First", marker: "1."),
             NoteWidgetLine(kind: .paragraph, text: "Plain text"),
         ])

@@ -107,6 +107,13 @@ final class NoteWidgetPublisher {
         }
     }
 
+    /// Writes one note's copy again, as the device now has it (after a tick in a widget), and redraws the widgets.
+    func republish(noteId: String, profileId: String, persistence: PersistenceManager = .shared) {
+        let exclusion = CacheExclusionPolicy(persistence: persistence).snapshot(serverProfileId: profileId)
+        _ = try? store.writeSnapshot(snapshot(noteId: noteId, profileId: profileId, persistence: persistence, exclusion: exclusion))
+        WidgetCenter.shared.reloadTimelines(ofKind: NoteWidgetKinds.note)
+    }
+
     /// The notes the Home Screen and Lock Screen widgets show.
     func configuredNotes() async -> [(profileId: String, noteId: String)] {
         guard let infos = try? await WidgetCenter.shared.currentConfigurations() else { return [] }

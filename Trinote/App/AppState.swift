@@ -806,6 +806,8 @@ final class AppState {
         await flushPendingBranchMovesIfPossible(assumeSessionIsReady: true)
         // Journal captures Shortcuts saved on the device go once the session is known to work.
         if assumeSessionIsReady {
+            // Ticks a widget couldn't hand to the app at once.
+            NoteWidgetTodoSync.applyPending()
             await flushShortcutJournalCaptures()
             // Notification answers made offline (Mark as Read, Remove, …).
             if let client, let profileId = activeProfile?.id, TriliumServerCompatibility.usesSyncV42(serverAppInfo) {
