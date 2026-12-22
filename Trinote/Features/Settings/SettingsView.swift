@@ -5,6 +5,7 @@ struct SettingsView: View {
     @AppStorage("appearanceMode") private var appearanceMode: String = AppearanceMode.device.rawValue
     @AppStorage("colorTheme") private var colorTheme: String = ColorTheme.default.rawValue
     @AppStorage(AppDelegate.lockPortraitOrientationKey) private var lockPortraitOrientation = false
+    @AppStorage(LaunchCurtain.enabledKey) private var launchAnimationEnabled = true
     @AppStorage("useCustomTextColor") private var useCustomTextColor: Bool = false
     @AppStorage("customLightTextColor") private var customLightTextColor: String = "#1c1c1e"
     @AppStorage("customDarkTextColor") private var customDarkTextColor: String = "#aaaaaa"
@@ -191,7 +192,7 @@ struct SettingsView: View {
     }
 
     private var appearanceSection: some View {
-        Section(String(localized: "Appearance", comment: "Settings section")) {
+        Section {
             Picker(String(localized: "Mode", comment: "Appearance mode picker"), selection: $appearanceMode) {
                 ForEach(AppearanceMode.allCases) { mode in
                     Text(mode.localizedTitle).tag(mode.rawValue)
@@ -257,6 +258,11 @@ struct SettingsView: View {
                 }
             }
 
+            Toggle(
+                String(localized: "Launch Animation", comment: "Settings toggle: play the animation when Trinote starts"),
+                isOn: $launchAnimationEnabled
+            )
+
             // The iPad split layout has a launcher rail instead of a tab bar.
             if noteWorkspace == nil {
                 NavigationLink {
@@ -265,6 +271,13 @@ struct SettingsView: View {
                     Text(String(localized: "Navigation Tabs", comment: "Settings: tab bar tabs screen title"))
                 }
             }
+        } header: {
+            Text(String(localized: "Appearance", comment: "Settings section"))
+        } footer: {
+            Text(String(
+                localized: "Launch Animation plays when Trinote starts. Turned off, or with Reduce Motion on, the app icon shows while Trinote starts.",
+                comment: "Settings footer: Launch Animation"
+            ))
         }
         .alert(String(localized: "Reset Colors to Default?", comment: "Settings alert title"), isPresented: $showResetColorsConfirm) {
             Button(String(localized: "Cancel", comment: "Alert dismiss"), role: .cancel) {}

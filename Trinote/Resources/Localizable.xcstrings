@@ -71599,6 +71599,174 @@
         }
       }
     },
+    "Launch Animation" : {
+      "comment" : "Settings toggle: play the animation when Trinote starts",
+      "extractionState" : "stale",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "رسوم بدء التشغيل المتحركة"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Úvodní animace"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Startanimation"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Launch Animation"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Animación de inicio"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Animation de démarrage"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "शुरुआती एनिमेशन"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indítási animáció"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Animazione di avvio"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Animacja startowa"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Анимация запуска"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动动画"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "啟動動畫"
+          }
+        }
+      }
+    },
+    "Launch Animation plays when Trinote starts. Turned off, or with Reduce Motion on, the app icon shows while Trinote starts." : {
+      "comment" : "Settings footer: Launch Animation",
+      "extractionState" : "stale",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تُعرض رسوم بدء التشغيل المتحركة عند فتح Trinote. عند إيقافها، أو عند تشغيل «تقليل الحركة»، تظهر أيقونة التطبيق أثناء بدء تشغيل Trinote."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Úvodní animace se přehraje při spuštění Trinote. Když je vypnutá nebo je zapnuté „Omezit pohyb“, zobrazí se při spouštění Trinote ikona aplikace."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Startanimation wird abgespielt, wenn Trinote startet. Ist sie ausgeschaltet oder „Bewegung reduzieren“ aktiviert, wird beim Start von Trinote das App-Symbol angezeigt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Launch Animation plays when Trinote starts. Turned off, or with Reduce Motion on, the app icon shows while Trinote starts."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La animación de inicio se reproduce al abrir Trinote. Si está desactivada, o con «Reducir movimiento» activado, se muestra el icono de la app mientras Trinote se inicia."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’animation de démarrage est lue à l’ouverture de Trinote. Si elle est désactivée, ou si « Réduire les animations » est activé, l’icône de l’app s’affiche pendant le démarrage de Trinote."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "शुरुआती एनिमेशन Trinote शुरू होने पर चलता है। इसे बंद करने पर, या “गति कम करें” चालू होने पर, Trinote शुरू होते समय ऐप आइकन दिखता है।"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Az indítási animáció a Trinote indításakor játszódik le. Ha ki van kapcsolva, vagy be van kapcsolva a „Mozgás csökkentése”, a Trinote indulása közben az app ikonja látszik."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’animazione di avvio viene riprodotta all’apertura di Trinote. Se è disattivata, o con «Riduci movimento» attivo, durante l’avvio di Trinote viene mostrata l’icona dell’app."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Animacja startowa odtwarza się przy uruchamianiu Trinote. Gdy jest wyłączona lub włączona jest opcja „Ogranicz ruch”, podczas uruchamiania Trinote widać ikonę aplikacji."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Анимация запуска воспроизводится при запуске Trinote. Если она выключена или включено «Уменьшение движения», во время запуска Trinote показывается значок приложения."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动动画会在 Trinote 启动时播放。关闭此项或打开“减弱动态效果”时，Trinote 启动期间会显示 App 图标。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "啟動動畫會在 Trinote 啟動時播放。關閉此項或開啟「減少動態效果」時，Trinote 啟動期間會顯示 App 圖像。"
+          }
+        }
+      }
+    },
     "Lavender" : {
       "extractionState" : "stale",
       "localizations" : {

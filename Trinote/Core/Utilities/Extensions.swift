@@ -2,6 +2,17 @@ import Foundation
 import SwiftUI
 import WebKit
 
+// MARK: - Web views still loading
+
+extension UIView {
+    /// True while a web view in this view or below it is still loading its page (its height and drawing aren't known
+    /// yet).
+    var containsLoadingWebView: Bool {
+        if let webView = self as? WKWebView { return webView.isLoading }
+        return subviews.contains(where: \.containsLoadingWebView)
+    }
+}
+
 // MARK: - Deferred system share sheet (SwiftUI `.sheet` + `UIActivityViewController`)
 
 /// Avoids a black share UI when the activity controller is shown in a SwiftUI sheet too soon after another control (e.g. UIKit context menu) or before the window scene is ready on cold launch.

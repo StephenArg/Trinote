@@ -854,6 +854,12 @@ struct TreeView: View {
         Group {
             if let viewModel {
                 treeContent(viewModel)
+                    .onChange(of: viewModel.isLoading && viewModel.rootChildren.isEmpty, initial: true) { _, loading in
+                        // The launch cover lifts onto the list (or its error), not "Loading note tree…".
+                        if !loading, onPickParent == nil, parentNoteId == TriliumTreeConstants.rootNoteId {
+                            LaunchCurtain.shared.treeShown()
+                        }
+                    }
                     .onChange(of: appState.protectedSessionActive) { _, _ in
                         Task { await viewModel.refresh() }
                     }
@@ -884,6 +890,10 @@ struct TreeView: View {
             loadFavoriteIds()
             lastActiveOpenTabIdForBar = LastActiveOpenTabStore.get(profileId: appState.activeProfile?.id)
             autoRestoreOpenTabOnLaunchIfNeeded()
+            // Launches nothing above described (the tree's restore already ran for this server): the tree it is.
+            if onPickParent == nil, parentNoteId == TriliumTreeConstants.rootNoteId, LaunchCurtain.shared.isUp {
+                LaunchCurtain.shared.expectIfUnset(.tree)
+            }
             followPaneNote(paneWorkspace?.visibleNoteId)
         }
         .onChange(of: hideCalendarChildNotesInTree) { _, _ in
@@ -1575,12 +1585,16 @@ struct TreeView: View {
     /// `eagerRetargetActiveOpenTabFromCache` / `reconcileOpenTabsAfterLoad`).
     private func autoRestoreOpenTabOnLaunchIfNeeded() {
         guard parentNoteId == "root" else { return }
-        guard showNoteTabsBar else { return }
+        guard showNoteTabsBar else {
+            expectAtLaunch(.tree)
+            return
+        }
         guard let profileId = appState.activeProfile?.id else { return }
         if Self.autoRestoreOpenTabHandledForProfileId == profileId { return }
         // A widget, a control or a Shortcut asked for a note: that note opens, not the last tab on top of it.
         if ExternalOpenInbox.hasPending || appState.pendingExternalOpen != nil || outsideOpenTask != nil {
             Self.autoRestoreOpenTabHandledForProfileId = profileId
+            expectAtLaunch(.anyNote)
             return
         }
 
@@ -1588,6 +1602,7 @@ struct TreeView: View {
         guard pm.openNoteTabCount(serverProfileId: profileId) > 0 else {
             // No tabs to restore — still mark as handled so we don't keep retrying this launch.
             Self.autoRestoreOpenTabHandledForProfileId = profileId
+            expectAtLaunch(.tree)
             return
         }
 
@@ -1602,6 +1617,7 @@ struct TreeView: View {
         }
         guard let tab = resolved else {
             Self.autoRestoreOpenTabHandledForProfileId = profileId
+            expectAtLaunch(.tree)
             return
         }
 
@@ -1611,13 +1627,30 @@ struct TreeView: View {
         if let paneWorkspace {
             if paneWorkspace.route == nil {
                 paneWorkspace.open(NoteRoute(noteId: tab.noteId, title: tab.title, openTabId: tab.id))
+                expectAtLaunch(.note(tab.noteId))
+            } else {
+                expectAtLaunch(.anyNote)
             }
             return
         }
         // Only push if we're not already showing a destination from this stack.
         if navigateToNote == nil, navigateToNoteForEdit == nil, drillDownTarget == nil, tabsBarNav == nil {
-            tabsBarNav = NoteNavItem(noteId: tab.noteId, title: tab.title, openTabId: tab.id)
+            // Under the launch cover the note is simply there when it lifts, without sliding in.
+            var transaction = Transaction()
+            transaction.disablesAnimations = LaunchCurtain.shared.isUp
+            withTransaction(transaction) {
+                tabsBarNav = NoteNavItem(noteId: tab.noteId, title: tab.title, openTabId: tab.id)
+            }
+            expectAtLaunch(.note(tab.noteId))
+        } else {
+            expectAtLaunch(.anyNote)
         }
+    }
+
+    /// Tells the launch cover where the launch lands; only the Notes tree's own root speaks for it, not pickers.
+    private func expectAtLaunch(_ destination: LaunchDestination) {
+        guard onPickParent == nil, parentNoteId == TriliumTreeConstants.rootNoteId else { return }
+        LaunchCurtain.shared.expect(destination)
     }
 
     @ViewBuilder

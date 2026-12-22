@@ -50,7 +50,7 @@ extension ShapeStyle where Self == Color {
 
 // MARK: - Launch loading (pulsing icon + accessible status)
 
-private struct AppLaunchLoadingPanel: View {
+struct AppLaunchLoadingPanel: View {
     /// Shown under the icon.
     let message: String
     /// Spoken by VoiceOver (icon is decorative).
@@ -160,6 +160,9 @@ struct TrinoteApp: App {
                     }
                 }
 
+                // At cold start: the launch video, then the loader if needed, until the screen underneath is drawn.
+                LaunchCurtainView()
+
                 // The lock screen is a window above everything the app presents (`AppLock`). This cover keeps the
                 // app's own content hidden under it, in case that window isn't up yet.
                 if AppLock.shared.isLocked {
@@ -208,6 +211,7 @@ struct TrinoteApp: App {
                     deliverPendingIncomingURLIfNeeded(to: state)
                 } catch {
                     persistenceError = error.localizedDescription
+                    LaunchCurtain.shared.expect(.screen)
                 }
             }
             .onAppear {

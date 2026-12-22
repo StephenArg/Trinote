@@ -170,7 +170,7 @@ struct NoteDetailReadOnlyScrollRestoration: UIViewRepresentable {
                 let maxOffset = max(sv.contentSize.height - sv.bounds.height, 0)
                 if fraction > Self.fractionEpsilon, maxOffset <= 0 {
                     if CFAbsoluteTimeGetCurrent() - self.scheduledAt >= Self.nothingToScrollWindow,
-                       !Self.containsLoadingWebView(sv) {
+                       !sv.containsLoadingWebView {
                         self.fireOnApplied()
                         return
                     }
@@ -243,12 +243,6 @@ struct NoteDetailReadOnlyScrollRestoration: UIViewRepresentable {
             boundsObservation?.invalidate()
             boundsObservation = nil
             attachedScrollView = nil
-        }
-
-        /// True while a web view in the note (the body, a Markdown preview) is still loading; its height isn't known yet.
-        private static func containsLoadingWebView(_ view: UIView) -> Bool {
-            if let webView = view as? WKWebView { return webView.isLoading }
-            return view.subviews.contains(where: containsLoadingWebView)
         }
 
         private static func findEnclosingScrollView(from view: UIView) -> UIScrollView? {

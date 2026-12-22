@@ -1310,6 +1310,13 @@ struct NoteDetailView: View {
         }
     }
 
+    /// The note and its content are on screen (or the reason they can't be), with the saved scroll position back.
+    private var isReadyForLaunchCurtain: Bool {
+        guard let vm = viewModel else { return false }
+        guard vm.note != nil else { return vm.error != nil && !vm.isLoading }
+        return !vm.isLoadingContent && !isReadOnlyScrollRevealPending
+    }
+
     private var bodyWithLifecycle: some View {
         bodyCore
             // Full-size clear host — zero-frame backgrounds often never attach under NavigationStack.
@@ -1318,6 +1325,12 @@ struct NoteDetailView: View {
             }
             .background {
                 TabBarHiddenEnforcer(hidden: viewModel?.isEditing == true)
+            }
+            .background {
+                // At cold start: tells the launch cover once this note is drawn, so it lifts onto the note itself.
+                if LaunchCurtain.shared.isUp {
+                    LaunchCurtainNoteProbe(noteId: activeNoteId, isContentReady: isReadyForLaunchCurtain)
+                }
             }
             .task(id: activeNoteId) { await initialLoad() }
             .task(id: siblingLoadKey) { await loadSiblingNotes(siblingLoadKey) }

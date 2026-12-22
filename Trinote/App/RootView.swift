@@ -40,6 +40,10 @@ struct RootView: View {
         .onChange(of: appState.isLoading) { _, loading in
             if !loading {
                 appState.shareImport.checkForPendingPayload()
+                // Signed out: the launch lands on the sign-in screen (signed in, the notes tree says where).
+                if !appState.isAuthenticated {
+                    LaunchCurtain.shared.expect(.screen)
+                }
             }
         }
         .shortcutUnlockPrompt()
