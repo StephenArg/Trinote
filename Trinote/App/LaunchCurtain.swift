@@ -41,7 +41,7 @@ final class LaunchCurtain {
     private(set) var treeIsShown = false
     private(set) var shownNoteIds: Set<String> = []
 
-    /// After the video, how long the finished logo pulses before the loader takes over. The video lasts one second, so
+    /// After the video, how long the finished logo pulses before the loader takes over. The video lasts 0.8 seconds, so
     /// most launches end here, without a change of screen in between.
     @ObservationIgnored private let holdAfterVideo: Duration
     /// The longest the loader stays before the cover lifts anyway, so a missed signal never traps anyone.
@@ -196,15 +196,16 @@ struct LaunchCurtainView: View {
     var body: some View {
         ZStack {
             if curtain.phase == .video, let url = LaunchCurtain.videoURL {
+                // The logo comes a little closer as it gives way to the app.
                 videoCover(url)
-                    .transition(.opacity)
+                    .transition(.opacity.combined(with: .scale(scale: 1.06)))
             }
             if curtain.phase == .loader {
                 loaderCover
                     .transition(.opacity)
             }
         }
-        .animation(.easeInOut(duration: 0.25), value: curtain.phase)
+        .animation(.easeInOut(duration: 0.18), value: curtain.phase)
     }
 
     private func videoCover(_ url: URL) -> some View {

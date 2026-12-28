@@ -35,7 +35,7 @@ settings:
     # Source of truth for XcodeGen. Identity Version/Build is applied on the next
     # build (Scripts/sync_project_yml_version.sh writes the values back here).
     MARKETING_VERSION: "1.26.0"
-    CURRENT_PROJECT_VERSION: "33"
+    CURRENT_PROJECT_VERSION: "34"
 
 targets:
   Trinote:

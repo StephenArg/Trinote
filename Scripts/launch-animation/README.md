@@ -1,11 +1,12 @@
 # Launch animation
 
-`Trinote/Resources/LaunchAnimation.mp4` is drawn by code: one second, 60 frames, 1200 × 1600 points, no sound. Strokes of
-paint swirl in, become the three leaves, and end as the logo.
+`Trinote/Resources/LaunchAnimation.mp4` is drawn by code: 0.8 seconds, 48 frames, 1200 × 1600 points, no sound. Three
+brush strokes sweep in and open into the leaves, whose veins then grow outwards: the logo.
 
 - `prepare.py` cuts the logo into the parts that move.
-- `animation.html` draws the picture for a moment between 0 and 1 (a WebGL shader; the timing is at the end of `main`).
-- `render.mjs` saves the frames through a headless Chromium.
+- `animation.html` draws the picture for a moment between 0 and 0.7 (a WebGL shader; the times in `main` are moments, not
+  seconds).
+- `render.mjs` saves the frames through a headless Chromium. The length is `SECONDS` in there.
 
 The corners must stay exactly the color `LaunchScreenBackground` (#2E2B2C), and everything has to fade before the
 picture's sides: on an iPad the clip is narrower than the screen.

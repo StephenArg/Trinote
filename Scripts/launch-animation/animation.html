@@ -4,7 +4,7 @@
 <canvas id="c"></canvas>
 <script type="x-shader" id="scene">#version 300 es
 precision highp float;
-uniform float T;          // seconds, 0 … 1
+uniform float T;          // the moment, 0 … 0.7
 uniform vec2 size;        // of the picture
 uniform sampler2D logo, leaves, shapes;
 out vec4 result;
@@ -14,8 +14,6 @@ const float SCALE = .80;                    // picture points (1200 wide) per lo
 const vec2 HUB = vec2(471., 544.);          // where the veins meet, in the logo
 const float PI = 3.14159265;
 
-const vec3 RED = vec3(.90, .06, .05), ORANGE = vec3(1., .42, .02), YELLOW = vec3(1., .87, .02), LIME = vec3(.62, .88, .04), GREEN = vec3(.10, .70, .06);
-
 float hash(float n) { return fract(sin(n * 127.1 + 11.7) * 43758.5453); }
 float hash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float noise(vec2 p) {
@@ -24,198 +22,173 @@ float noise(vec2 p) {
 }
 float ramp(float a, float b, float t) { return clamp((t - a) / (b - a), 0., 1.); }
 float easeOut(float t) { return 1. - pow(1. - t, 3.); }
-float easeIn(float t) { return t * t; }
 float ease(float t) { return t * t * (3. - 2. * t); }
-float overshoot(float t) { float c = 1.9; float u = t - 1.; return 1. + (c + 1.) * u * u * u + c * u * u; }
+float overshoot(float t) { float c = 1.5; float u = t - 1.; return 1. + (c + 1.) * u * u * u + c * u * u; }
 mat2 turn(float a) { float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
 float smin(float a, float b, float k) { float h = max(k - abs(a - b), 0.) / k; return min(a, b) - h * h * k * .25; }
 
-vec3 palette(float x) {                     // red … green
-  x = clamp(x, 0., 1.) * 4.;
-  return x < 1. ? mix(RED, ORANGE, x) : x < 2. ? mix(ORANGE, YELLOW, x - 1.) : x < 3. ? mix(YELLOW, LIME, x - 2.) : mix(LIME, GREEN, x - 3.);
-}
-
 vec4 over(vec4 below, vec3 color, float a) { return vec4(mix(below.rgb, color, a), 1.); }
 
-// Wet paint: a round body lit from the upper left, with a sharp highlight.
-vec3 paint(vec3 base, vec2 slope) {
-  vec3 n = normalize(vec3(slope, sqrt(max(.04, 1. - dot(slope, slope)))));
-  vec3 light = normalize(vec3(-.45, -.65, .62));
-  float diffuse = .62 + .5 * max(0., dot(n, light));
-  float shine = pow(max(0., dot(n, normalize(light + vec3(0, 0, 1)))), 46.);
-  float rim = pow(1. - n.z, 2.5);
-  return base * diffuse + vec3(1., .97, .9) * shine * .85 + base * rim * .35;
-}
-
-// A stroke on its way around the hub. `head` is the angle of its front, `reach` how far it trails behind.
-// Returns how covered the point is; `slope` is where it lies across the stroke.
-float stroke(vec2 p, float head, float radius, float reach, float width, float pitch, float soft, out vec2 slope, out float along) {
-  float r = length(p), a = atan(p.y, p.x);
-  float behind = mod(head - a, 2. * PI);
-  float cap = width / max(radius, 1.);
-  if (behind > 2. * PI - cap * 1.2) behind -= 2. * PI;
-  along = behind / reach;
-  float middle = radius + pitch * max(behind, 0.);
-  float w = width * pow(clamp(1. - along, 0., 1.), .75);
-  float d;
-  if (behind < cap) {
-    float x = (cap - behind) * radius;
-    d = length(vec2(x, r - middle)) - width;
-    slope = vec2(x / width, (r - middle) / width);
-    vec2 back = vec2(-sin(head), cos(head));
-    slope = clamp(slope.x, -1., 1.) * back + clamp(slope.y, -1., 1.) * p / max(r, 1.);
-  } else {
-    d = abs(r - middle) - w;
-    slope = clamp((r - middle) / max(w, 1.), -1., 1.) * p / max(r, 1.);
-    if (along > 1.) d = 1e3;
-  }
-  return smoothstep(soft, -soft, d);
-}
-
 vec3 leafEdges(vec2 q) { return texture(shapes, (q / 2. + 128.) / 768.).rgb; }
+
+// One leaf, and the brush stroke it comes out of.
+const float FIRST = 205.;                   // from the hub to the middle of a leaf in its place
+const float TURN = 3.5, SLOWING = 1.9;      // how far a stroke travels around the hub, and how it slows down
+const float heads[3] = float[3](-1.75, 2.45, .12);        // where each leaf lies around the hub
+const vec3 FRONT[3] = vec3[3](vec3(1., .60, .02), vec3(.96, .17, .04), vec3(.55, .80, .04));
+const vec3 TAIL[3] = vec3[3](vec3(.95, .20, .04), vec3(1., .55, .03), vec3(1., .85, .03));
+
+// How far a stroke is on its way, 0 … 1, when `left` of its turn is still to come.
+float wayAt(float left) { return 1. - pow(max(left, 0.) / TURN, 1. / SLOWING); }
+float radiusAt(float way) { return FIRST + 420. * pow(max(1. - way, 0.), 1.5); }
+
+// Paint pulled by a brush along the way its front took: `lag` is how far behind the front, `off` how far beside the
+// middle. Returns the color and how covered the point is; `d` is how far the point is from the paint.
+vec4 brush(vec2 p, int leaf, float left, float front, float reach, float width, float lag, float off, float seed, out float d) {
+  d = 1e3;
+  float r = length(p), a = atan(p.y, p.x);
+  float behind = mod(front - lag - a, 2. * PI);
+  float cap = width / max(r, 1.) * 1.1;
+  if (behind > 2. * PI - 5. * cap) behind -= 2. * PI;
+  float along = behind / reach;
+  if (along > 1.) return vec4(0.);
+  float middle = radiusAt(wayAt(left + lag + max(behind, 0.))) + off;
+  float body = width * pow(clamp(1. - along, 0., 1.), .7);
+  float side = (r - middle) / max(body, 1.);
+  float round_ = behind < cap ? (cap - behind) / cap : 0.;       // the front is round
+  d = (length(vec2(side, round_)) - 1.) * body;
+  // Hairs of the brush: fine lines along the stroke, which leave gaps where the paint runs out.
+  float hairs = noise(vec2(side * 9. + seed * 7., along * 2.2 + seed)) * .6 + noise(vec2(side * 23. + seed * 3., along * 3.5)) * .4;
+  float dry = smoothstep(.0, .22, hairs + .62 - smoothstep(.30, 1., along) * .95);
+  float cover = smoothstep(1.3, -1.3, d) * mix(1., dry, smoothstep(.22, .5, along));
+  vec3 color = mix(FRONT[leaf], TAIL[leaf], smoothstep(0., .75, along + (hairs - .5) * .25));
+  float bulge = clamp(side, -1., 1.);
+  vec2 out_ = p / max(r, 1.);
+  vec3 n = normalize(vec3(out_ * bulge * .8 + out_ * (hairs - .5) * .35, 1.));
+  float lit = dot(n, normalize(vec3(-.45, -.65, .75)));
+  color *= .70 + .42 * lit;
+  color += vec3(1., .95, .85) * pow(max(lit, 0.), 22.) * .30;
+  return vec4(color, cover);
+}
 
 void main() {
   vec2 f = vec2(gl_FragCoord.x, size.y - gl_FragCoord.y) * 1200. / size.x;    // 1200 wide, y downwards
   vec2 center = vec2(600., 600. * size.y / size.x);
   vec2 q = (f - center) / SCALE + 512.;     // the logo's own points
-  // The whole logo swells a little with the flash.
-  float swell = 1. + .055 * exp(-pow((T - .60) / .045, 2.));
-  q = (q - HUB) / swell + HUB;
+  vec2 still = q;
+  // The leaves arrive with a swing: a little too far and a little too large, then back.
+  float settle = ramp(.34, .64, T);
+  float swing = .085 * sin(PI * settle) * (1. - settle);
+  float swell = 1. + .045 * sin(PI * settle) * (1. - settle);
+  q = turn(swing) * (q - HUB) / swell + HUB;
   vec2 p = q - HUB;
-  float r = length(p), a = atan(p.y, p.x);
+  float r = length(p);
 
-  float flash = exp(-pow((T - .565) / .05, 2.)) + .42 * ramp(.55, .60, T) * exp(-max(0., T - .6) / .11);
-  float glow = ease(ramp(0., .35, T));
-  vec2 away = (f - center) / vec2(560., 640.);
-  float halo = pow(max(0., 1. - dot(away, away)), 2.);
-  vec4 c = vec4(BACK + vec3(.19, .185, .185) * halo * glow * (1. - .35 * ramp(.75, 1., T)), 1.);
-  c.rgb += vec3(.32, .22, .16) * halo * flash * .8;
+  // A soft light in the leaves' own colors.
+  vec2 away = (f - center) / vec2(570., 700.);
+  float halo = pow(max(0., 1. - dot(away, away)), 1.5);
+  float glow = ease(ramp(.05, .45, T)) + .55 * exp(-pow((T - .43) / .07, 2.));
+  vec4 c = vec4(BACK, 1.);
+  c.rgb += halo * glow * (vec3(.30, .16, .03) * exp(-dot(still - vec2(425., 330.), still - vec2(425., 330.)) / 88000.)
+                        + vec3(.30, .05, .03) * exp(-dot(still - vec2(290., 690.), still - vec2(290., 690.)) / 88000.)
+                        + vec3(.10, .22, .03) * exp(-dot(still - vec2(745., 590.), still - vec2(745., 590.)) / 88000.)) * .62;
 
-  // The ring behind the leaves.
-  for (int i = 0; i < 2; i++) {
-    float t = ramp(.555 + .06 * float(i), .93 + .05 * float(i), T);
-    float radius = mix(90., i == 0 ? 640. : 520., easeOut(t));
-    float w = mix(15., 2., t) * (i == 0 ? 1. : .6);
-    float d = abs(length(q - vec2(512., 527.)) - radius);
-    float side = .5 + .5 * (q.x - 512.) / max(radius, 1.);
-    vec3 hue = mix(vec3(1., .50, .22), mix(vec3(1., .88, .35), vec3(.35, 1., .32), smoothstep(.45, 1., side)), smoothstep(0., .6, side));
-    float strength = step(.001, t) * pow(1. - t, 1.1) * smoothstep(0., .25, halo) * .95;
-    c.rgb += hue * strength * (smoothstep(w, w * .3, d) + .35 * exp(-d / 22.));
+  // Single hairs beside the strokes, under them.
+  for (int i = 0; i < 15; i++) {
+    int leaf = i % 3;
+    float n = float(i), h1 = hash(n + 3.), h2 = hash(n + 45.), h3 = hash(n + 87.);
+    float way = ramp(.012 * float(leaf), .43 + .012 * float(leaf), T);
+    float left = TURN * pow(1. - way, SLOWING);
+    float off = (h1 < .5 ? -1. : 1.) * mix(62., 150., h2) * (1. - .75 * way * way);
+    float w = mix(3., 9., h3 * h3) * (1. - ramp(.20, .35, T));
+    if (w < .4) continue;
+    float d;
+    vec4 s = brush(p, leaf, left, heads[leaf] - left, mix(.6, 1.5, h3) * easeOut(ramp(.02, .17, T)) * (1. - .75 * way) + .01, w, .15 + .7 * h2, off, n, d);
+    c = over(c, s.rgb, s.a * .9);
   }
 
-  // Paint on its way in: large strokes that become the leaves, then thinner ones and drops around them.
-  float fall = easeIn(ramp(0., .47, T));
-  float gone = ramp(.36, .52, T);
-  float arrive = easeOut(ramp(0., .16, T));
-  vec2 slope; float along;
-
-  for (int i = 0; i < 44; i++) {            // thin ones first, under the large ones
-    float n = float(i), h1 = hash(n), h2 = hash(n + 40.), h3 = hash(n + 80.);
-    float birth = .16 * h3;
-    float t = ramp(birth, .5 + .06 * h2, T);
-    if (t <= 0.) continue;
-    float far = 330. + 330. * h1;
-    float radius = mix(far * 1.15, 40. + 250. * h1, pow(t, 1.3)) * (1. + .05 * sin(n * 5. + T * 9.));
-    float head = 2.4 * PI * h2 + (5.2 + 2.6 * h3) * (t * .55 + t * t * .75);
-    float reach = (.35 + 1.1 * h3) * (1. - .55 * gone);
-    float w = (7. + 40. * h2 * h2 * h2) * sin(PI * pow(t, .8)) * (1. - gone);
-    if (w < .5) continue;
-    float s = stroke(p, head, radius, reach, w, 90. * (1. - t) * h3 + 18., mix(9., 1.3, arrive), slope, along);
-    vec3 base = palette(fract(h1 * .9 + .08) + .12 * along);
-    c = over(c, paint(base, slope), s * smoothstep(0., .12, t));
-  }
-
-  // The leaves take shape: each grows out of its stroke, still wet at the edge, and settles.
-  float form = ramp(.30, .56, T);
-  float wet = 1. - ease(ramp(.38, .555, T));
-  vec3 body = vec3(0.); float cover = 0.; vec2 tilt = vec2(0.);
-  float heads[3] = float[3](-1.75, 2.45, .12);        // where each leaf lies around the hub
-  float inks[3] = float[3](.27, .10, .72);
-  for (int i = 0; i < 3; i++) {
-    float n = float(i);
-    float late = .02 * n;
-    float t = ramp(late, .535 + late * .5, T);
-    float radius = mix(600., 205., pow(t, .95));
-    float behind = -5.9 * pow(1. - t, 1.35);
-    float head = heads[i] + behind;
-    float w = mix(74., 132., ease(ramp(.0, .30, T))) * (1. - .9 * ramp(.36, .52, T));
-    float reach = mix(1.75, .75, ramp(.25, .5, T));
-    float s = stroke(p, head, radius, reach, w, mix(150., 26., ease(ramp(.0, .4, T))), mix(26., 1.6, ease(ramp(.0, .24, T))), slope, along);
-    s *= smoothstep(0., .07, T - late * .5) * (1. - ramp(.47, .53, T));
-    vec3 base = palette(inks[i] + (i == 2 ? -.35 : .30) * along);
-    c = over(c, paint(base, slope), s);
-
-    // The leaf itself, turning into place with a little too much swing.
-    float g = ramp(.20 + late, .535 + late * .5, T);
-    if (g > 0.) {
-      float grown = mix(.42, 1., overshoot(g));
-      float swing = behind;
-      // It rides at the front of its stroke until it reaches its own place.
-      vec2 lead = vec2(cos(head), sin(head)) * max(0., radius - 205. * grown) * (1. - g * g);
-      vec2 u = turn(swing) * (p - lead) / grown;
-      float ragged = (noise(u / 46. + n * 9. + T * 6.) - .5) * 96. + (noise(u / 19. - T * 7.) - .5) * 20.;
-      vec2 e = vec2(3., 0.);
-      float d = leafEdges(u + HUB)[i] + ragged * wet + 10. * wet;
-      float dx = leafEdges(u + HUB + e.xy)[i] - leafEdges(u + HUB - e.xy)[i];
-      float dy = leafEdges(u + HUB + e.yx)[i] - leafEdges(u + HUB - e.yx)[i];
-      float inside = clamp(-d / 46., 0., 1.);
-      vec2 lean = vec2(dx, dy) / 6. * pow(1. - inside, 1.4) * wet;
-      lean += (vec2(noise(u / 60. + 3.), noise(u / 60. + 17.)) - .5) * .9 * wet;
-      vec3 own = texture(leaves, clamp((u + HUB) / 1024., 0., 1.)).rgb;
-      if (dot(own, vec3(1)) < .02) own = palette(inks[i]);
-      vec3 shade = mix(own, paint(own, lean), wet);
-      float seen = smoothstep(1.2, -1.2, d * grown) * smoothstep(0., .22, g);
-      c = over(c, shade, seen);
-    }
-  }
-
-  // Drops: with the swirl first, then thrown out.
-  for (int i = 0; i < 34; i++) {
+  // Drops of paint that fly on when the leaves stop.
+  for (int i = 0; i < 18; i++) {
+    int leaf = i % 3;
     float n = float(i) + 200., h1 = hash(n), h2 = hash(n + 51.), h3 = hash(n + 93.);
-    float t = ramp(.05 + .2 * h3, .52 + .16 * h2, T);
+    float t = ramp(.27 + .05 * h3, .50 + .15 * h2, T);
     if (t <= 0. || t >= 1.) continue;
-    float radius = mix(560. * (.55 + .5 * h1), 150. + 330. * h1, sin(PI * .5 * t)) + 90. * h2 * ramp(.42, .7, T);
-    float angle = 2. * PI * h2 + (4.4 + 2. * h3) * t;
-    vec2 at = radius * vec2(cos(angle), sin(angle));
-    vec2 way = vec2(-sin(angle), cos(angle));
-    vec2 o = p - at; o = vec2(dot(o, way), dot(o, vec2(way.y, -way.x)));
-    float big = (4. + 9. * h1 * h3) * sin(PI * pow(t, .7));
-    o.x /= 1.9;
-    float s = smoothstep(big + 1.2, big - 1.2, length(o));
-    c = over(c, paint(palette(h1), clamp(o / big, -1., 1.).yx), s);
+    float gone = easeOut(t);
+    float angle = heads[leaf] + mix(-.75, .55, h1) + (.25 + .55 * h2) * gone;
+    float radius = mix(250., 400. + 190. * h3, gone);
+    vec2 o = p - radius * vec2(cos(angle), sin(angle));
+    vec2 speed = normalize(vec2(-sin(angle), cos(angle)) * .8 + vec2(cos(angle), sin(angle)) * .9);
+    o = vec2(dot(o, speed), dot(o, vec2(speed.y, -speed.x)));
+    float big = mix(4., 11., h2 * h3) * (1. - t * t) * smoothstep(0., .15, t);
+    o.x /= 1. + 1.8 * (1. - gone);
+    float lit = clamp(-(o.x + o.y) / big, -1., 1.);
+    c = over(c, mix(FRONT[leaf], TAIL[leaf], h1) * (.88 + .22 * lit), smoothstep(big + 1.2, big - 1.2, length(o)));
   }
 
-  // The finished logo. Its veins grow outwards from the hub.
+  for (int i = 0; i < 3; i++) {
+    float late = .012 * float(i);
+    float way = ramp(late, .43 + late, T);
+    float left = TURN * pow(1. - way, SLOWING);
+    float head = heads[i] - left;
+    float reach = max(.02, 2.1 * easeOut(ramp(late, .13 + late, T))) * mix(1., .14, ease(ramp(.13, .40, T)));
+    float w = mix(30., 90., easeOut(ramp(0., .20, T))) * (1. - .8 * ease(ramp(.27, .41, T)));
+    float paintEdge;
+    vec4 s = brush(p, i, left, head, reach, w, 0., 0., float(i) * 5. + 2., paintEdge);
+    c = over(c, s.rgb, s.a * smoothstep(0., .012, T - late) * (1. - ramp(.37, .42, T)));
+
+    // The leaf: a drop at the front of the stroke that opens into its shape. Its tip trails until it is in place.
+    float open = ramp(.10 + late, .45 + late, T);
+    if (open <= 0.) continue;
+    float shape = ease(ramp(.02, .66, open));
+    float grown = mix(.40, 1., overshoot(ease(open) * .5 + open * .5));
+    float inside = w / radiusAt(way) * (1. - ease(ramp(0., .8, open)));      // at first it sits inside the stroke's front
+    vec2 u = turn(-left - inside) * p;                                       // around the hub, back to the leaf's own place
+    vec2 own_ = FIRST * vec2(cos(heads[i]), sin(heads[i]));
+    u -= own_ * radiusAt(wayAt(left + inside)) / FIRST;                              // from the leaf's middle
+    u /= grown;
+    // The drop is drawn out behind.
+    vec2 ahead = vec2(-own_.y, own_.x) / FIRST;
+    vec2 egg = vec2(dot(u, ahead), dot(u, own_ / FIRST));
+    float stretch = egg.x < 0. ? .42 : .85;
+    float far = length(vec2(egg.x * stretch, egg.y));
+    float drop = far - 158.;
+    vec2 dropSlope = (ahead * egg.x * stretch * stretch + own_ / FIRST * egg.y) / max(far, 1.);
+    float trail = 1.0 * pow(1. - open, 1.6);
+    u = turn(trail) * u + own_;
+    vec2 e = vec2(3., 0.);
+    float d = mix(drop, leafEdges(u + HUB)[i], shape);
+    vec2 leafSlope = vec2(leafEdges(u + HUB + e.xy)[i] - leafEdges(u + HUB - e.xy)[i], leafEdges(u + HUB + e.yx)[i] - leafEdges(u + HUB - e.yx)[i]) / 6.;
+    vec2 slope = mix(dropSlope, turn(-trail) * leafSlope, shape);
+    float wet = 1. - ease(ramp(.30, .46, T));
+    float edge = clamp(1. + d / 70., 0., 1.);                       // 1 at the edge, 0 well inside
+    vec2 lean = turn(left + inside) * slope * edge * edge * .85;
+    vec3 n = normalize(vec3(lean, 1.));
+    float lit = dot(n, normalize(vec3(-.45, -.65, .75)));
+    // Soft, as the veins' shadows are still in there.
+    vec3 own = textureLod(leaves, clamp((u + HUB) / 1024., 0., 1.), 4.6).rgb;
+    own = mix(FRONT[i], own, smoothstep(.02, .10, dot(own, vec3(1.))) * smoothstep(.1, .6, open));
+    vec3 color = mix(own, own * (.70 + .42 * lit) + vec3(1., .95, .85) * pow(max(lit, 0.), 22.) * .30, wet);
+    // The stroke and the drop melt into each other.
+    d *= grown;
+    float joined = smin(d, paintEdge, 90. * (1. - ramp(.60, .85, open)) + .01);
+    s.rgb = mix(s.a > .01 ? s.rgb : FRONT[i], color, smoothstep(30., -95. * (1. - shape) - 1., d));
+    c = over(c, s.rgb, smoothstep(1.3, -1.3, joined) * smoothstep(44., 24., d) * smoothstep(0., .08, open));
+  }
+
+  // The finished logo. Its veins grow outwards from the hub, bright at their tips.
   vec4 art = texture(logo, clamp(q / 1024., 0., 1.));
   if (any(lessThan(q, vec2(1.))) || any(greaterThan(q, vec2(1023.)))) art = vec4(0.);
-  float drawn = easeOut(ramp(.555, .80, T)) * 620.;
-  float veins = smoothstep(drawn, drawn - 60., r) * step(.555, T);
-  c = over(c, art.rgb, art.a * veins);
+  float drawn = ease(ramp(.36, .59, T)) * 640.;
+  c = over(c, art.rgb, art.a * smoothstep(drawn, drawn - 70., r) * step(.36, T));
+  float vein = smoothstep(.45, .85, min(art.r, min(art.g, art.b))) * art.a;
+  float tip = exp(-pow((r - drawn + 40.) / 46., 2.)) * step(.36, T) * (1. - ramp(.52, .60, T));
+  c.rgb += vec3(1., .93, .70) * tip * (vein * .5 + .16 * art.a);
+  c.rgb += vec3(1., .90, .66) * exp(-pow((T - .40) / .045, 2.)) * (.55 * exp(-r / 42.) + .16 * exp(-r / 150.));
 
   // A gleam across the leaves.
-  float sweep = mix(-260., 1500., ease(ramp(.66, .96, T)));
-  float line = q.x + q.y * .75;
-  float gleam = smoothstep(0., 40., line - sweep) * smoothstep(230., 170., line - sweep) * step(.66, T) * step(T, .96);
-  c.rgb += art.a * gleam * .30 * (1. - c.rgb) ;
+  float line = q.x + q.y * .75 - mix(-200., 1500., ramp(.44, .67, T));
+  c.rgb *= 1. + art.a * exp(-pow(line / 110., 2.)) * .32 * sin(PI * ramp(.44, .67, T));
 
-  // The flash, its streak and its sparks.
-  c.rgb += vec3(1., .97, .86) * flash * (1.35 * exp(-r / 78.) + .30 * exp(-r / 240.) * halo);
-  float ray = pow(.5 + .5 * sin(a * 9. + 1.3) * sin(a * 5. - .6), 5.);
-  c.rgb += vec3(1., .95, .75) * flash * ray * exp(-r / 150.) * .8;
-  c.rgb += vec3(1., .72, .5) * flash * exp(-abs(p.y) / 7.) * exp(-abs(p.x) / 210.) * .75;
-  for (int i = 0; i < 46; i++) {
-    float n = float(i) + 400., h1 = hash(n), h2 = hash(n + 31.), h3 = hash(n + 77.);
-    float t = ramp(.555, .80 + .2 * h3, T);
-    if (t <= 0. || t >= 1.) continue;
-    float angle = 2. * PI * h2, distance = mix(60., 250. + 400. * h1, easeOut(t));
-    vec2 way = vec2(cos(angle), sin(angle));
-    vec2 o = p - way * distance - vec2(0., 40. * t * t);
-    o = vec2(dot(o, way), dot(o, vec2(-way.y, way.x)));
-    float long_ = mix(26., 2.6, easeOut(t));
-    o.x -= clamp(o.x, -long_, 0.);
-    float twinkle = .65 + .35 * sin(T * 60. + n * 3.);
-    c.rgb += mix(vec3(1., .82, .45), vec3(1.), h3) * (1. - t) * twinkle * halo * 1.5 * smoothstep(3.4, .6, length(o));
-  }
   // On an iPad the picture is narrower than the screen, so nothing may end at its sides.
   float edge = smoothstep(0., 90., min(f.x, 1200. - f.x)) * smoothstep(0., 90., min(f.y, center.y * 2. - f.y));
   result = vec4(mix(BACK, min(c.rgb, 1.), edge), 1.);
@@ -269,6 +242,7 @@ async function setUp({ width, height, logo, leaves, shapes }) {
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, await picture(logo));
   gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
   texture(1); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, await picture(leaves));
+  gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
   texture(2);
   const bytes = Uint8Array.from(atob(shapes), (letter) => letter.charCodeAt(0));
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 768, 768, 0, gl.RGBA, gl.FLOAT, new Float32Array(bytes.buffer));

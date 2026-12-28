@@ -21,11 +21,11 @@ final class LaunchCurtainTests: XCTestCase {
         XCTAssertEqual(LaunchCurtain.initialPhase(isTestHost: true, animationEnabled: true, reduceMotion: false, videoAvailable: true), .lifted)
     }
 
-    /// One second, silent, and in the shape the cover expects.
+    /// 0.8 seconds, silent, and in the shape the cover expects.
     func testBundledVideo() async throws {
         let asset = AVURLAsset(url: try XCTUnwrap(LaunchCurtain.videoURL))
         let duration = try await asset.load(.duration)
-        XCTAssertEqual(duration.seconds, 1, accuracy: 0.1)
+        XCTAssertEqual(duration.seconds, 0.8, accuracy: 0.05)
         let audio = try await asset.loadTracks(withMediaType: .audio)
         XCTAssertTrue(audio.isEmpty)
         let video = try await asset.loadTracks(withMediaType: .video)
