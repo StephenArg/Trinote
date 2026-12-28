@@ -16,6 +16,7 @@
             padding: 0;
             height: 100%;
             width: 100%;
+            font-family: -apple-system, system-ui, sans-serif;
             background: var(--univer-bg-color, #ffffff);
             color-scheme: light;
             -webkit-user-select: none;
@@ -74,6 +75,18 @@
 </head>
 <body>
     <div id="app"></div>
+    <script>
+        // Univer's own texts in the app's language (PageTexts.swift), where Univer has them.
+        (function () {
+            var texts = {
+                ar: 'ar-SA', de: 'de-DE', es: 'es-ES', fr: 'fr-FR', it: 'it-IT', pl: 'pl-PL', ru: 'ru-RU',
+                'zh-Hans': 'zh-CN', 'zh-Hant': 'zh-TW'
+            }[window.trinoteLanguage];
+            if (!texts) return;
+            document.documentElement.lang = window.trinoteLanguage;
+            document.write('<script src="univer-editor-assets/texts-' + texts + '.js"><\/script>');
+        })();
+    </script>
     <script src="univer-editor-assets/univer-bundle.js"></script>
 </body>
 </html>

@@ -657,34 +657,50 @@ enum InkGeometry {
         return inside >= total * lassoCoverage
     }
 
-    /// Whether the lasso holds at least 80 % of a picture or a box, sampled on a 5 by 5 grid.
-    static func isRectInLasso(_ rect: CGRect, lasso: [Double], bounds: CGRect) -> Bool {
-        guard rect.intersects(bounds) else { return false }
+    /// Whether the lasso holds at least 80 % of a picture or a box as it is turned, sampled on a 5 by 5 grid.
+    static func isInLasso(_ shape: InkTurnedRect, lasso: [Double], bounds: CGRect) -> Bool {
+        guard shape.bounds.intersects(bounds) else { return false }
+        let rect = shape.rect
+        let transform = shape.transform
         var inside = 0
         for i in 0..<imageSamples {
             for j in 0..<imageSamples {
-                let x = rect.minX + (Double(i) + 0.5) * rect.width / Double(imageSamples)
-                let y = rect.minY + (Double(j) + 0.5) * rect.height / Double(imageSamples)
-                if isPointInLasso(lasso, bounds: bounds, x: x, y: y) { inside += 1 }
+                let point = CGPoint(
+                    x: rect.minX + (Double(i) + 0.5) * rect.width / Double(imageSamples),
+                    y: rect.minY + (Double(j) + 0.5) * rect.height / Double(imageSamples)
+                ).applying(transform)
+                if isPointInLasso(lasso, bounds: bounds, x: point.x, y: point.y) { inside += 1 }
             }
         }
         return Double(inside) >= Double(imageSamples * imageSamples) * lassoCoverage
     }
 
-    /// Moving and scaling a selection: points go to `origin + (p - origin) * scale + offset`.
+    /// Moving, scaling and turning a selection: points go to `origin + turned(p - origin) * scale + offset`.
     struct Transform: Equatable {
         var origin = CGPoint.zero
         var scale = 1.0
+        /// Degrees, clockwise, around `origin`.
+        var rotation = 0.0
         var dx = 0.0
         var dy = 0.0
 
         static func move(_ dx: Double, _ dy: Double) -> Transform { Transform(dx: dx, dy: dy) }
 
-        var isIdentity: Bool { scale == 1 && dx == 0 && dy == 0 }
-        func x(_ value: Double) -> Double { origin.x + (value - origin.x) * scale + dx }
-        func y(_ value: Double) -> Double { origin.y + (value - origin.y) * scale + dy }
-        func rect(_ rect: CGRect) -> CGRect {
-            CGRect(x: x(rect.minX), y: y(rect.minY), width: rect.width * scale, height: rect.height * scale)
+        var isIdentity: Bool { scale == 1 && rotation == 0 && dx == 0 && dy == 0 }
+        func point(_ point: CGPoint) -> CGPoint {
+            let x = point.x - origin.x
+            let y = point.y - origin.y
+            guard rotation != 0 else { return CGPoint(x: origin.x + x * scale + dx, y: origin.y + y * scale + dy) }
+            let c = cos(rotation * .pi / 180)
+            let s = sin(rotation * .pi / 180)
+            return CGPoint(x: origin.x + (x * c - y * s) * scale + dx, y: origin.y + (x * s + y * c) * scale + dy)
+        }
+        /// The corners of a rectangle once moved, from its top left clockwise.
+        func corners(_ rect: CGRect) -> [CGPoint] {
+            [
+                CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
+                CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY),
+            ].map(point)
         }
         /// A width of ink scaled, to two decimals, within what a note can hold.
         func size(_ size: Double) -> Double {
@@ -709,5 +725,22 @@ enum InkGeometry {
         let smallest = longest > 0 ? min(1, minSelectionSize / longest) : 1
         let projected = lengthSquared > 0 ? ((point.x - anchorX) * diagonalX + (point.y - anchorY) * diagonalY) / lengthSquared : 1
         return Transform(origin: CGPoint(x: anchorX, y: anchorY), scale: max(smallest, projected))
+    }
+
+    /// A turn this near to a multiple of `turnSnapStep` is made one, in degrees.
+    static let turnSnapReach = 3.0
+    static let turnSnapStep = 45.0
+
+    /// Turning `bounds` around its middle by the angle between where the drag began and `point`. Near an eighth of a
+    /// turn, counted from upright for something already turned by `base`, it stops exactly there: a finger has no
+    /// Shift key to ask Trilium's steps with.
+    static func rotateTransform(_ bounds: CGRect, from start: CGPoint, to point: CGPoint, base: Double = 0) -> (transform: Transform, isSnapped: Bool) {
+        let middle = CGPoint(x: bounds.midX, y: bounds.midY)
+        let turn = atan2(point.y - middle.y, point.x - middle.x) - atan2(start.y - middle.y, start.x - middle.x)
+        var rotation = InkTurnedRect.normalized(turn * 180 / .pi)
+        let nearest = ((base + rotation) / turnSnapStep).rounded() * turnSnapStep
+        let isSnapped = abs(base + rotation - nearest) <= turnSnapReach
+        if isSnapped { rotation = InkTurnedRect.normalized(nearest - base) }
+        return (Transform(origin: middle, rotation: rotation), isSnapped)
     }
 }

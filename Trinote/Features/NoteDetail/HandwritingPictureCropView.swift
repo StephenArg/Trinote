@@ -2,10 +2,12 @@ import SwiftUI
 
 /// Crops and turns a picture on a handwriting note, as Photos does: drag a corner or an edge of the frame to cut the
 /// picture down, or drag inside the frame to move it; the buttons below turn the picture a quarter turn. Done hands
-/// the edit back, which the editor saves as a new picture.
+/// the edit back to the editor.
 struct HandwritingPictureCropView: View {
     /// The picture as it is drawn, upright.
     let picture: CGImage
+    /// The picture as it shows on the note, which this opens with.
+    let start: InkPictureEdit
     let onDone: (InkPictureEdit) -> Void
 
     private struct Drag {
@@ -20,9 +22,16 @@ struct HandwritingPictureCropView: View {
     /// Room around the picture for the handles on its edges.
     private static let margin: CGFloat = 28
 
-    @State private var edit = InkPictureEdit()
+    @State private var edit: InkPictureEdit
     @State private var drag: Drag?
     @Environment(\.dismiss) private var dismiss
+
+    init(picture: CGImage, start: InkPictureEdit, onDone: @escaping (InkPictureEdit) -> Void) {
+        self.picture = picture
+        self.start = start
+        self.onDone = onDone
+        _edit = State(initialValue: start)
+    }
 
     private var pictureSize: CGSize {
         CGSize(width: max(1, picture.width), height: max(1, picture.height))
@@ -74,7 +83,7 @@ struct HandwritingPictureCropView: View {
                 dismiss()
             }
             .fontWeight(.semibold)
-            .disabled(edit.isUnchanged)
+            .disabled(edit.isSame(as: start))
         }
         ToolbarItemGroup(placement: .bottomBar) {
             Button {

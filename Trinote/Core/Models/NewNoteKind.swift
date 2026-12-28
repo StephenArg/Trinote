@@ -9,11 +9,14 @@ enum NewNoteKind: Hashable, Sendable {
 
     static let text = NewNoteKind.type(.text)
 
-    /// The collection views the new-note menu offers, in desktop's order; Dashboard needs Trilium 0.106.
-    static func collectionViews(supportsDashboard: Bool) -> [NoteTypeChange.CollectionView] {
-        var views: [NoteTypeChange.CollectionView] = [.grid, .list, .table]
+    /// The collection views the new-note menu offers, in desktop's order; Dashboard needs Trilium 0.106, Task List 0.109.
+    static func collectionViews(supportsDashboard: Bool, supportsTasks: Bool = false) -> [NoteTypeChange.CollectionView] {
+        var views: [NoteTypeChange.CollectionView] = [.grid, .list, .calendar, .table]
         if supportsDashboard {
             views.append(.dashboard)
+        }
+        if supportsTasks {
+            views.append(.tasks)
         }
         return views
     }
@@ -29,6 +32,7 @@ enum NewNoteKind: Hashable, Sendable {
         case .geoMap: return "_template_geo_map"
         case .board: return "_template_board"
         case .presentation: return "_template_presentation"
+        case .tasks: return "_template_tasks"
         }
     }
 
@@ -68,12 +72,19 @@ enum NewNoteKind: Hashable, Sendable {
         case .type(let type):
             return type.creationInitialAttributes
         case .collection(let view):
-            return [
+            var attributes = [
                 NoteCreationAttribute(type: "relation", name: "template", value: Self.builtInTemplateNoteId(for: view)),
                 NoteCreationAttribute(type: "label", name: "collection", value: ""),
                 NoteCreationAttribute(type: "label", name: "viewType", value: view.rawValue),
                 NoteCreationAttribute(type: "label", name: "iconClass", value: view.iconClass),
             ]
+            if view == .tasks {
+                // Every task notifies when it is due. The list's own label, as Trilium sets it: its template has none.
+                attributes.append(NoteCreationAttribute(
+                    type: "label", name: TaskLabel.due, value: "", isInheritable: true, applyAfterTemplate: true
+                ))
+            }
+            return attributes
         }
     }
 
@@ -97,6 +108,7 @@ enum NewNoteKind: Hashable, Sendable {
         case .handwriting: return TriliumHandwriting.displayName
         case .mermaid: return String(localized: "Mermaid", comment: "Note type")
         case .mindMap: return String(localized: "Mind Map", comment: "Note type")
+        case .noteMap: return String(localized: "Note Map", comment: "Note menu item and screen title: a picture of the notes around a note")
         case .spreadsheet: return String(localized: "Spreadsheet", comment: "Note type")
         case .geoMap: return String(localized: "Geo Map", comment: "Note type")
         case .calendar: return String(localized: "Calendar", comment: "Note type: Trilium journal / calendar root")

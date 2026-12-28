@@ -73,25 +73,28 @@ final class ReminderScheduler {
         guard alerts.authorizationStatus != .denied else { return }
         lastRun[profileId] = now
         let reminders: [ReminderInfo]
+        let cardIds: [String: Set<String>]
         do {
             reminders = try await client.searchReminders(
                 range: Self.searchRange(from: now, timeZone: timeZone),
                 includeAdvanceNotification: true,
                 limit: Self.limit
             )
+            cardIds = reminders.isEmpty ? [:] : try await Self.cardIds(client: client)
         } catch {
             lastRun[profileId] = nil
             Log.sync.warning("Reminders: couldn't read the coming reminders: \(error)")
             return
         }
         // Asked the first time there is a reminder to set up (only while the app is in front).
-        if reminders.contains(where: { $0.occurrence?.isDismissed == false }), !(await alerts.requestAuthorizationIfNeeded()) {
+        if reminders.contains(where: { $0.occurrence?.isDismissed == false && $0.isSuppressed != true }), !(await alerts.requestAuthorizationIfNeeded()) {
             lastRun[profileId] = nil
             return
         }
         var kept: Set<String> = []
         for reminder in reminders {
-            guard let occurrence = reminder.occurrence, !occurrence.isDismissed,
+            // A task that is done or cancelled doesn't ring (the server raises no card either).
+            guard reminder.isSuppressed != true, let occurrence = reminder.occurrence, !occurrence.isDismissed,
                   let components = Self.triggerComponents(for: occurrence, timeZone: timeZone),
                   let fireDate = Calendar(identifier: .gregorian).date(from: components), fireDate > now
             else { continue }
@@ -101,6 +104,7 @@ final class ReminderScheduler {
                 for: reminder,
                 occurrence: occurrence,
                 hasEndNotification: ReminderIdentity.hasEndNotification(reminder, among: reminders),
+                cardIds: cardIds[ReminderIdentity.listKey(reminder)] ?? [],
                 profileId: profileId,
                 options: options,
                 note: noteInfo(reminder.noteId)
@@ -120,6 +124,18 @@ final class ReminderScheduler {
             }
         }
         await removeScheduled(profileId: profileId, keeping: kept)
+    }
+
+    /// The ids of the cards the coming reminders will have, from Trilium's list of reminders. Empty from a server
+    /// without that route: the ids are then computed (`ReminderIdentity`).
+    private static func cardIds(client: any TriliumClientProtocol) async throws -> [String: Set<String>] {
+        do {
+            let page = try await client.listReminders(ReminderListRequest(statuses: ["upcoming"], ignoreHoistedNote: true, limit: 4 * limit))
+            return ReminderIdentity.cardIds(in: page.entries)
+        } catch {
+            if case .notFound = APIError.from(error) { return [:] }
+            throw error
+        }
     }
 
     /// Takes away this server's reminders on the device, except `keeping` and snoozes.
@@ -155,6 +171,7 @@ final class ReminderScheduler {
         snoozedInfo[Key.cardId] = nil
         snoozedInfo[Key.raisedAt] = nil
         snoozedInfo[Key.notificationId] = nil
+        if info[Key.cardId] != nil { snoozedInfo[Key.cardIds] = nil }
         for key in [Key.title, Key.body, Key.deliveredAt] { snoozedInfo[key] = nil }
         content.userInfo = snoozedInfo
         let interval = max(60, duration.end(from: now).timeIntervalSince(now))
@@ -215,6 +232,7 @@ final class ReminderScheduler {
         for reminder: ReminderInfo,
         occurrence: ReminderOccurrenceInfo,
         hasEndNotification: Bool,
+        cardIds: Set<String> = [],
         profileId: String,
         options: NotificationOptions,
         note: NotificationNoteInfo?
@@ -245,6 +263,7 @@ final class ReminderScheduler {
         // What finds the server's card when the alarm is answered.
         let keys = ReminderIdentity.candidateKeys(for: reminder)
         if !keys.isEmpty { info[Key.keys] = keys.joined(separator: ",") }
+        if !cardIds.isEmpty { info[Key.cardIds] = cardIds.sorted().joined(separator: ",") }
         if let priority = reminder.priority { info[Key.priority] = priority }
         if let minutes = reminder.snoozeMinutes, minutes > 0 {
             info[Key.snooze] = ReminderDuration(days: minutes / ReminderDuration.minutesPerDay, minutes: minutes % ReminderDuration.minutesPerDay).serverText
@@ -267,11 +286,12 @@ final class ReminderScheduler {
     }
 
     /// Trilium's text of a reminder card (`buildLiveCard`): the description, or the default text without one. A
-    /// reminder that also notifies about the end has the default text first and the description on the next line.
+    /// reminder that also notifies about the end, and a due date, have the default text first and the description on
+    /// the next line.
     nonisolated static func body(for reminder: ReminderInfo, occurrence: ReminderOccurrenceInfo, hasEndNotification: Bool) -> String {
         let text = defaultText(for: reminder, occurrence: occurrence, hasEndNotification: hasEndNotification)
         guard let description = reminder.description?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty else { return text }
-        return hasEndNotification ? "\(text)\n\(description)" : description
+        return hasEndNotification || reminder.isDueDate ? "\(text)\n\(description)" : description
     }
 
     /// Trilium's `getDefaultText`: "Scheduled for" the start; for a reminder that also notifies about the end,
@@ -292,6 +312,9 @@ final class ReminderScheduler {
                 : String(localized: "Ends on \(end).", comment: "Reminder banner text about the last day of a whole-day event (Trilium's wording)")
         }
         let startText = localText(start, hasTime: hasTime)
+        if reminder.isDueDate {
+            return String(localized: "Due on \(startText).", comment: "Reminder banner text about the due date of a task (Trilium's wording)")
+        }
         guard hasEndNotification else {
             return String(localized: "Scheduled for \(startText).", comment: "Reminder banner text without a description: its start (Trilium's wording)")
         }
@@ -314,14 +337,26 @@ final class ReminderScheduler {
 
 /// A pulled change the reminders on this device depend on: a reminder label added, changed or removed, or a note
 /// deleted. The server reads `#reminder`, its `reminder:…` options, the longhand `startDate` / `startTime` / `endDate` /
-/// `endTime`, and `notificationGroup` for the title. Without this the alarms changed only at the next read of the
-/// list, so a reminder added while Trinote was open, then closed, never rang on the phone.
+/// `endTime` with their `recurrence`, its `recurrenceException` dates and the `calendar:…` labels that rename them, and
+/// `notificationGroup` for the title. For the due date of a task: `#due`, its `due:…` options, `dueDate`, `dueTime`,
+/// `taskRecurrence`, `taskSeries`, and `taskState`, since a closed task doesn't ring. Without this the alarms changed
+/// only at the next read of the list, so a reminder added while Trinote was open, then closed, never rang on the phone.
 enum ReminderSyncSignal {
-    private static let longhandLabels: Set<String> = ["startdate", "starttime", "enddate", "endtime", "notificationgroup"]
+    private static let labels: Set<String> = [
+        "reminder", "due",
+        "startdate", "starttime", "enddate", "endtime", "recurrence", "recurrenceexception",
+        "duedate", "duetime", "taskrecurrence", "taskseries", "taskstate",
+        "notificationgroup",
+    ]
+    private static let prefixes = ["reminder:", "due:"]
+    /// Of the `calendar:` labels only these name the labels of an event's dates; the others style the calendar.
+    private static let calendarNames: Set<String> = [
+        "calendar:startdate", "calendar:starttime", "calendar:enddate", "calendar:endtime", "calendar:recurrence",
+    ]
 
     static func isReminderLabel(_ name: String) -> Bool {
         let lowered = name.lowercased()
-        return lowered == "reminder" || lowered.hasPrefix("reminder:") || longhandLabels.contains(lowered)
+        return labels.contains(lowered) || calendarNames.contains(lowered) || prefixes.contains(where: lowered.hasPrefix)
     }
 
     static func touches(entityName: String, row: [String: Any]?) -> Bool {

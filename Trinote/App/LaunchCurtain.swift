@@ -14,9 +14,10 @@ enum LaunchDestination: Equatable {
     case anyNote
 }
 
-/// The cover over the window at cold start: the launch video (Settings → Appearance → Launch Animation), then the
-/// pulsing app icon if the app still isn't ready, lifted once the screen the launch lands on is drawn. The tree, the
-/// push to the last open tab and the note's first layout all happen underneath it.
+/// The cover over the window at cold start: the launch video (Settings → Appearance → Launch Animation), whose
+/// finished logo pulses while the app gets ready, then the app icon's loader if that takes long; lifted once the
+/// screen the launch lands on is drawn. The tree, the push to the last open tab and the note's first layout all happen
+/// underneath it.
 @Observable
 @MainActor
 final class LaunchCurtain {
@@ -40,7 +41,8 @@ final class LaunchCurtain {
     private(set) var treeIsShown = false
     private(set) var shownNoteIds: Set<String> = []
 
-    /// After the video, how long its last frame stays while the app is nearly ready, so the loader doesn't flash.
+    /// After the video, how long the finished logo pulses before the loader takes over. The video lasts one second, so
+    /// most launches end here, without a change of screen in between.
     @ObservationIgnored private let holdAfterVideo: Duration
     /// The longest the loader stays before the cover lifts anyway, so a missed signal never traps anyone.
     @ObservationIgnored private let loaderCap: Duration
@@ -48,7 +50,7 @@ final class LaunchCurtain {
     @ObservationIgnored private var capTask: Task<Void, Never>?
     @ObservationIgnored private let startedAt = ContinuousClock.now
 
-    init(phase: Phase, holdAfterVideo: Duration = .milliseconds(300), loaderCap: Duration = .seconds(6)) {
+    init(phase: Phase, holdAfterVideo: Duration = .milliseconds(2500), loaderCap: Duration = .seconds(6)) {
         self.phase = phase
         self.holdAfterVideo = holdAfterVideo
         self.loaderCap = loaderCap
@@ -213,11 +215,15 @@ struct LaunchCurtainView: View {
                 // Behind the app lock it waits at the start, and plays once unlocked.
                 canPlay: scenePhase == .active && !AppLock.shared.isLocked && !curtain.videoFinished,
                 rewinds: AppLock.shared.isLocked,
+                pulses: curtain.videoFinished,
                 onEnd: { curtain.videoDidEnd() },
                 onFail: { curtain.videoFailed() }
             )
         }
         .ignoresSafeArea()
+        // Fades as one picture. Otherwise the video and the background behind it fade separately, and the video's
+        // rectangle shows for a moment.
+        .compositingGroup()
         .contentShape(Rectangle())
         .onTapGesture { curtain.skipVideo() }
         .accessibilityElement(children: .ignore)
@@ -245,6 +251,8 @@ private struct LaunchVideoPlayerView: UIViewRepresentable {
     let url: URL
     let canPlay: Bool
     let rewinds: Bool
+    /// The video is over and the app isn't ready: its last frame, the finished logo, pulses.
+    let pulses: Bool
     let onEnd: () -> Void
     let onFail: () -> Void
 
@@ -252,14 +260,14 @@ private struct LaunchVideoPlayerView: UIViewRepresentable {
         let view = LaunchVideoUIView(url: url)
         view.onEnd = onEnd
         view.onFail = onFail
-        view.update(canPlay: canPlay, rewinds: rewinds)
+        view.update(canPlay: canPlay, rewinds: rewinds, pulses: pulses)
         return view
     }
 
     func updateUIView(_ uiView: LaunchVideoUIView, context: Context) {
         uiView.onEnd = onEnd
         uiView.onFail = onFail
-        uiView.update(canPlay: canPlay, rewinds: rewinds)
+        uiView.update(canPlay: canPlay, rewinds: rewinds, pulses: pulses)
     }
 
     static func dismantleUIView(_ uiView: LaunchVideoUIView, coordinator: ()) {
@@ -315,7 +323,8 @@ private final class LaunchVideoUIView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func update(canPlay: Bool, rewinds: Bool) {
+    func update(canPlay: Bool, rewinds: Bool, pulses: Bool) {
+        setPulsing(pulses)
         guard let player else { return }
         if canPlay {
             guard !isPlaying else { return }
@@ -330,6 +339,28 @@ private final class LaunchVideoUIView: UIView {
                 player.seek(to: .zero)
             }
         }
+    }
+
+    /// Fades toward the cover's own color behind the video, which is the video's background, so only the logo changes.
+    /// Core Animation runs it, so it keeps moving while the main thread is busy starting the app.
+    private func setPulsing(_ pulses: Bool) {
+        let key = "pulse"
+        guard pulses else {
+            layer.removeAnimation(forKey: key)
+            return
+        }
+        guard layer.animation(forKey: key) == nil else { return }
+        let pulse = CABasicAnimation(keyPath: "opacity")
+        pulse.fromValue = 1
+        pulse.toValue = 0.55
+        pulse.duration = 0.75
+        pulse.autoreverses = true
+        pulse.repeatCount = .infinity
+        pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        // The logo rests for a moment first; an app that is ready by then never shows a pulse.
+        pulse.beginTime = CACurrentMediaTime() + 0.25
+        pulse.isRemovedOnCompletion = false
+        layer.add(pulse, forKey: key)
     }
 
     func tearDown() {

@@ -1,15 +1,22 @@
 import CoreGraphics
 import Foundation
 
-/// The saved content of a Trilium v0.108 handwriting note, as Trilium's `ink_document.ts` reads and writes it
+/// The saved content of a Trilium handwriting note (v0.108 and later), as Trilium's `ink_document.ts` reads and writes it
 /// (`parseInkDocument`, `serializeInkDocument`) and `packages/commons/src/lib/handwriting.ts` encodes its strokes.
 ///
 /// World units are CSS pixels at 96 dpi, y growing downwards. In the pages layout the first A4 sheet's top-left corner
 /// is the origin.
 enum InkFormat {
-    /// Trilium's `HANDWRITING_FORMAT_VERSION`: what this writes, and the newest it edits. A later one is shown read-only,
-    /// as it can't tell what a save would lose.
-    static let version = 2
+    /// Trilium's `HANDWRITING_FORMAT_VERSION`: the newest this edits. A later one is shown read-only, as it can't tell
+    /// what a save would lose.
+    static let newestVersion = 4
+    /// A note is saved at the lowest version that holds what is on it, as an older Trilium only shows a note of a
+    /// version it doesn't know: 2 for most, 3 with something rotated, 4 with a cropped picture (`getSavedVersion`).
+    static let baseVersion = 2
+    static let rotatedVersion = 3
+    static let croppedVersion = 4
+    /// The precision of a saved crop, in fractions of the picture.
+    static let cropScale = 100_000.0
     static let positionScale = 10.0
     static let pressureScale = 255.0
     static let pageWidth = 794.0
@@ -18,11 +25,14 @@ enum InkFormat {
     /// The widest stroke a note can hold: the highlighter at its largest thickness.
     static let maxStrokeSize = 60.0
     static let defaultSensitivity = 60
-    static let highlighterAlpha = 0.35
+    static let highlighterAlpha = 0.5
     /// How much wider than the pen at the same thickness the highlighter draws.
     static let highlighterWidthFactor = 5.0
     static let textBoxPaddingX = 8.0
     static let textBoxPaddingY = 4.0
+    /// The size text is shown at in a box without a size of its own: Trilium's stock text-note size.
+    static let defaultFontSize = 17.6
+    static let fontSizes = 4.0...400.0
     static let minSheetSide = 16.0
     static let maxSheetSide = 20000.0
     static let maxSheets = 10000
@@ -98,6 +108,17 @@ struct InkBounds: Equatable, Sendable {
 
     var rect: CGRect { CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY) }
 
+    init(minX: Double, minY: Double, maxX: Double, maxY: Double) {
+        self.minX = minX
+        self.minY = minY
+        self.maxX = maxX
+        self.maxY = maxY
+    }
+
+    init(_ rect: CGRect) {
+        self.init(minX: rect.minX, minY: rect.minY, maxX: rect.maxX, maxY: rect.maxY)
+    }
+
     func union(_ other: InkBounds) -> InkBounds {
         InkBounds(minX: min(minX, other.minX), minY: min(minY, other.minY), maxX: max(maxX, other.maxX), maxY: max(maxY, other.maxY))
     }
@@ -148,7 +169,34 @@ struct InkImage: Equatable, Sendable {
     /// `api/attachments/{id}/image/{name}`.
     var url: String
     var attachmentId: String
+    /// Where the picture lies before it is turned; the part shown, for a cropped one.
     var rect: CGRect
+    /// Degrees, clockwise, around the picture's middle.
+    var rotation = 0.0
+    /// The part shown, as fractions of the picture; `nil` is all of it.
+    var crop: CGRect?
+
+    var shape: InkTurnedRect { InkTurnedRect(rect: rect, rotation: rotation, pivot: CGPoint(x: rect.midX, y: rect.midY)) }
+
+    /// Where the whole picture would lie, before it is turned.
+    var wholeRect: CGRect {
+        guard let crop else { return rect }
+        let width = rect.width / crop.width
+        let height = rect.height / crop.height
+        return CGRect(x: rect.minX - crop.minX * width, y: rect.minY - crop.minY * height, width: width, height: height)
+    }
+
+    /// `crop` cut at the edges of the picture, or `nil` when it shows nothing or, to the precision of a saved crop,
+    /// the whole picture (Trilium's `normalizeImageCrop`).
+    static func normalizedCrop(_ crop: CGRect) -> CGRect? {
+        let left = min(1, max(0, crop.origin.x))
+        let top = min(1, max(0, crop.origin.y))
+        let width = min(crop.size.width - (left - crop.origin.x), 1 - left)
+        let height = min(crop.size.height - (top - crop.origin.y), 1 - top)
+        guard width > 0, height > 0 else { return nil }
+        let isWhole = [left, top, 1 - left - width, 1 - top - height].allSatisfy { $0 * InkFormat.cropScale < 0.5 }
+        return isWhole ? nil : CGRect(x: left, y: top, width: width, height: height)
+    }
 }
 
 struct InkTextBox: Equatable, Sendable {
@@ -159,12 +207,75 @@ struct InkTextBox: Equatable, Sendable {
     /// In world units; `nil` is the reader's text-note font size.
     var fontSize: Double?
     var html: String
+    /// Degrees, clockwise, around the box's top-left corner.
+    var rotation = 0.0
+
+    /// The box once its text is measured: a box is as high as its text.
+    func shape(height: Double) -> InkTurnedRect {
+        InkTurnedRect(rect: CGRect(x: x, y: y, width: width, height: height), rotation: rotation, pivot: CGPoint(x: x, y: y))
+    }
 }
 
 struct InkNoteBox: Equatable, Sendable {
     var id: String
     var noteId: String
     var rect: CGRect
+    /// Degrees, clockwise, around the box's top-left corner.
+    var rotation = 0.0
+
+    var shape: InkTurnedRect { InkTurnedRect(rect: rect, rotation: rotation, pivot: rect.origin) }
+}
+
+/// A rectangle turned around a point: a picture around its middle, a box around its top-left corner.
+struct InkTurnedRect: Equatable, Sendable {
+    /// The rectangle before it is turned.
+    var rect: CGRect
+    /// Degrees, clockwise on the screen.
+    var rotation = 0.0
+    var pivot: CGPoint
+
+    /// From the rectangle as it lies upright to where it is drawn.
+    var transform: CGAffineTransform {
+        guard rotation != 0 else { return .identity }
+        return CGAffineTransform(translationX: pivot.x, y: pivot.y)
+            .rotated(by: rotation * .pi / 180)
+            .translatedBy(x: -pivot.x, y: -pivot.y)
+    }
+
+    /// Its corners as drawn, from the top left clockwise.
+    var corners: [CGPoint] {
+        let corners = [
+            CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
+            CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY),
+        ]
+        guard rotation != 0 else { return corners }
+        let transform = transform
+        return corners.map { $0.applying(transform) }
+    }
+
+    /// The upright rectangle around it as drawn.
+    var bounds: CGRect { rotation == 0 ? rect : Self.bounds(of: corners) }
+
+    func contains(_ point: CGPoint) -> Bool {
+        rect.contains(rotation == 0 ? point : point.applying(transform.inverted()))
+    }
+
+    static func bounds(of points: [CGPoint]) -> CGRect {
+        guard let first = points.first else { return .null }
+        var minX = first.x, minY = first.y, maxX = first.x, maxY = first.y
+        for point in points.dropFirst() {
+            minX = min(minX, point.x); maxX = max(maxX, point.x)
+            minY = min(minY, point.y); maxY = max(maxY, point.y)
+        }
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
+    /// A rotation from over −180 to 180, and exactly 0 for none.
+    static func normalized(_ degrees: Double) -> Double {
+        var turn = degrees.truncatingRemainder(dividingBy: 360)
+        if turn > 180 { turn -= 360 } else if turn <= -180 { turn += 360 }
+        return abs(turn) < 1e-7 || !turn.isFinite ? 0 : turn
+    }
 }
 
 struct InkSheetSpec: Equatable, Sendable {
@@ -234,7 +345,15 @@ struct InkPageLayout: Equatable, Sendable {
 /// and written back where it was: unknown fields of the note and of each object, objects of unknown kinds, and
 /// objects it reads but doesn't change, letter for letter.
 struct InkDocument {
-    enum Paper: String, CaseIterable, Sendable { case ruled, grid, dots, blank }
+    enum Paper: String, CaseIterable, Sendable {
+        case ruled, grid, dots
+        /// Made of triangles with vertical sides (Trilium v0.109).
+        case isometricGrid = "isometric_grid"
+        case isometricDots = "isometric_dots"
+        case blank
+
+        var isIsometric: Bool { self == .isometricGrid || self == .isometricDots }
+    }
     enum Layout: String, Sendable { case pages, infinite }
 
     /// One entry of `objects`, in drawing order (the first at the bottom).
@@ -260,7 +379,7 @@ struct InkDocument {
         var zoom: Double
     }
 
-    var version = InkFormat.version
+    var version = InkFormat.baseVersion
     private(set) var paper = Paper.ruled
     private(set) var layout = Layout.pages
     private(set) var sheets: [InkSheetSpec] = []
@@ -271,7 +390,26 @@ struct InkDocument {
 
     var pages: InkPageLayout { InkPageLayout(sizes: sheets) }
     /// Saved by a newer Trilium than this understands: shown, never saved.
-    var isNewerThanSupported: Bool { version > InkFormat.version }
+    var isNewerThanSupported: Bool { version > InkFormat.newestVersion }
+
+    /// The version the note is saved at: the lowest that holds what is on it.
+    var savedVersion: Int {
+        var isRotated = false
+        for entry in entries {
+            switch entry.kind {
+            case .image(let image):
+                if image.crop.flatMap(InkImage.normalizedCrop) != nil { return InkFormat.croppedVersion }
+                if Self.savedRotation(image.rotation) != 0 { isRotated = true }
+            case .text(let text):
+                if Self.savedRotation(text.rotation) != 0 { isRotated = true }
+            case .note(let note):
+                if Self.savedRotation(note.rotation) != 0 { isRotated = true }
+            case .stroke, .opaque:
+                break
+            }
+        }
+        return isRotated ? InkFormat.rotatedVersion : InkFormat.baseVersion
+    }
 
     var strokes: [InkStroke] {
         entries.compactMap { if case .stroke(let stroke) = $0.kind { return stroke } else { return nil } }
@@ -292,9 +430,9 @@ struct InkDocument {
         entries.compactMap { entry in
             switch entry.kind {
             case .stroke(let stroke): return stroke.bounds
-            case .image(let image): return InkBounds(minX: image.rect.minX, minY: image.rect.minY, maxX: image.rect.maxX, maxY: image.rect.maxY)
-            case .text(let text): return InkBounds(minX: text.x, minY: text.y, maxX: text.x + text.width, maxY: text.y)
-            case .note(let note): return InkBounds(minX: note.rect.minX, minY: note.rect.minY, maxX: note.rect.maxX, maxY: note.rect.maxY)
+            case .image(let image): return InkBounds(image.shape.bounds)
+            case .text(let text): return InkBounds(text.shape(height: 0).bounds)
+            case .note(let note): return InkBounds(note.shape.bounds)
             case .opaque: return nil
             }
         }
@@ -355,6 +493,7 @@ struct InkDocument {
                   let w = InkFormat.number(object["w"]), let h = InkFormat.number(object["h"]), w > 0, h > 0 else { return nil }
             return CGRect(x: x, y: y, width: w, height: h)
         }
+        let rotation = InkTurnedRect.normalized(InkFormat.number(object["r"]) ?? 0)
         switch object["o"] {
         case nil:
             guard let p = object["p"] as? [Any], p.count >= 3, let points = InkFormat.decodePoints(p) else { return .opaque }
@@ -372,19 +511,27 @@ struct InkDocument {
             ))
         case let kind as String where kind == "image":
             guard let url = object["url"] as? String, let attachmentId = imageAttachmentId(url), let rect = rect() else { return .opaque }
-            return .image(InkImage(id: objectId(prefix: "i"), url: url, attachmentId: attachmentId, rect: rect))
+            return .image(InkImage(
+                id: objectId(prefix: "i"), url: url, attachmentId: attachmentId, rect: rect, rotation: rotation, crop: parseCrop(object["c"])
+            ))
         case let kind as String where kind == "text":
             guard let html = object["html"] as? String, let x = InkFormat.number(object["x"]), let y = InkFormat.number(object["y"]),
                   let w = InkFormat.number(object["w"]), w > 0 else { return .opaque }
-            let fontSize = InkFormat.number(object["s"]).flatMap { $0 > 0 ? min(400, max(4, $0)) : nil }
-            return .text(InkTextBox(id: objectId(prefix: "t"), x: x, y: y, width: w, fontSize: fontSize, html: html))
+            let fontSize = InkFormat.number(object["s"]).flatMap { $0 > 0 ? min(InkFormat.fontSizes.upperBound, max(InkFormat.fontSizes.lowerBound, $0)) : nil }
+            return .text(InkTextBox(id: objectId(prefix: "t"), x: x, y: y, width: w, fontSize: fontSize, html: html, rotation: rotation))
         case let kind as String where kind == "note":
             guard let noteId = object["noteId"] as? String, noteId.range(of: "^[a-zA-Z0-9_]+$", options: .regularExpression) != nil,
                   let rect = rect() else { return .opaque }
-            return .note(InkNoteBox(id: objectId(prefix: "n"), noteId: noteId, rect: rect))
+            return .note(InkNoteBox(id: objectId(prefix: "n"), noteId: noteId, rect: rect, rotation: rotation))
         default:
             return .opaque
         }
+    }
+
+    /// The `c` of an image: `[x, y, width, height]` in fractions of the picture.
+    private static func parseCrop(_ raw: Any?) -> CGRect? {
+        guard let values = (raw as? [Any])?.compactMap(InkFormat.number), values.count == 4, (raw as? [Any])?.count == 4 else { return nil }
+        return InkImage.normalizedCrop(CGRect(x: values[0], y: values[1], width: values[2], height: values[3]))
     }
 
     /// The attachment of `api/attachments/{id}/image/{name}` (Trilium's `IMAGE_URL_PATTERN`), or `nil` for any other URL.
@@ -438,20 +585,21 @@ struct InkDocument {
 
     // MARK: Writing
 
-    /// The note as it is saved: its own fields as they were read, `version` as this writes it, and `objects` last
+    /// The note as it is saved: its own fields as they were read, `version` as low as its objects allow, and `objects` last
     /// with every entry as it was read or, for a stroke made here, as `serialize(_:)` writes it.
     func serialized() -> String {
+        let version = "\"version\":\(savedVersion)"
         var fields: [String] = []
         var wroteVersion = false
         for member in members {
             if member.key == "version" {
-                fields.append("\"version\":\(InkFormat.version)")
+                fields.append(version)
                 wroteVersion = true
             } else {
                 fields.append("\(Self.jsonString(member.key)):\(member.value)")
             }
         }
-        if !wroteVersion { fields.insert("\"version\":\(InkFormat.version)", at: 0) }
+        if !wroteVersion { fields.insert(version, at: 0) }
         if !members.contains(where: { $0.key == "paper" }) { fields.append("\"paper\":\(Self.jsonString(paper.rawValue))") }
         if !members.contains(where: { $0.key == "layout" }) { fields.append("\"layout\":\(Self.jsonString(layout.rawValue))") }
         fields.append("\"objects\":[\(entries.map(\.raw).joined(separator: ","))]")
@@ -575,7 +723,7 @@ struct InkDocument {
         var fields = ["\"o\":\"image\"", "\"id\":\(Self.jsonString(image.id))"]
         if let at { fields.append("\"at\":\(at)") }
         fields.append("\"url\":\(Self.jsonString(image.url))")
-        fields += Self.rectFields(image.rect)
+        fields += Self.fields(Self.rectChanges(image.rect) + [("r", Self.rotationJSON(image.rotation)), ("c", Self.cropJSON(image.crop))])
         let entry = Entry(raw: "{" + fields.joined(separator: ",") + "}", kind: .image(image))
         let firstAbove = entries.firstIndex { entry in
             if case .stroke = entry.kind { return true }
@@ -593,6 +741,7 @@ struct InkDocument {
             "\"w\":\(Self.jsonNumber(Self.round(text.width, 10)))",
         ]
         if let fontSize = text.fontSize { fields.append("\"s\":\(Self.jsonNumber(Self.round(fontSize, 10)))") }
+        fields += Self.fields([("r", Self.rotationJSON(text.rotation))])
         fields.append("\"html\":\(Self.jsonString(text.html))")
         entries.append(Entry(raw: "{" + fields.joined(separator: ",") + "}", kind: .text(text)))
     }
@@ -601,7 +750,7 @@ struct InkDocument {
         var fields = ["\"o\":\"note\"", "\"id\":\(Self.jsonString(note.id))"]
         if let at { fields.append("\"at\":\(at)") }
         fields.append("\"noteId\":\(Self.jsonString(note.noteId))")
-        fields += Self.rectFields(note.rect)
+        fields += Self.fields(Self.rectChanges(note.rect) + [("r", Self.rotationJSON(note.rotation))])
         entries.append(Entry(raw: "{" + fields.joined(separator: ",") + "}", kind: .note(note)))
     }
 
@@ -619,8 +768,8 @@ struct InkDocument {
                 ("p", "[" + InkFormat.encodePoints(stroke.points).map(String.init).joined(separator: ",") + "]"),
             ]
         case .image(let image):
-            var imageChanges = Self.rectChanges(image.rect)
-            // A picture cropped or turned is a new attachment; one only moved keeps its URL as written.
+            var imageChanges = Self.rectChanges(image.rect) + [("r", Self.rotationJSON(image.rotation)), ("c", Self.cropJSON(image.crop))]
+            // On a server before v0.109 a picture cropped or turned is a new attachment; any other keeps its URL as written.
             if case .image(let old) = entries[index].kind, old.url != image.url {
                 imageChanges.append(("url", Self.jsonString(image.url)))
             }
@@ -630,10 +779,11 @@ struct InkDocument {
                 ("x", Self.jsonNumber(Self.round(text.x, 10))), ("y", Self.jsonNumber(Self.round(text.y, 10))),
                 ("w", Self.jsonNumber(Self.round(text.width, 10))),
                 ("s", text.fontSize.map { Self.jsonNumber(Self.round($0, 10)) }),
+                ("r", Self.rotationJSON(text.rotation)),
                 ("html", Self.jsonString(text.html)),
             ]
         case .note(let note):
-            changes = Self.rectChanges(note.rect)
+            changes = Self.rectChanges(note.rect) + [("r", Self.rotationJSON(note.rotation))]
         case .opaque:
             return
         }
@@ -675,8 +825,27 @@ struct InkDocument {
         return "{" + members.map { "\(jsonString($0.key)):\($0.value)" }.joined(separator: ",") + "}"
     }
 
-    private static func rectFields(_ rect: CGRect) -> [String] {
-        rectChanges(rect).map { "\"\($0.0)\":\($0.1!)" }
+    /// The fields that have a value, as they are written.
+    private static func fields(_ values: [(String, String?)]) -> [String] {
+        values.compactMap { key, value in value.map { "\"\(key)\":\($0)" } }
+    }
+
+    /// A rotation as it is saved, in degrees to two decimals.
+    private static func savedRotation(_ rotation: Double) -> Double {
+        round(InkTurnedRect.normalized(rotation), 100)
+    }
+
+    /// The `r` of an object, left out for none.
+    private static func rotationJSON(_ rotation: Double) -> String? {
+        let saved = savedRotation(rotation)
+        return saved == 0 ? nil : jsonNumber(saved)
+    }
+
+    /// The `c` of an image, left out for a whole picture.
+    private static func cropJSON(_ crop: CGRect?) -> String? {
+        guard let crop = crop.flatMap(InkImage.normalizedCrop) else { return nil }
+        let values = [crop.minX, crop.minY, crop.width, crop.height]
+        return "[" + values.map { jsonNumber(round($0, InkFormat.cropScale)) }.joined(separator: ",") + "]"
     }
 
     private static func rectChanges(_ rect: CGRect) -> [(String, String?)] {

@@ -110,7 +110,7 @@ final class InkDocumentTests: XCTestCase {
     }
 
     func testANoteFromANewerTriliumIsMarked() {
-        XCTAssertTrue(InkDocument(content: ##"{"version":3,"objects":[]}"##).isNewerThanSupported)
+        XCTAssertTrue(InkDocument(content: ##"{"version":5,"objects":[]}"##).isNewerThanSupported)
         XCTAssertFalse(InkDocument(content: ##"{"version":"x","objects":[]}"##).isNewerThanSupported)
     }
 
@@ -153,15 +153,15 @@ final class InkDocumentTests: XCTestCase {
         let outline: [[Double]]
     }
 
-    /// Outlines made by perfect-freehand 1.2.0, called the way Trilium v0.108 calls it.
+    /// Outlines made by Trilium v0.109's own code (`getStrokeOutline`) with perfect-freehand 1.2.3.
     func testOutlinesMatchTriliumsDrawingLibrary() throws {
         let bundle = Bundle(for: Self.self)
-        let name = "ink-outlines-perfect-freehand-1.2.0"
+        let name = "ink-outlines-perfect-freehand-1.2.3"
         let url = try XCTUnwrap(
             bundle.url(forResource: name, withExtension: "json", subdirectory: "Fixtures") ?? bundle.url(forResource: name, withExtension: "json")
         )
         let references = try JSONDecoder().decode([String: Reference].self, from: Data(contentsOf: url))
-        XCTAssertEqual(references.count, 9)
+        XCTAssertEqual(references.count, 12)
         for (name, reference) in references.sorted(by: { $0.key < $1.key }) {
             let outline = InkStrokeOutline.outline(
                 points: reference.stroke.points, size: reference.stroke.size,
@@ -174,6 +174,61 @@ final class InkDocumentTests: XCTestCase {
                 XCTAssertEqual(point.y, reference.outline[index][1], accuracy: 1e-6, "\(name) point \(index) y")
             }
         }
+    }
+
+    func testThePenLiftingIsLeftOffTheEndOfAStroke() {
+        func stroke(_ pressures: [Double]) -> [Double] { pressures.enumerated().flatMap { [Double($0.offset) * 4, 10, $0.element] } }
+        XCTAssertEqual(InkStrokeOutline.trimmingLiftOff(stroke([0.5, 0.6, 0.7, 0.7, 0.7, 0.7, 0.2, 0.1])).count / 3, 6)
+        XCTAssertEqual(InkStrokeOutline.trimmingLiftOff(stroke([0.7, 0.7, 0.7, 0.7, 0.7, 0.7, 0.2, 0.2, 0.1, 0.1])).count / 3, 7, "at most three")
+        XCTAssertEqual(InkStrokeOutline.trimmingLiftOff(stroke([0.7, 0.65, 0.6, 0.55, 0.5, 0.45, 0.4])).count / 3, 7, "a stroke that fades keeps its end")
+        XCTAssertEqual(InkStrokeOutline.trimmingLiftOff(stroke([0.7, 0.1, 0.1])).count / 3, 3, "a short one is left alone")
+    }
+
+    // MARK: Rotation, crop and version
+
+    func testANoteIsSavedAtTheLowestVersionThatHoldsWhatIsOnIt() throws {
+        let picture = ##"{"o":"image","id":"i1","url":"api/attachments/a1/image/a.png","x":0,"y":0,"w":100,"h":50"##
+        func saved(_ objects: String, version: Int) -> String {
+            InkDocument(content: ##"{"version":\##(version),"paper":"ruled","layout":"pages","objects":[\##(objects)]}"##).serialized()
+        }
+        XCTAssertTrue(saved(picture + "}", version: 4).hasPrefix(##"{"version":2,"##))
+        XCTAssertTrue(saved(picture + ##","r":30}"##, version: 3).hasPrefix(##"{"version":3,"##))
+        XCTAssertTrue(saved(picture + ##","r":30,"c":[0.1,0,0.5,1]}"##, version: 4).hasPrefix(##"{"version":4,"##))
+        XCTAssertTrue(saved(picture + ##","c":[0,0,1,1]}"##, version: 4).hasPrefix(##"{"version":2,"##), "the whole picture is no crop")
+        XCTAssertTrue(saved(##"{"o":"text","id":"t","x":0,"y":0,"w":90,"html":"<p>a</p>","r":-90}"##, version: 3).hasPrefix(##"{"version":3,"##))
+        XCTAssertFalse(InkDocument(content: ##"{"version":4,"objects":[]}"##).isNewerThanSupported)
+        XCTAssertTrue(InkDocument(content: ##"{"version":5,"objects":[]}"##).isNewerThanSupported)
+    }
+
+    func testRotationAndCropAreReadWrittenAndKept() throws {
+        let content = ##"{"version":4,"paper":"isometric_dots","layout":"pages","objects":[{"o":"image","id":"i1","url":"api/attachments/a1/image/a.png","x":10,"y":20,"w":100,"h":50,"r":350,"c":[0.25,0,0.5,1]},{"o":"note","id":"n1","noteId":"abc","x":0,"y":0,"w":480,"h":320,"r":90}]}"##
+        var document = InkDocument(content: content)
+        XCTAssertEqual(document.paper, .isometricDots)
+        XCTAssertEqual(document.serialized(), content, "nothing changed, nothing rewritten")
+        var image = try XCTUnwrap(document.images.first)
+        XCTAssertEqual(image.rotation, -10, accuracy: 1e-9)
+        XCTAssertEqual(image.wholeRect, CGRect(x: -40, y: 20, width: 200, height: 50))
+        let note = try XCTUnwrap(document.notes.first)
+        XCTAssertEqual(note.shape.bounds.minX, -320, accuracy: 1e-6, "around its top-left corner")
+        XCTAssertEqual(note.shape.bounds.maxY, 480, accuracy: 1e-6)
+
+        image.rotation = 33.336
+        image.crop = CGRect(x: 1.0 / 3, y: 0, width: 0.5, height: 1)
+        document.update(.image(image), at: 0)
+        let saved = document.serialized()
+        XCTAssertTrue(saved.contains(##""r":33.34,"c":[0.33333,0,0.5,1]"##), saved)
+        image.rotation = 0
+        image.crop = nil
+        document.update(.image(image), at: 0)
+        XCTAssertTrue(document.serialized().contains(##""x":10,"y":20,"w":100,"h":50}"##), "both are left out for none: \(document.serialized())")
+    }
+
+    func testATurnedPictureCountsForThePagesAsItIsDrawn() {
+        // 1100 high across the first sheet's end, once turned upright on its side it stays on the sheet.
+        let upright = ##"{"o":"image","id":"i1","url":"api/attachments/a1/image/a.png","x":100,"y":600,"w":100,"h":800"##
+        func pages(_ object: String) -> Int { InkDocument(content: ##"{"version":3,"layout":"pages","objects":[\##(object)]}"##).pageCount }
+        XCTAssertEqual(pages(upright + "}"), 3)
+        XCTAssertEqual(pages(upright + ##","r":90}"##), 2)
     }
 
     func testAStrokesPathIsClosedAndCoversItsPoints() {

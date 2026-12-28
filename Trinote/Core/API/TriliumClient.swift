@@ -159,6 +159,17 @@ protocol TriliumClientProtocol: Actor, Sendable {
     /// `PUT /api/notes/:noteId/attributes`: replaces the note's own attributes with `attributes`, in that order
     /// (desktop's attribute editor save). Auto-link attributes left out of the list are kept.
     func replaceOwnedAttributes(noteId: String, _ attributes: [OwnedAttributeUpdate]) async throws
+    /// Sets or removes some of a note's own attributes, in order, and leaves the others. One request on Trilium v0.109
+    /// (`PATCH /api/notes/:noteId/attributes`), so all of them are saved or none; one after the other on older servers.
+    func changeNoteAttributes(noteId: String, _ changes: [AttributeChange]) async throws
+    /// When notes were created, by id (`POST /api/notes/metadata`, Trilium 0.106+); empty on older servers.
+    func noteCreationDates(_ noteIds: [String]) async throws -> [String: Date]
+    /// `POST /api/notes/:id/calendar/split-series` (Trilium v0.109+): a copy of a repeating event under `parentNoteId` takes
+    /// the dates from `occurrence` (`YYYY-MM-DD`) on, and the event ends the day before. Returns the copy's id.
+    func splitCalendarSeries(noteId: String, occurrence: String, parentNoteId: String) async throws -> String
+    /// `POST /api/note-map/:id/:kind`: the notes of a note map and the links between them. Before v0.109 the server knows no
+    /// `rootLinks`, and ignores the depth.
+    func getNoteMap(noteId: String, settings: NoteMapSettings) async throws -> NoteMapResponse
     /// `PUT /api/notes/:noteId/attribute`: creates or updates one attribute, returning the id that now holds it.
     func updateNoteAttribute(_ request: UpdateNoteAttributeRequest) async throws -> String?
     /// `GET /api/attribute-names/?type=&query=`: names in use on the server (and Trilium's built-ins) containing `query`.
@@ -249,16 +260,37 @@ protocol TriliumClientProtocol: Actor, Sendable {
     /// `POST /api/notifications/dismiss` with `reason` `user` or `force`; returns how many the server kept.
     func dismissNotifications(_ refs: [TriliumNotificationRef], reason: String) async throws -> Int
     /// `GET /api/reminders/notification/:id`.
-    func getReminderPrompt(cardId: String) async throws -> ReminderPromptInfo
+    func getReminderPrompt(cardId: String, raisedAt: String?) async throws -> ReminderPromptInfo
+    /// `POST /api/reminders/mark` (Trilium v0.109+): sets the state of a task from the card of its due date. Returns the
+    /// body for `undoReminderMark`.
+    func markReminder(_ request: ReminderMarkRequest) async throws -> Data
+    /// `POST /api/reminders/mark/undo`: gives the task the labels back that it had. The card stays answered.
+    func undoReminderMark(_ undo: Data) async throws
     /// `POST /api/reminders/snooze`.
     func snoozeReminder(_ ref: TriliumNotificationRef, duration: String) async throws
-    /// `POST /api/reminders/dismiss`.
-    func dismissReminder(_ ref: TriliumNotificationRef) async throws -> ReminderDismissResponse
-    /// `POST /api/reminders/reschedule`, `start` as `YYYY-MM-DD` or `YYYY-MM-DD HH:mm`.
-    func rescheduleReminder(reference: ReminderReference, start: String) async throws
+    /// `POST /api/reminders/dismiss`, with the new `start` (`YYYY-MM-DD` or `YYYY-MM-DD HH:mm`) of a reminder that
+    /// asks for one; its end moves as far as the start.
+    func dismissReminder(_ ref: TriliumNotificationRef, start: String?) async throws
+    /// `POST /api/reminders/list` (Trilium v0.109+).
+    func listReminders(_ request: ReminderListRequest) async throws -> ReminderListPage
+    /// `POST /api/reminders/remove` (Trilium v0.109+): deletes the reminder `definition` names. False when it has changed.
+    func removeReminder(definition: String, isUnscheduledIncluded: Bool?, expectedLabels: [ReminderSeenLabel]?) async throws -> Bool
+    /// `POST /api/reminders/status` (Trilium v0.109+), by note id; a note without a reminder is left out.
+    func reminderStatuses(noteIds: [String]) async throws -> [String: ReminderNoteStatus]
     /// `POST /api/reminders/search`: reminders with an occurrence in `range` (Trilium's range grammar, wall clock in
     /// the reminder time zone), soonest first.
     func searchReminders(range: String, includeAdvanceNotification: Bool, limit: Int) async throws -> [ReminderInfo]
+    /// A reminder or notification route as a script calls it: the body and the answer pass through unread, and the
+    /// script's note is named as the source. `path` is percent-encoded.
+    func scriptRoute(method: String, path: String, query: [String: String]?, body: JSONValue?, scriptNoteId: String) async throws -> JSONValue
+    /// Downloads an exported file into `folder`, named as the server names it, else `fallbackName`.
+    func downloadExport(path: String, to folder: URL, fallbackName: String) async throws -> URL
+    /// Imports one file under a note (`POST /api/notes/:id/notes-import`). `form` is the finished multipart body, sent
+    /// from disk; `onUpload` hears how much of it went out, from any thread. Returns the note the import made: the one
+    /// of the file, or the top one of an archive.
+    func importNotes(parentNoteId: String, form: MultipartFormFile, onUpload: @escaping @Sendable (Double) -> Void) async throws -> String
+    /// The plugins installed on the server (`GET /api/plugins`, Trilium v0.109+).
+    func getPlugins() async throws -> [TriliumPlugin]
 }
 
 /// Whether the incremental pull (`/api/sync/check`, `/api/sync/changed`) can run.
@@ -291,14 +323,33 @@ extension TriliumClientProtocol {
     func syncPullAvailability() async -> SyncPullAvailability { .available }
     func setSyncPullCursor(_ cursor: Int64) async {}
     func getNotifications(after: String?) async throws -> TriliumNotificationPage { throw APIError.notFound("/api/notifications") }
+    func scriptRoute(method: String, path: String, query: [String: String]?, body: JSONValue?, scriptNoteId: String) async throws -> JSONValue {
+        throw APIError.notFound(path)
+    }
+    func getPlugins() async throws -> [TriliumPlugin] { throw APIError.notFound("/api/plugins") }
+    func downloadExport(path: String, to folder: URL, fallbackName: String) async throws -> URL { throw APIError.notFound(path) }
+    func importNotes(parentNoteId: String, form: MultipartFormFile, onUpload: @escaping @Sendable (Double) -> Void) async throws -> String {
+        throw APIError.notFound("/api/notes/notes-import")
+    }
     func setNotificationState(_ refs: [TriliumNotificationRef], state: String) async throws { throw APIError.notFound("/api/notifications/state") }
     func dismissNotifications(_ refs: [TriliumNotificationRef], reason: String) async throws -> Int {
         throw APIError.notFound("/api/notifications/dismiss")
     }
-    func getReminderPrompt(cardId: String) async throws -> ReminderPromptInfo { throw APIError.notFound("/api/reminders/notification") }
+    func getReminderPrompt(cardId: String) async throws -> ReminderPromptInfo { try await getReminderPrompt(cardId: cardId, raisedAt: nil) }
+    func getReminderPrompt(cardId: String, raisedAt: String?) async throws -> ReminderPromptInfo { throw APIError.notFound("/api/reminders/notification") }
+    func markReminder(_ request: ReminderMarkRequest) async throws -> Data { throw APIError.notFound("/api/reminders/mark") }
+    func undoReminderMark(_ undo: Data) async throws { throw APIError.notFound("/api/reminders/mark/undo") }
     func snoozeReminder(_ ref: TriliumNotificationRef, duration: String) async throws { throw APIError.notFound("/api/reminders/snooze") }
-    func dismissReminder(_ ref: TriliumNotificationRef) async throws -> ReminderDismissResponse { throw APIError.notFound("/api/reminders/dismiss") }
-    func rescheduleReminder(reference: ReminderReference, start: String) async throws { throw APIError.notFound("/api/reminders/reschedule") }
+    func dismissReminder(_ ref: TriliumNotificationRef, start: String?) async throws { throw APIError.notFound("/api/reminders/dismiss") }
+    func splitCalendarSeries(noteId: String, occurrence: String, parentNoteId: String) async throws -> String {
+        throw APIError.notFound("/api/notes/calendar/split-series")
+    }
+    func getNoteMap(noteId: String, settings: NoteMapSettings) async throws -> NoteMapResponse { throw APIError.notFound("/api/note-map") }
+    func listReminders(_ request: ReminderListRequest) async throws -> ReminderListPage { throw APIError.notFound("/api/reminders/list") }
+    func removeReminder(definition: String, isUnscheduledIncluded: Bool?, expectedLabels: [ReminderSeenLabel]?) async throws -> Bool {
+        throw APIError.notFound("/api/reminders/remove")
+    }
+    func reminderStatuses(noteIds: [String]) async throws -> [String: ReminderNoteStatus] { throw APIError.notFound("/api/reminders/status") }
     func searchReminders(range: String, includeAdvanceNotification: Bool, limit: Int) async throws -> [ReminderInfo] {
         throw APIError.notFound("/api/reminders/search")
     }
@@ -435,6 +486,22 @@ private struct NativeNoteDetailRow: Decodable {
 
 private enum TriliumHTTP {
     static let csrfHeader = "x-csrf-token"
+}
+
+/// Why the server didn't open its protected session.
+enum ProtectedSessionRefusal: LocalizedError, Equatable, Sendable {
+    case wrongPassword
+    /// Trilium v0.109+: ten wrong passwords within 15 minutes.
+    case tooManyTries
+
+    var errorDescription: String? {
+        switch self {
+        case .wrongPassword:
+            String(localized: "That isn't the document password.", comment: "Offline unlock of protected notes: wrong password")
+        case .tooManyTries:
+            String(localized: "Too many wrong passwords. Try again in 15 minutes.", comment: "Unlock of protected notes: the server refuses more tries for a while")
+        }
+    }
 }
 
 private struct ProtectedSessionLoginResponse: Decodable {
@@ -887,7 +954,15 @@ actor TriliumClient: TriliumClientProtocol {
         }
         struct Body: Encodable { let password: String }
         let body = Body(password: password)
-        let resp: ProtectedSessionLoginResponse = try await postJSON("/api/login/protected", body: body, csrf: true)
+        let resp: ProtectedSessionLoginResponse
+        do {
+            resp = try await postJSON("/api/login/protected", body: body, csrf: true)
+        } catch APIError.serverError(let status, _) where status == 400 {
+            // Trilium v0.109 refuses a wrong password with an error; before, it answered `success: false`.
+            throw ProtectedSessionRefusal.wrongPassword
+        } catch APIError.serverError(let status, _) where status == 429 {
+            throw ProtectedSessionRefusal.tooManyTries
+        }
         if !resp.success {
             if resp.code == "data-key-unreadable" {
                 // Not a wrong password: asking again (or resetting it) wouldn't help.
@@ -896,7 +971,7 @@ actor TriliumClient: TriliumClientProtocol {
                     comment: "Protected notes unlock: Trilium accepted the password but can't read its data key"
                 ))
             }
-            throw APIError.unknown(resp.message ?? "Incorrect document password.")
+            throw ProtectedSessionRefusal.wrongPassword
         }
     }
 
@@ -1076,7 +1151,10 @@ actor TriliumClient: TriliumClientProtocol {
 
         if looksLikeLoginPage {
             throw APIError.decodingFailed(
-                "The server still shows the login page \u{2014} the session cookie may not be sticking after sign-in. Confirm the password in Safari."
+                String(
+                    localized: "The server still shows the login page. The session cookie may not be kept after signing in. Check the password in Safari.",
+                    comment: "Server error message, detail"
+                )
             )
         }
 
@@ -1343,6 +1421,18 @@ actor TriliumClient: TriliumClientProtocol {
         }
     }
 
+    func scriptRoute(method: String, path: String, query: [String: String]?, body: JSONValue?, scriptNoteId: String) async throws -> JSONValue {
+        let data = try await notificationRoute(
+            path: path, method: method, queryParams: query, jsonBody: try body.map { try encoder.encode($0) },
+            pathIsPercentEncoded: true, scriptNoteId: scriptNoteId
+        )
+        return data.isEmpty ? .null : (try? decoder.decode(JSONValue.self, from: data)) ?? .null
+    }
+
+    func getPlugins() async throws -> [TriliumPlugin] {
+        try await get("/api/plugins", csrf: false)
+    }
+
     func setNotificationState(_ refs: [TriliumNotificationRef], state: String) async throws {
         struct Body: Encodable { let refs: [TriliumNotificationRef]; let state: String }
         _ = try await notificationRoute(
@@ -1362,10 +1452,23 @@ actor TriliumClient: TriliumClientProtocol {
         return (try? decoder.decode(TriliumNotificationDismissResult.self, from: data))?.refused ?? 0
     }
 
-    func getReminderPrompt(cardId: String) async throws -> ReminderPromptInfo {
+    func markReminder(_ request: ReminderMarkRequest) async throws -> Data {
+        let data = try await notificationRoute(path: "/api/reminders/mark", method: "POST", jsonBody: try encoder.encode(request))
+        guard let undo = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["undo"] as? [String: Any] else {
+            throw APIError.decodingFailed("/api/reminders/mark")
+        }
+        return try JSONSerialization.data(withJSONObject: undo)
+    }
+
+    func undoReminderMark(_ undo: Data) async throws {
+        _ = try await notificationRoute(path: "/api/reminders/mark/undo", method: "POST", jsonBody: undo)
+    }
+
+    func getReminderPrompt(cardId: String, raisedAt: String?) async throws -> ReminderPromptInfo {
         let data = try await notificationRoute(
             path: "/api/reminders/notification/\(Self.percentEncodePathSegment(cardId))",
             method: "GET",
+            queryParams: raisedAt.map { ["raisedAt": $0] },
             pathIsPercentEncoded: true
         )
         do {
@@ -1384,22 +1487,60 @@ actor TriliumClient: TriliumClientProtocol {
         )
     }
 
-    func dismissReminder(_ ref: TriliumNotificationRef) async throws -> ReminderDismissResponse {
+    func dismissReminder(_ ref: TriliumNotificationRef, start: String?) async throws {
+        struct Body: Encodable { let id: String; let raisedAt: String; let start: String? }
         let data = try await notificationRoute(
             path: "/api/reminders/dismiss",
             method: "POST",
-            jsonBody: try encoder.encode(ref)
+            jsonBody: try encoder.encode(Body(id: ref.id, raisedAt: ref.raisedAt, start: start))
         )
-        return (try? decoder.decode(ReminderDismissResponse.self, from: data)) ?? ReminderDismissResponse(reschedule: nil)
-    }
-
-    func rescheduleReminder(reference: ReminderReference, start: String) async throws {
-        struct Body: Encodable { let reference: ReminderReference; let start: String }
+        // Trilium answers 204 since v0.109. Builds of its main branch from before the release ignore `start` and
+        // name the reminder to move instead, for a second route.
+        guard let start, let answer = try? decoder.decode(ReminderDismissResponse.self, from: data),
+              let reschedule = answer.reschedule
+        else { return }
+        struct RescheduleBody: Encodable { let reference: ReminderReference; let start: String }
         _ = try await notificationRoute(
             path: "/api/reminders/reschedule",
             method: "POST",
-            jsonBody: try encoder.encode(Body(reference: reference, start: start))
+            jsonBody: try encoder.encode(RescheduleBody(reference: reschedule.reference, start: start))
         )
+    }
+
+    func removeReminder(definition: String, isUnscheduledIncluded: Bool?, expectedLabels: [ReminderSeenLabel]?) async throws -> Bool {
+        struct Body: Encodable { let definition: String; let isUnscheduledIncluded: Bool?; let expectedLabels: [ReminderSeenLabel]? }
+        struct Answer: Decodable { let isRemoved: Bool }
+        let data = try await notificationRoute(
+            path: "/api/reminders/remove", method: "POST",
+            jsonBody: try encoder.encode(Body(definition: definition, isUnscheduledIncluded: isUnscheduledIncluded, expectedLabels: expectedLabels))
+        )
+        do {
+            return try decoder.decode(Answer.self, from: data).isRemoved
+        } catch {
+            throw APIError.decodingFailed(error.localizedDescription)
+        }
+    }
+
+    func reminderStatuses(noteIds: [String]) async throws -> [String: ReminderNoteStatus] {
+        let data = try await notificationRoute(path: "/api/reminders/status", method: "POST", jsonBody: try encoder.encode(["noteIds": noteIds]))
+        do {
+            return try decoder.decode([String: ReminderNoteStatus].self, from: data)
+        } catch {
+            throw APIError.decodingFailed(error.localizedDescription)
+        }
+    }
+
+    func listReminders(_ request: ReminderListRequest) async throws -> ReminderListPage {
+        let data = try await notificationRoute(
+            path: "/api/reminders/list",
+            method: "POST",
+            jsonBody: try encoder.encode(request)
+        )
+        do {
+            return try decoder.decode(ReminderListPage.self, from: data)
+        } catch {
+            throw APIError.decodingFailed(error.localizedDescription)
+        }
     }
 
     func searchReminders(range: String, includeAdvanceNotification: Bool, limit: Int) async throws -> [ReminderInfo] {
@@ -1427,7 +1568,8 @@ actor TriliumClient: TriliumClientProtocol {
         method: String,
         queryParams: [String: String]? = nil,
         jsonBody: Data? = nil,
-        pathIsPercentEncoded: Bool = false
+        pathIsPercentEncoded: Bool = false,
+        scriptNoteId: String? = nil
     ) async throws -> Data {
         var request = try buildRequest(
             path: path,
@@ -1437,6 +1579,7 @@ actor TriliumClient: TriliumClientProtocol {
             jsonBody: jsonBody != nil,
             pathIsPercentEncoded: pathIsPercentEncoded
         )
+        if let scriptNoteId { request.setValue(scriptNoteId, forHTTPHeaderField: "trilium-script-note-id") }
         if let jsonBody {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = jsonBody
@@ -1860,6 +2003,7 @@ actor TriliumClient: TriliumClientProtocol {
             let noteId: String?
             let branchId: String?
             let templateNoteId: String?
+            let attributes: [OwnedAttributeUpdate]?
         }
         let body = Body(
             title: request.title,
@@ -1871,7 +2015,8 @@ actor TriliumClient: TriliumClientProtocol {
             isProtected: request.isProtected,
             noteId: request.noteId,
             branchId: request.branchId,
-            templateNoteId: request.templateNoteId
+            templateNoteId: request.templateNoteId,
+            attributes: request.attributes
         )
         let path = "/api/notes/\(request.parentNoteId)/children"
         let q = ["target": "into"]
@@ -2155,7 +2300,7 @@ actor TriliumClient: TriliumClientProtocol {
             let message: String?
         }
         if let outcome = try? decoder.decode(Outcome.self, from: data), outcome.success == false {
-            throw APIError.rejected(outcome.message ?? "Trilium did not make the change.")
+            throw APIError.rejected(outcome.message ?? String(localized: "Trilium did not make the change.", comment: "Server error message"))
         }
     }
 
@@ -2355,6 +2500,58 @@ actor TriliumClient: TriliumClientProtocol {
         try await putJSONVoid("/api/notes/\(Self.checkedId(noteId))/attributes", body: attributes, csrf: true)
     }
 
+    func noteCreationDates(_ noteIds: [String]) async throws -> [String: Date] {
+        guard !noteIds.isEmpty, TriliumServerCompatibility.supportsBulkNoteMetadata(lastFetchedAppInfo) else { return [:] }
+        struct Row: Decodable { let utcDateCreated: String? }
+        let rows: [String: Row] = try await postJSON("/api/notes/metadata", body: TreeLoadRequest(noteIds: noteIds), csrf: true)
+        return rows.compactMapValues { row in row.utcDateCreated?.triliumDate() }
+    }
+
+    func changeNoteAttributes(noteId: String, _ changes: [AttributeChange]) async throws {
+        guard !changes.isEmpty else { return }
+        if TriliumServerCompatibility.usesV0109(lastFetchedAppInfo) {
+            return try await putJSONVoid("/api/notes/\(Self.checkedId(noteId))/attributes", method: "PATCH", body: changes, csrf: true)
+        }
+        let own = try await getNote(noteId).attributes.filter { $0.noteId == noteId }.sorted { $0.position < $1.position }
+        for change in changes {
+            let matching = own.filter {
+                $0.type == change.type && $0.name == change.name && (change.attributeId == nil || $0.attributeId == change.attributeId)
+            }
+            if let value = change.value {
+                if change.attributeId != nil, matching.isEmpty { continue }
+                guard matching.first?.value != value else { continue }
+                _ = try await updateNoteAttribute(UpdateNoteAttributeRequest(
+                    noteId: noteId, attributeId: matching.first?.attributeId, type: change.type, name: change.name, value: value
+                ))
+            } else {
+                for attribute in matching {
+                    try await deleteAttribute(noteId: noteId, attributeId: attribute.attributeId)
+                }
+            }
+        }
+    }
+
+    func splitCalendarSeries(noteId: String, occurrence: String, parentNoteId: String) async throws -> String {
+        struct Body: Encodable { let occurrence: String, parentNoteId: String }
+        struct Answer: Decodable {
+            struct Note: Decodable { let noteId: String }
+            let note: Note
+        }
+        let answer: Answer = try await postJSON(
+            "/api/notes/\(Self.checkedId(noteId))/calendar/split-series", body: Body(occurrence: occurrence, parentNoteId: parentNoteId), csrf: true
+        )
+        return answer.note.noteId
+    }
+
+    func getNoteMap(noteId: String, settings: NoteMapSettings) async throws -> NoteMapResponse {
+        struct Body: Encodable { let excludeRelations: [String], includeRelations: [String], depth: Int? }
+        return try await postJSON(
+            "/api/note-map/\(Self.checkedId(noteId))/\(settings.kind.rawValue)",
+            body: Body(excludeRelations: settings.excluded, includeRelations: settings.included, depth: settings.kind == .linked ? settings.depth : nil),
+            csrf: true
+        )
+    }
+
     func updateNoteAttribute(_ request: UpdateNoteAttributeRequest) async throws -> String? {
         if let attributeId = request.attributeId { _ = try Self.checkedId(attributeId) }
         var urlRequest = try buildRequest(
@@ -2469,10 +2666,10 @@ actor TriliumClient: TriliumClientProtocol {
         )
         let result = try decoder.decode(UploadAttachmentResponse.self, from: respData)
         guard result.uploaded else {
-            throw APIError.serverError(statusCode: 200, message: result.message ?? "Attachment upload failed.")
+            throw APIError.serverError(statusCode: 200, message: result.message ?? String(localized: "Attachment upload failed.", comment: "Server error message"))
         }
         guard let attachmentId = TriliumAttachmentURLParser.attachmentId(fromUploadResultURL: result.url) else {
-            throw APIError.unknown("Upload succeeded but attachment ID was missing from server response.")
+            throw APIError.unknown(String(localized: "The attachment was uploaded, but the server did not say which one it is.", comment: "Server error message, detail"))
         }
         return attachmentId
     }
@@ -2558,7 +2755,7 @@ actor TriliumClient: TriliumClientProtocol {
         if let byTitle = attachments.last(where: { $0.title == title }) {
             return byTitle
         }
-        throw APIError.unknown("Attachment was created but could not be located.")
+        throw APIError.unknown(String(localized: "The attachment was created but could not be found.", comment: "Server error message, detail"))
     }
 
     func renameAttachment(attachmentId: String, title: String) async throws {
@@ -2768,6 +2965,91 @@ actor TriliumClient: TriliumClientProtocol {
         return OfficePreviewResponse(html: String(decoding: data, as: UTF8.self))
     }
 
+    /// How long an export may take in all.
+    private static let exportTotalTimeout: TimeInterval = 3600
+    /// How long the server may take between two pieces of an export; it reads every note of the subtree.
+    private static let exportTimeout: TimeInterval = 600
+
+    func downloadExport(path: String, to folder: URL, fallbackName: String) async throws -> URL {
+        var request = try buildRequest(path: path, method: "GET", queryParams: nil, csrf: false, jsonBody: false)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.timeoutInterval = Self.exportTimeout
+        let (file, response) = try await longRunningSession.download(for: request)
+        defer { try? FileManager.default.removeItem(at: file) }
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            // A refusal is a line of text here, not JSON.
+            let text = (try? Data(contentsOf: file)).map { String(decoding: $0.prefix(2000), as: UTF8.self) } ?? ""
+            if http.statusCode == 401, text.contains("rotected session") { throw NoteExporter.Problem.locked }
+            if http.statusCode >= 500, !text.isEmpty, !text.hasPrefix("{"), !text.hasPrefix("<") {
+                throw APIError.serverError(statusCode: http.statusCode, message: text)
+            }
+            try validateResponse(response, data: Data(text.utf8))
+        }
+        try validateResponse(response, data: Data())
+        let name = ExportFolder.fileName(suggested: Self.fileName(ofDownload: response), fallback: fallbackName)
+        let destination = folder.appendingPathComponent(name)
+        try FileManager.default.moveItem(at: file, to: destination)
+        try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: destination.path)
+        return destination
+    }
+
+    /// How long an import may take in all; the server answers once every note is made, as Trilium's own page waits.
+    private static let importTotalTimeout: TimeInterval = 3600
+
+    func importNotes(parentNoteId: String, form: MultipartFormFile, onUpload: @escaping @Sendable (Double) -> Void) async throws -> String {
+        var request = try buildRequest(path: "/api/notes/\(parentNoteId)/notes-import", method: "POST", queryParams: nil, csrf: true, jsonBody: false)
+        request.setValue(form.contentType, forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = Self.importTotalTimeout
+        let progress = UploadProgressDelegate(onProgress: onUpload)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await longRunningSession.upload(for: request, fromFile: form.url, delegate: progress)
+        } catch let error as URLError where progress.isComplete && [.timedOut, .networkConnectionLost].contains(error.code) {
+            throw NoteImporter.Problem.stillRunning
+        }
+        if let http = response as? HTTPURLResponse {
+            switch http.statusCode {
+            // A proxy in front of Trilium gave up waiting; Trilium carries on.
+            case 502, 504: throw NoteImporter.Problem.stillRunning
+            case 413: throw NoteImporter.Problem.tooLarge
+            case 400...599 where http.statusCode != 401:
+                if let refusal = Self.importRefusal(from: data) { throw NoteImporter.Problem.refused(refusal) }
+            default: break
+            }
+        }
+        try validateResponse(response, data: data)
+        struct Imported: Decodable { let noteId: String }
+        return try decoder.decode(Imported.self, from: data).noteId
+    }
+
+    /// The reason in a refused import. Trilium wraps it: "Import failed with following error: '…'. More details …".
+    static func importRefusal(from data: Data) -> String? {
+        struct Body: Decodable { let message: String? }
+        let decoder = JSONDecoder()
+        let text = (try? decoder.decode(Body.self, from: data))?.message ?? (try? decoder.decode(String.self, from: data)) ?? {
+            let raw = String(decoding: data.prefix(2000), as: UTF8.self)
+            return raw.hasPrefix("<") || raw.hasPrefix("{") ? nil : raw
+        }()
+        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty else { return nil }
+        guard let start = text.range(of: "following error: '"), let end = text.range(of: "'. More details", options: .backwards),
+              start.upperBound < end.lowerBound
+        else { return text }
+        return String(text[start.upperBound..<end.lowerBound])
+    }
+
+    /// The file name of a `Content-Disposition` header, its UTF-8 form first.
+    static func fileName(ofDownload response: URLResponse) -> String? {
+        guard let header = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition") else { return nil }
+        if let range = header.range(of: #"filename\*=UTF-8''[^;]+"#, options: [.regularExpression, .caseInsensitive]) {
+            let encoded = header[range].drop { $0 != "'" }.dropFirst(2)
+            if let name = String(encoded).removingPercentEncoding?.nilIfEmpty { return name }
+        }
+        guard let range = header.range(of: #"filename="[^"]+""#, options: [.regularExpression, .caseInsensitive]) else { return nil }
+        let quoted = String(header[range].drop { $0 != "\"" }.dropFirst().dropLast())
+        return quoted.removingPercentEncoding ?? quoted
+    }
+
     private func dataForLongRunningRequest(_ request: URLRequest) async throws -> (Data, URLResponse) {
         try await dataForLongRunningRequest(request, timeout: Self.ocrRequestTimeout)
     }
@@ -2802,7 +3084,7 @@ actor TriliumClient: TriliumClientProtocol {
 
     private static let longestRequestTimeout = max(
         ocrRequestTimeout, bulkDeleteTimeout, officePreviewTimeout, spreadsheetXlsxExportTimeout, protectNotesTimeout,
-        scriptRunTimeout
+        scriptRunTimeout, exportTotalTimeout, importTotalTimeout
     )
 
     // MARK: - AI chat (Trilium 0.105+)
@@ -3010,8 +3292,8 @@ actor TriliumClient: TriliumClientProtocol {
         return try decoder.decode(T.self, from: data)
     }
 
-    private func putJSONVoid<B: Encodable>(_ path: String, body: B, csrf: Bool) async throws {
-        var request = try buildRequest(path: path, method: "PUT", queryParams: nil, csrf: csrf, jsonBody: true)
+    private func putJSONVoid<B: Encodable>(_ path: String, method: String = "PUT", body: B, csrf: Bool) async throws {
+        var request = try buildRequest(path: path, method: method, queryParams: nil, csrf: csrf, jsonBody: true)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try encoder.encode(body)
         let (data, response) = try await session.data(for: request)
@@ -3321,7 +3603,7 @@ private struct TreeLoadIndex {
     }
 
     func attributes(of noteId: String) -> [TreeLoadAttributeRow] {
-        (attributesByNoteId[noteId] ?? []).sorted { $0.position < $1.position }
+        (attributesByNoteId[noteId] ?? []).sorted { ($0.position, $0.attributeId) < ($1.position, $1.attributeId) }
     }
 
     /// What `noteId` inherits from its ancestors and templates (`TriliumAttributeInheritance`), from the rows this

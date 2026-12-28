@@ -75,12 +75,4 @@ final class CollectionViewResolutionTests: XCTestCase {
         XCTAssertNil(TriliumBuiltinTemplateLabels.value(of: "viewType", templateNoteId: "_template_text_snippet", boardHidesChildren: true))
         XCTAssertEqual(TriliumBuiltinTemplateLabels.value(of: "subtreeHidden", templateNoteId: "_template_board", boardHidesChildren: true), "")
     }
-
-    func testGridListAndDashboardAreShownInApp() {
-        XCTAssertTrue(NoteTypeChange.CollectionView.grid.isShownInApp)
-        XCTAssertTrue(NoteTypeChange.CollectionView.list.isShownInApp)
-        XCTAssertTrue(NoteTypeChange.CollectionView.dashboard.isShownInApp)
-        XCTAssertTrue(NoteTypeChange.CollectionView.table.isShownInApp)
-        XCTAssertFalse(NoteTypeChange.CollectionView.calendar.isShownInApp)
-    }
 }

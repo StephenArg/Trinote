@@ -32,8 +32,8 @@ final class NewNoteKindTests: XCTestCase {
     }
 
     func testMenuOffersGridListTableAndDashboardWhenSupported() {
-        XCTAssertEqual(NewNoteKind.collectionViews(supportsDashboard: false), [.grid, .list, .table])
-        XCTAssertEqual(NewNoteKind.collectionViews(supportsDashboard: true), [.grid, .list, .table, .dashboard])
+        XCTAssertEqual(NewNoteKind.collectionViews(supportsDashboard: false), [.grid, .list, .calendar, .table])
+        XCTAssertEqual(NewNoteKind.collectionViews(supportsDashboard: true), [.grid, .list, .calendar, .table, .dashboard])
     }
 
     func testACodeNoteIsMadeInThePickedLanguage() {

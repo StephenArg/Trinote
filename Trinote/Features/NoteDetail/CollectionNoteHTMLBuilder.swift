@@ -328,9 +328,25 @@ extension CollectionNoteHTMLBuilder {
             guard let color = safeColor(value) else { return escape(value) }
             // `background-color`, which takes nothing but a colour: a value shaped like `url(…)` must never fetch anything.
             return "<span class=\"tn-color-chip\"><span class=\"tn-swatch\" style=\"background-color: \(color);\"></span>\(escape(value))</span>"
-        case .text, .textarea, .number, .select, .time:
+        case .time:
+            return escape(formattedLabelTime(value, locale: locale))
+        case .text, .textarea, .number, .select:
             return escape(value)
         }
+    }
+
+    /// A stored time of day (`HH:mm`, with or without seconds) as the locale shows it; anything else as it is.
+    static func formattedLabelTime(_ value: String, locale: Locale = .current) -> String {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = trimmed.split(separator: ":", omittingEmptySubsequences: false).map { $0.count <= 2 ? Int($0) : nil }
+        guard (2...3).contains(parts.count), let hour = parts[0], let minute = parts[1], (0..<24).contains(hour), (0..<60).contains(minute),
+              let utc = TimeZone(identifier: "UTC") else { return trimmed }
+        let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.timeZone = utc
+        formatter.dateStyle = .none
+        formatter.timeStyle = .short
+        return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(hour * 3600 + minute * 60)))
     }
 
     /// A stored date (`YYYY-MM-DD`), date-time (`YYYY-MM-DDTHH:mm`) or Trilium timestamp as the locale shows it,

@@ -11,6 +11,8 @@ enum TriliumBuiltinTemplateIcons {
         "_template_board": "bx bx-columns",
         "_template_presentation": "bx bx-slideshow",
         "_template_calendar": "bx bx-calendar",
+        "_template_dashboard": "bx bxs-dashboard",
+        "_template_tasks": "bx bx-task",
     ]
 
     private static let byTitle: [String: String] = [

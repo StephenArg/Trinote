@@ -16,6 +16,9 @@ final class AppState {
                 taskStates.activate(profileId: activeProfile?.id)
                 observeIconPacksIfNeeded()
                 iconPacks.activate(profileId: activeProfile?.id)
+                CodeDisplaySettings.options.activate(profileId: activeProfile?.id)
+                HandwritingOptions.cache.activate(profileId: activeProfile?.id)
+                PluginNotes.kinds.activate(profileId: activeProfile?.id)
                 // Readable copies of protected notes kept by earlier versions go (once); they come back encrypted.
                 if let profileId = activeProfile?.id {
                     persistence.removeReadableProtectedCopiesIfNeeded(serverProfileId: profileId)
@@ -39,6 +42,7 @@ final class AppState {
                 OfflineSearchIndex.shared.scheduleRefresh(profileId: profileId, minimumInterval: 60)
                 Task { await self.refreshAIConfig() }
                 Task { await self.refreshTaskStates() }
+                Task { await self.refreshPlugins() }
                 Task { await self.refreshIconPacks(maxAge: Self.iconPackRefreshAge) }
                 Task { await self.refreshNotifications() }
             }
@@ -52,6 +56,27 @@ final class AppState {
     var lastRefreshed: Date?
     /// Cached from the latest successful `restoreSession()` (`/api/app-info`). Used for server capability gates (e.g. spreadsheet note type).
     private(set) var serverAppInfo: AppInfoResponse?
+
+    /// `true` when the server runs Trilium v0.109 or newer: as it says, or as it last said while it can't be asked.
+    var serverIsV0109: Bool {
+        if let serverAppInfo { return TriliumServerCompatibility.usesV0109(serverAppInfo) }
+        guard let profileId = activeProfile?.id, let version = ServerVersionMemory.version(profileId: profileId) else { return false }
+        return TriliumServerCompatibility.isAppVersion(version, atLeast: TriliumServerCompatibility.v0109MinAppVersion)
+    }
+
+    /// The titles of notes kept on this device, by id, for links that only carry an id. A protected note's is the
+    /// placeholder while protected notes are locked.
+    func cachedNoteTitles(_ noteIds: Set<String>) -> [String: String] {
+        guard !noteIds.isEmpty, let profileId = activeProfile?.id,
+              let notes = try? persistence.fetchCachedNotes(ids: noteIds, serverProfileId: profileId) else { return [:] }
+        return notes.mapValues(\.readableTitle)
+    }
+
+    /// Keeps the active server's version for a start without a connection.
+    private func rememberServerVersion() {
+        guard let profileId = activeProfile?.id, let version = serverAppInfo?.appVersion else { return }
+        ServerVersionMemory.remember(version, profileId: profileId)
+    }
     /// Trilium's AI options for the active profile (`GET /api/options`), kept in memory only; see `TriliumAIConfig`.
     private(set) var aiConfig: TriliumAIConfig?
     /// Trilium's "auto link previews" option (`textNoteAutoLinkPreviewsEnabled`), read with the server's other options.
@@ -134,6 +159,8 @@ final class AppState {
     let shareImport = ShareImportCoordinator()
     /// A note the Open Today's Journal Shortcut asked for, for the notes tree to open (`handleExternalOpenRequests`).
     var pendingExternalOpen: ExternalOpenResult?
+    /// The query of a `trilium://search` link, which the search screen takes when it shows.
+    var pendingSearchQuery: String?
     /// A reminder dismissed from its banner that asks for a new date (RootView asks).
     var pendingReminderReschedule: ReminderRescheduleRequest?
     /// The notification list asked for (the notice that a reminder needs answering in Trinote), until the screen that
@@ -165,6 +192,12 @@ final class AppState {
     /// Used to distinguish "server changed because we uploaded" from "another client changed the note"
     /// when the post-upload getNote call fails on a flaky connection.
     private var lastOwnUploadTimestamps: [String: String] = [:]
+    /// The text note uploaded last, as it was sent. Trilium may change it by itself moments later (it downloads
+    /// pictures from the web), and an edit that goes on meanwhile isn't a conflict with that.
+    @ObservationIgnored private var lastOwnTextUpload: (noteId: String, body: Data)?
+    /// The copy made of an edit that met another version on the server, by the note's id, with the body the copy got.
+    /// An editor that stays open keeps saving that edit; it goes into the same copy instead of a new one each time.
+    @ObservationIgnored private var conflictCopies: [String: (copyNoteId: String, body: String, blobId: String?)] = [:]
 
     /// Background time for uploading local changes, above all notes Autosave saves as the app leaves the foreground.
     /// Without it iOS can suspend the app mid-request (issue #26).
@@ -228,6 +261,7 @@ final class AppState {
         if isAuthenticated {
             Task { await self.refreshAIConfig() }
             Task { await self.refreshTaskStates() }
+            Task { await self.refreshPlugins() }
             Task { await self.refreshIconPacks(maxAge: Self.iconPackRefreshAge) }
         }
     }
@@ -473,6 +507,22 @@ final class AppState {
         serverProtectedSessionTimeout ?? ProtectedSessionTimeout.triliumDefaultSeconds
     }
 
+    /// Trilium's options that change how notes look here, kept for offline too.
+    private func rememberDisplayOptions(_ values: [String: String], profileId: String) {
+        CodeDisplaySettings.options.save(CodeBlockOptions(values: values), profileId: profileId)
+        HandwritingOptions.cache.save(HandwritingOptions(values: values), profileId: profileId)
+    }
+
+    /// Whether the colours and the writing hand can be changed now: Trilium has them since v0.109.
+    var canChangeHandwritingOptions: Bool { serverIsV0109 && isOnline && isAuthenticated && client != nil }
+
+    /// Saves the colours and the writing hand on the server, for every device.
+    func saveHandwritingOptions(_ options: HandwritingOptions) async throws {
+        guard let client, let profile = activeProfile else { throw APIError.networkUnavailable }
+        try await client.updateOptions(options.optionValues)
+        HandwritingOptions.cache.save(options, profileId: profile.id)
+    }
+
     /// Reads `protectedSessionTimeout` from the server (`GET /api/options`) and remembers it for the profile.
     @discardableResult
     func refreshServerProtectedSessionTimeout() async -> TimeInterval? {
@@ -483,6 +533,7 @@ final class AppState {
             let options = try await client.getOptions()
             guard activeProfile?.id == profile.id else { return serverProtectedSessionTimeout }
             serverAutoLinkPreviewsEnabled = options.autoLinkPreviewsEnabled
+            rememberDisplayOptions(options.values, profileId: profile.id)
             if let seconds = options.protectedSessionTimeoutSeconds {
                 serverProtectedSessionTimeouts[profile.id] = seconds
                 ProtectedSessionTimeout.rememberServerValue(seconds, profileId: profile.id)
@@ -964,6 +1015,10 @@ final class AppState {
             // note's own body. Sending empty content here used to discard the initial
             // viewport JSON for geo maps (and any other initial body).
             let contentToSend = initialContent
+            // v0.109 saves labels together with the note, so its reminders and a Task List never see it without them.
+            let sentWithNote = Self.labelsSentWithNote(
+                parsedAttrs, hasTemplate: resolvedTemplateNoteId != nil, serverInfo: serverAppInfo
+            )
 
             let request = CreateNoteRequest(
                 parentNoteId: resolvedParent,
@@ -979,7 +1034,8 @@ final class AppState {
                 isProtected: rowIsProtected && protectedSessionActive ? true : nil,
                 noteId: nil,
                 branchId: nil,
-                templateNoteId: resolvedTemplateNoteId
+                templateNoteId: resolvedTemplateNoteId,
+                attributes: sentWithNote.isEmpty ? nil : sentWithNote
             )
             let attrsForLog: String = {
                 let raw = attrsJSON
@@ -1021,6 +1077,7 @@ final class AppState {
                 )
                 offlineNoteIdReplacements[localNoteId] = newId
                 HoistedNoteStore.remapOfflineId(from: localNoteId, to: newId, profileId: profileId)
+                OpenInEditorChoices.shared.remapOfflineId(from: localNoteId, to: newId, profileId: profileId)
                 if hoistedNote?.noteId == localNoteId, let hoisted = hoistedNote {
                     hoistedNote = NoteReference(noteId: newId, title: hoisted.title)
                 }
@@ -1044,14 +1101,14 @@ final class AppState {
                         noteId: newId,
                         parsedAttrs: parsedAttrs
                     )
-                    for attr in parsedAttrs where (attr["applyAfterTemplate"] as? Bool) == true {
+                    for attr in parsedAttrs where (attr["applyAfterTemplate"] as? Bool) == true && !Self.isSentWithNote(attr, sentWithNote) {
                         guard let type = attr["type"] as? String,
                               let name = attr["name"] as? String,
                               let value = attr["value"] as? String else { continue }
                         do {
                             try await client.createAttribute(CreateAttributeRequest(
                                 noteId: newId, type: type, name: name,
-                                value: value, isInheritable: nil, position: nil
+                                value: value, isInheritable: (attr["isInheritable"] as? Bool) == true ? true : nil, position: nil
                             ))
                         } catch {
                             Log.sync.warning("createAttribute after template failed for \(newId) (\(type)/\(name)): \(error)")
@@ -1059,7 +1116,7 @@ final class AppState {
                     }
                 }
                 if resolvedTemplateNoteId == nil {
-                    for attr in parsedAttrs {
+                    for attr in parsedAttrs where !Self.isSentWithNote(attr, sentWithNote) {
                         guard let type = attr["type"] as? String,
                               let name = attr["name"] as? String else { continue }
                         if type == "relation", name == "template" {
@@ -1121,6 +1178,24 @@ final class AppState {
         if didApplyAny {
             NotificationCenter.default.post(name: .trinoteTreeShouldRefresh, object: nil)
         }
+    }
+
+    /// The queued labels that go with the note itself. With a template, only the ones it can't know.
+    static func labelsSentWithNote(
+        _ parsedAttrs: [[String: Any]], hasTemplate: Bool, serverInfo: AppInfoResponse?
+    ) -> [OwnedAttributeUpdate] {
+        guard TriliumServerCompatibility.usesV0109(serverInfo) else { return [] }
+        return parsedAttrs.compactMap { attr in
+            guard attr["type"] as? String == "label", let name = attr["name"] as? String,
+                  let value = attr["value"] as? String,
+                  !hasTemplate || (attr["applyAfterTemplate"] as? Bool) == true
+            else { return nil }
+            return .label(name, value, isInheritable: (attr["isInheritable"] as? Bool) ?? false)
+        }
+    }
+
+    private static func isSentWithNote(_ attr: [String: Any], _ sent: [OwnedAttributeUpdate]) -> Bool {
+        attr["type"] as? String == "label" && sent.contains { $0.name == attr["name"] as? String && $0.value == attr["value"] as? String }
     }
 
     /// Pushes queued title changes (`PendingNotePatch`) to the server.
@@ -1308,7 +1383,10 @@ final class AppState {
               let profile = activeProfile
         else { return }
         let profileId = profile.id
-        let pending: [(noteId: String, body: Data, mime: String, queuedAt: Date, baseUtcDateModified: String, attachments: [NoteDataAttachmentRow])]
+        let pending: [(
+            noteId: String, body: Data, mime: String, queuedAt: Date, baseUtcDateModified: String, baseBlobId: String?,
+            attachments: [NoteDataAttachmentRow]
+        )]
         do {
             // Values, read now: another flush can delete these rows while this one waits on the network (the
             // WebSocket handler runs deletions outside the serializer), and a deleted model's attributes can't be read.
@@ -1316,7 +1394,9 @@ final class AppState {
             // until then.
             pending = try persistence.fetchPendingNoteBodyUploads(serverProfileId: profileId)
                 .compactMap { row in
-                    row.readableBody.map { (row.noteId, $0, row.mime, row.queuedAt, row.baseUtcDateModified, row.readableAttachmentRows) }
+                    row.readableBody.map {
+                        (row.noteId, $0, row.mime, row.queuedAt, row.baseUtcDateModified, row.baseBlobId, row.readableAttachmentRows)
+                    }
                 }
         } catch {
             Log.sync.warning("Failed to read pending body uploads: \(error)")
@@ -1376,11 +1456,16 @@ final class AppState {
                     if canDetectConflict, serverMod != base {
                         // Check whether the timestamp mismatch was caused by our own previous upload.
                         let ownUpload = lastOwnUploadTimestamps[row.noteId] ?? ""
-                        isRealConflict = (ownUpload != serverMod)
+                        // Or by a change that isn't one of the body: the note's date moves when it's renamed, too.
+                        let bodyIsUnchanged = row.baseBlobId != nil && fresh.blobId == row.baseBlobId
+                        isRealConflict = ownUpload != serverMod && !bodyIsUnchanged
                     }
-                    if isRealConflict, !fresh.isProtected,
-                       let serverBody = try? await client.getNoteContent(row.noteId),
-                       PendingNoteBodyUpload.serverAlreadyHas(serverBody, queued: rowBody) {
+                    let serverBody = isRealConflict && !fresh.isProtected ? try? await client.getNoteContent(row.noteId) : nil
+                    if let serverBody, let own = lastOwnTextUpload, own.noteId == rowNoteId,
+                       TriliumBodyTidying.isTidied(serverBody, of: own.body) {
+                        isRealConflict = false
+                    }
+                    if isRealConflict, let serverBody, PendingNoteBodyUpload.serverAlreadyHas(serverBody, queued: rowBody) {
                         // An earlier upload of this body landed, but the app was suspended or killed before it
                         // heard back, so the row stayed (and the record of our own upload went with the app).
                         // The server already has these edits: nothing to copy.
@@ -1397,7 +1482,9 @@ final class AppState {
                         let deleted = (try? persistence.deletePendingNoteBodyUploadIfUnchanged(noteId: rowNoteId, serverProfileId: profileId, snapshotDate: snapshotDate)) ?? true
                         if !deleted {
                             // Edited again since: that body still goes up, measured against the server as it is now.
-                            try? persistence.updatePendingBodyUploadBase(noteId: rowNoteId, serverProfileId: profileId, newBase: serverMod)
+                            try? persistence.updatePendingBodyUploadBase(
+                                noteId: rowNoteId, serverProfileId: profileId, newBase: serverMod, newBlobId: fresh.blobId
+                            )
                         }
                         Log.sync.info("Pending body for note \(rowNoteId) was already on the server (an upload cut off before its reply)")
                         continue
@@ -1408,6 +1495,10 @@ final class AppState {
                             Log.sync.warning(
                                 "Offline body conflict for protected note \(row.noteId): applied overwrite (duplicate not supported)."
                             )
+                        } else if try await addToConflictCopy(
+                            of: rowNoteId, writtenOn: row.baseBlobId, body: rowBody, mime: row.mime, attachments: row.attachments, client: client
+                        ) {
+                            Log.sync.info("Offline body conflict for \(row.noteId): saved in the copy made earlier")
                         } else {
                             let parentId = fresh.parentNoteIds.first ?? "root"
                             let trimmedTitle = fresh.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1438,11 +1529,31 @@ final class AppState {
                                 policy: cacheExclusion
                             )
                             try? persistence.commitBatch()
+                            await rememberConflictCopy(response.note.noteId, of: rowNoteId, body: rowBody, client: client)
                             Log.sync.info(
                                 "Offline body conflict for \(row.noteId): saved iOS copy as new note \(response.note.noteId) under \(parentId)"
                             )
                         }
-                        try? persistence.deletePendingNoteBodyUploadIfUnchanged(noteId: row.noteId, serverProfileId: profileId, snapshotDate: snapshotDate)
+                        let deleted = (try? persistence.deletePendingNoteBodyUploadIfUnchanged(noteId: row.noteId, serverProfileId: profileId, snapshotDate: snapshotDate)) ?? true
+                        if !fresh.isProtected {
+                            if !deleted {
+                                // Edited again since: that version goes on from what the copy holds by now.
+                                try? persistence.updatePendingBodyUploadBase(
+                                    noteId: rowNoteId, serverProfileId: profileId, newBase: "", newBlobId: TriliumBlobId.of(rowBody)
+                                )
+                            } else if let serverBody {
+                                // The edit lives in the copy, and the note is what the server has.
+                                let parentNoteIds = (try? persistence.fetchCachedNote(id: rowNoteId, serverProfileId: profileId))?.parentNoteIds ?? []
+                                try? persistence.cacheNoteContentIfAllowed(
+                                    rowNoteId,
+                                    content: serverBody,
+                                    parentNoteIds: parentNoteIds,
+                                    serverProfileId: profileId,
+                                    utcDateModified: fresh.utcDateModified,
+                                    policy: cacheExclusion
+                                )
+                            }
+                        }
                         NotificationCenter.default.post(name: .trinoteTreeShouldRefresh, object: nil)
                         continue
                     }
@@ -1460,6 +1571,9 @@ final class AppState {
                     )
                 } else {
                     try await uploadQueuedBody(client: client, noteId: row.noteId, body: rowBody, mime: row.mime, attachments: row.attachments)
+                }
+                if fresh?.isProtected != true, NoteType(rawValue: fresh?.type ?? "") == .text {
+                    lastOwnTextUpload = (rowNoteId, rowBody)
                 }
                 // Fetch the server's new utcDateModified after our upload so that
                 // (a) the cache is current for future pending rows, and
@@ -1479,8 +1593,12 @@ final class AppState {
                     )
                 }
                 let deleted = (try? persistence.deletePendingNoteBodyUploadIfUnchanged(noteId: row.noteId, serverProfileId: profileId, snapshotDate: snapshotDate)) ?? true
-                if !deleted, !newServerMod.isEmpty {
-                    try? persistence.updatePendingBodyUploadBase(noteId: row.noteId, serverProfileId: profileId, newBase: newServerMod)
+                if !deleted {
+                    let isProtected = afterUpload?.isProtected ?? fresh?.isProtected ?? true
+                    try? persistence.updatePendingBodyUploadBase(
+                        noteId: row.noteId, serverProfileId: profileId, newBase: newServerMod,
+                        newBlobId: afterUpload?.blobId ?? (isProtected ? nil : TriliumBlobId.of(rowBody))
+                    )
                 }
                 Log.sync.info("Flushed offline-edited body for note \(rowNoteId)")
             } catch {
@@ -1521,6 +1639,29 @@ final class AppState {
         } else {
             try await client.updateNoteContent(noteId, content: body, contentType: mime)
         }
+    }
+
+    /// Saves an edit in the copy made earlier, when it goes on from what that copy holds and nobody has changed the copy.
+    /// - Returns: Whether it did; the edit gets a new copy otherwise.
+    private func addToConflictCopy(
+        of noteId: String,
+        writtenOn baseBlobId: String?,
+        body: Data,
+        mime: String,
+        attachments: [NoteDataAttachmentRow],
+        client: any TriliumClientProtocol
+    ) async throws -> Bool {
+        guard let copy = conflictCopies[noteId], copy.body == baseBlobId,
+              let current = try? await client.getNote(copy.copyNoteId), current.blobId == copy.blobId
+        else { return false }
+        try await uploadQueuedBody(client: client, noteId: copy.copyNoteId, body: body, mime: mime, attachments: attachments)
+        await rememberConflictCopy(copy.copyNoteId, of: noteId, body: body, client: client)
+        return true
+    }
+
+    private func rememberConflictCopy(_ copyNoteId: String, of noteId: String, body: Data, client: any TriliumClientProtocol) async {
+        let stored = try? await client.getNote(copyNoteId)
+        conflictCopies[noteId] = (copyNoteId, TriliumBlobId.of(body), stored?.blobId)
     }
 
     /// The name a pending body goes up under when it's an image or file note's bytes; nil for every other note, and for
@@ -1910,6 +2051,7 @@ final class AppState {
                     await self?.refreshServerAppInfo()
                     await self?.refreshAIConfig()
                     await self?.refreshTaskStates()
+                    await self?.refreshPlugins()
                     await self?.refreshIconPacks(maxAge: Self.iconPackRefreshAge)
                     if self?.supportsNotifications == true {
                         self?.notificationCenter.connectionRestarted()
@@ -1920,6 +2062,7 @@ final class AppState {
                 Task { @MainActor in
                     guard let self, self.supportsNotifications else { return }
                     self.notificationCenter.handle(signal)
+                    if case .remindersChanged = signal { self.scheduleReminderReschedule() }
                 }
             },
             csrfTokenProvider: { [weak self] refresh in
@@ -1948,6 +2091,7 @@ final class AppState {
                 Log.api.info("Server version now \(info.appVersion) (was \(self.serverAppInfo?.appVersion ?? "unknown"))")
             }
             serverAppInfo = info
+            rememberServerVersion()
         } catch {
             Log.api.warning("Could not re-read the server version: \(error)")
         }
@@ -1975,6 +2119,7 @@ final class AppState {
             guard activeProfile?.id == profile.id else { return aiConfig }
             aiConfig = TriliumAIConfig(options: options)
             serverAutoLinkPreviewsEnabled = options.autoLinkPreviewsEnabled
+            rememberDisplayOptions(options.values, profileId: profile.id)
             if supportsNotifications {
                 NotificationOptions(values: options.values).save(profileId: profile.id)
             }
@@ -2006,6 +2151,22 @@ final class AppState {
                 guard let self, profileId == self.activeProfile?.id else { return }
                 await self.refreshTaskStates()
             }
+        }
+    }
+
+    // MARK: - Plugins
+
+    /// Re-reads what the server's plugins call their notes, for their names and icons here (Trilium v0.109+).
+    func refreshPlugins() async {
+        guard serverIsV0109, isOnline, isAuthenticated, let client, let profile = activeProfile else { return }
+        do {
+            let kinds = PluginNotes.kindsByMime(try await client.getPlugins())
+            guard activeProfile?.id == profile.id, kinds != PluginNotes.kinds.active() ?? [:] else { return }
+            PluginNotes.kinds.save(kinds, profileId: profile.id)
+            persistence.invalidateDerivedCaches()
+            NotificationCenter.default.post(name: .trinoteTreeShouldRefresh, object: nil)
+        } catch {
+            Log.api.warning("Could not read the server's plugins: \(error)")
         }
     }
 
@@ -2069,6 +2230,8 @@ final class AppState {
     private func restoreSessionWithTimeout(client: TriliumClient, seconds: TimeInterval = 12) async throws {
         try await TriliumSessionFactory.restoreSession(of: client, timeout: seconds)
         serverAppInfo = await client.lastFetchedAppInfo
+        // A client being tried for another server isn't the active one yet.
+        if (self.client as? TriliumClient) === client { rememberServerVersion() }
     }
 
     /// Use SwiftData branch rows to repopulate `CachedNote` parent/child id lists (fixes detail sub-notes when incremental rows omitted tree fields).
@@ -2152,6 +2315,7 @@ final class AppState {
             }
             guard activeProfile?.id == profile.id else { return }
             markServerReachable()
+            rememberServerVersion()
             await resumeOrEndProtectedSessionAfterLaunch(profileId: profile.id)
             self.connectionError = nil
             self.lastRefreshed = .now
@@ -2385,13 +2549,18 @@ final class AppState {
             let profileId = notification.userInfo?["profileId"] as? String
             Task { @MainActor in
                 guard let self, profileId == self.activeProfile?.id, self.supportsNotifications else { return }
-                self.reminderRescheduleTask?.cancel()
-                self.reminderRescheduleTask = Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: .seconds(2))
-                    guard !Task.isCancelled else { return }
-                    await self?.rescheduleReminders()
-                }
+                self.scheduleReminderReschedule()
             }
+        }
+    }
+
+    /// Sets the coming reminders up again two seconds after the last of several changes.
+    private func scheduleReminderReschedule() {
+        reminderRescheduleTask?.cancel()
+        reminderRescheduleTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            await self?.rescheduleReminders()
         }
     }
 
@@ -2473,8 +2642,8 @@ final class AppState {
         if !target.isReminderCard, let link = target.link?.nilIfEmpty {
             if let noteId = NotificationSource.noteId(fromLink: link) {
                 pendingExternalOpen = .note(NoteNavItem(noteId: noteId, title: ""))
-            } else if let url = URL(string: link), let scheme = url.scheme?.lowercased(), ["http", "https", "mailto"].contains(scheme) {
-                UIApplication.shared.open(url)
+            } else if let url = URL(string: link) {
+                ExternalLink.open(url)
             }
             return
         }
@@ -2719,6 +2888,7 @@ final class AppState {
         self.connectionError = nil
         self.lastRefreshed = .now
         self.serverAppInfo = await newClient.lastFetchedAppInfo
+        rememberServerVersion()
         try persistence.setActiveProfile(profile)
         Log.auth.info("Logged in to \(profile.name) (session, \(authMethod.rawValue))")
         syncManager.restoreSyncState(profileId: profile.id)
@@ -2808,9 +2978,14 @@ final class AppState {
         UserDefaults.standard.removeObject(forKey: "notifications.zoneFilled.\(profile.id)")
         OfflineCacheSettings.remove(profileId: profile.id)
         ServerReachabilityMemory.forget(profileId: profile.id)
+        ServerVersionMemory.forget(profileId: profile.id)
         HoistedNoteStore.remove(profileId: profile.id)
+        OpenInEditorChoices.shared.forget(profileId: profile.id)
         ProtectedSessionTimeout.forgetServerValue(profileId: profile.id)
         TaskStateStore.forget(profileId: profile.id)
+        CodeDisplaySettings.options.forget(profileId: profile.id)
+        HandwritingOptions.cache.forget(profileId: profile.id)
+        PluginNotes.kinds.forget(profileId: profile.id)
         IconPackStore.forget(profileId: profile.id)
         NoteWidgetPublisher.shared.forget(profileId: profile.id)
         do {
@@ -2878,6 +3053,10 @@ final class AppState {
         if let target = NoteWidgetURL.parse(url) {
             ExternalOpenInbox.post(.note(profileId: target.profileId, noteId: target.noteId, title: ""))
             Task { @MainActor in await self.handleExternalOpenRequests() }
+            return
+        }
+        if url.scheme?.lowercased() == TriliumAppLink.scheme {
+            if let link = TriliumAppLink(url) { openAppLink(link) }
             return
         }
         shareImport.handleOpenURL(url)

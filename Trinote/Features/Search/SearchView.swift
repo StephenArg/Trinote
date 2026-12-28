@@ -93,7 +93,9 @@ struct SearchView: View {
                 viewModel = vm
                 vm.loadRecentSearches()
             }
+            takePendingSearchQuery()
         }
+        .onChange(of: appState.pendingSearchQuery) { _, _ in takePendingSearchQuery() }
         .navigationDestination(item: $navigateTo) { dest in
             NoteDetailView(
                 noteId: dest.noteId,
@@ -112,6 +114,18 @@ struct SearchView: View {
         .onAppear {
             guard noteWorkspace?.commandRequest?.command == .focusSearch else { return }
             DispatchQueue.main.async { isSearchFieldFocused = true }
+        }
+    }
+
+    /// The query of a `trilium://search` link.
+    private func takePendingSearchQuery() {
+        guard let viewModel, let query = appState.pendingSearchQuery else { return }
+        appState.pendingSearchQuery = nil
+        viewModel.query = query
+        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            isSearchFieldFocused = true
+        } else {
+            viewModel.searchNow()
         }
     }
 

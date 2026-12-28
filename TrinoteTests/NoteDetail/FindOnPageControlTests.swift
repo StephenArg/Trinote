@@ -1,4 +1,5 @@
 import UIKit
+import WebKit
 import XCTest
 @testable import Trinote
 
@@ -86,5 +87,33 @@ final class FindOnPageControlTests: XCTestCase {
         control.prepareFindDeepLink(findQuery: "NEEDLE", matchIndex1Based: 1)
         XCTAssertEqual(control.matchCount, 1)
         XCTAssertEqual(textView.selectedRange, (text as NSString).range(of: "needle"))
+    }
+
+    // MARK: Headings
+
+    /// The note's ⋯ menu has Table of Contents only while the note has headings, also after an edit or an update adds the
+    /// first one or removes the last.
+    func testHeadingsAreReadAgainWithEveryDocument() async throws {
+        let control = FindOnPageControl()
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        control.registerHTMLWebView(webView)
+        XCTAssertFalse(control.hasHeadings)
+
+        for (body, expected) in [
+            ("<p>No heading</p>", false),
+            ("<h2>First part</h2><p>Text</p>", true),
+            ("<p>The heading is gone</p><h3> </h3>", false),
+            ("<p>Text</p><h4>Detail</h4>", true)
+        ] {
+            webView.loadHTMLString("<html><body>\(body)</body></html>", baseURL: nil)
+            while webView.isLoading { try await Task.sleep(nanoseconds: 20_000_000) }
+            control.reapplyHTMLSearchIfNeeded()
+            for _ in 0..<100 where control.hasHeadings != expected { try await Task.sleep(nanoseconds: 20_000_000) }
+            XCTAssertEqual(control.hasHeadings, expected, body)
+        }
+
+        // A code note shows no page of its own.
+        control.registerCodeTextView(UITextView(), plainText: "# not a heading", baseAttributedText: NSAttributedString(string: "# not a heading"))
+        XCTAssertFalse(control.hasHeadings)
     }
 }

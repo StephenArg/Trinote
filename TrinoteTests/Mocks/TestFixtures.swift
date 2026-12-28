@@ -12,7 +12,8 @@ enum TestFixtures {
         childNoteIds: [String] = [],
         childBranchIds: [String] = [],
         attributes: [AttributeResponse] = [],
-        blobId: String? = nil
+        blobId: String? = nil,
+        utcDateModified: String = "2024-01-15T13:00:00.000Z"
     ) -> NoteResponse {
         NoteResponse(
             noteId: id,
@@ -25,7 +26,7 @@ enum TestFixtures {
             dateCreated: "2024-01-15 12:00:00",
             dateModified: "2024-01-15 13:00:00",
             utcDateCreated: "2024-01-15T12:00:00.000Z",
-            utcDateModified: "2024-01-15T13:00:00.000Z",
+            utcDateModified: utcDateModified,
             parentNoteIds: parentNoteIds,
             childNoteIds: childNoteIds,
             parentBranchIds: parentNoteIds.map { "branch_\($0)_\(id)" },

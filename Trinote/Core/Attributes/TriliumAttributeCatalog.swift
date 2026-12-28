@@ -48,7 +48,7 @@ final class TriliumAttributeCatalog: Sendable {
         self.builtinsByKey = Dictionary(builtins.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         var help = file.help["en"] ?? [:]
-        if let language = languages.lazy.map(Self.languageCode).first(where: { file.help[$0] != nil }),
+        if let language = languages.lazy.flatMap(Self.languageCodes).first(where: { file.help[$0] != nil }),
            language != "en", let localized = file.help[language] {
             help.merge(localized) { _, localized in localized }
         }
@@ -109,9 +109,10 @@ final class TriliumAttributeCatalog: Sendable {
         "\(type.rawValue):\(name)"
     }
 
-    /// `pt-BR` → `pt`; the catalog is keyed by language only.
-    private static func languageCode(_ localization: String) -> String {
-        String(localization.prefix { $0 != "-" && $0 != "_" }).lowercased()
+    /// `zh-Hans` → `zh-Hans`, `zh`; `pt-BR` → `pt-BR`, `pt`. The catalog names most languages by code only,
+    /// Chinese by its script too.
+    private static func languageCodes(_ localization: String) -> [String] {
+        [localization, String(localization.prefix { $0 != "-" && $0 != "_" }).lowercased()]
     }
 
     private static func attributed(_ markdown: String) -> AttributedString {

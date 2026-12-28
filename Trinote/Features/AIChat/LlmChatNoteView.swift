@@ -65,7 +65,6 @@ struct ChatConversationView: View {
 
     @Environment(AppState.self) private var appState
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.openURL) private var openURL
     @AppStorage("colorTheme") private var colorTheme: String = ColorTheme.default.rawValue
     @AppStorage("useCustomTextColor") private var useCustomTextColor: Bool = false
     @AppStorage("customLightTextColor") private var customLightTextColor: String = "#1c1c1e"
@@ -255,7 +254,7 @@ struct ChatConversationView: View {
         case .openNote(let noteId):
             onOpenNote(noteId)
         case .openURL(let url):
-            openURL(url)
+            ExternalLink.open(url)
         case .openImage(let attachmentId, let title):
             Task { @MainActor in
                 guard let data = await imageProvider?(attachmentId), let image = OriginalImage(data: data) else { return }

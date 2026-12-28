@@ -1,0 +1,531 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "CFBundleDisplayName" : {
+      "comment" : "Bundle display name",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Trinote"
+          }
+        }
+      }
+    },
+    "CFBundleName" : {
+      "comment" : "Bundle name",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Trinote"
+          }
+        }
+      }
+    },
+    "NSCameraUsageDescription" : {
+      "comment" : "iOS permission alert: NSCameraUsageDescription",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يحتاج Trinote إلى الوصول إلى الكاميرا لالتقاط الصور ومسح المستندات ضوئيًا للملاحظات."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote potřebuje přístup k fotoaparátu, aby mohl pořizovat fotky a skenovat dokumenty do poznámek."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote benötigt Zugriff auf die Kamera, um Fotos aufzunehmen und Dokumente für Notizen zu scannen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote needs camera access to capture photos and scan documents for notes."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote necesita acceso a la cámara para hacer fotos y escanear documentos para las notas."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote a besoin d’accéder à l’appareil photo pour prendre des photos et numériser des documents pour les notes."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "नोट के लिए फ़ोटो लेने और दस्तावेज़ स्कैन करने हेतु Trinote को कैमरे की पहुँच चाहिए।"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A Trinote-nak kamerahozzáférésre van szüksége, hogy fotókat készíthessen és dokumentumokat olvashasson be a jegyzetekhez."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote ha bisogno dell’accesso alla fotocamera per scattare foto e scansionare documenti per le note."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote potrzebuje dostępu do aparatu, aby robić zdjęcia i skanować dokumenty do notatek."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote нужен доступ к камере, чтобы делать снимки и сканировать документы для заметок."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote 需要访问相机，以便为笔记拍摄照片和扫描文档。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote 需要取用相機，才能為筆記拍攝照片和掃描文件。"
+          }
+        }
+      }
+    },
+    "NSFaceIDUsageDescription" : {
+      "comment" : "iOS permission alert: NSFaceIDUsageDescription",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يستخدم Trinote خاصية Face ID لفتح قفل التطبيق."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote používá Face ID k odemknutí aplikace."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote verwendet Face ID, um die App zu entsperren."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote uses Face ID to unlock the app."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote usa Face ID para desbloquear la app."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote utilise Face ID pour déverrouiller l’app."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote ऐप अनलॉक करने के लिए Face ID का इस्तेमाल करता है।"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A Trinote a Face ID-t használja az alkalmazás feloldásához."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote usa Face ID per sbloccare l’app."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote używa Face ID do odblokowywania aplikacji."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote использует Face ID для разблокировки приложения."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote 使用面容 ID 来解锁 App。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote 使用 Face ID 來解鎖 App。"
+          }
+        }
+      }
+    },
+    "NSLocalNetworkUsageDescription" : {
+      "comment" : "iOS permission alert: NSLocalNetworkUsageDescription",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يستخدم Trinote الشبكة المحلية لإرسال الملاحظات واستلامها مع الأجهزة القريبة التي تشغّل Trinote."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote používá místní síť k posílání a přijímání poznámek mezi blízkými zařízeními s Trinote."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote verwendet das lokale Netzwerk, um Notizen mit Geräten in der Nähe, auf denen Trinote läuft, zu senden und zu empfangen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote uses the local network to send and receive notes with nearby devices running Trinote."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote usa la red local para enviar y recibir notas con dispositivos cercanos que tengan Trinote."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote utilise le réseau local pour envoyer et recevoir des notes avec les appareils à proximité qui utilisent Trinote."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote पास के उन डिवाइस के साथ नोट भेजने और पाने के लिए स्थानीय नेटवर्क का इस्तेमाल करता है जिन पर Trinote चल रहा है।"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A Trinote a helyi hálózatot használja, hogy jegyzeteket küldjön és fogadjon a Trinote-ot futtató közeli eszközökkel."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote usa la rete locale per inviare e ricevere note con i dispositivi vicini che usano Trinote."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote używa sieci lokalnej do wysyłania notatek na pobliskie urządzenia z Trinote i ich odbierania."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote использует локальную сеть, чтобы отправлять заметки на ближайшие устройства с Trinote и получать их."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote 使用本地网络与附近运行 Trinote 的设备收发笔记。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote 使用區域網路與附近執行 Trinote 的裝置收發筆記。"
+          }
+        }
+      }
+    },
+    "NSLocationWhenInUseUsageDescription" : {
+      "comment" : "iOS permission alert: NSLocationWhenInUseUsageDescription",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يعرض Trinote مكانك على الخريطة الجغرافية عند الضغط على زر الموقع، ويقرأ اسم شبكة Wi-Fi لاستخدام الرابط الداخلي للخادم على الشبكات المنزلية التي تختارها."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote ukazuje vaši polohu na geomapě, když klepnete na tlačítko polohy, a čte název sítě Wi-Fi, aby v domácích sítích, které zvolíte, použil interní URL serveru."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote zeigt auf einer Geo-Karte deinen Standort an, wenn du auf die Standorttaste tippst, und liest den Namen des WLANs, um in den von dir gewählten Heimnetzen die interne URL eines Servers zu verwenden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote shows where you are on a geo map when you tap its location button, and reads the Wi-Fi network's name to use a server's Internal URL on the home networks you choose."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote muestra dónde estás en un mapa geográfico cuando tocas su botón de ubicación, y lee el nombre de la red Wi-Fi para usar la URL interna de un servidor en las redes domésticas que elijas."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote indique où vous vous trouvez sur une carte géographique lorsque vous touchez son bouton de localisation, et lit le nom du réseau Wi-Fi pour utiliser l’URL interne d’un serveur sur les réseaux domestiques que vous choisissez."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "जियो मैप पर स्थान बटन टैप करने पर Trinote दिखाता है कि आप कहाँ हैं, और आपके चुने घरेलू नेटवर्क पर सर्वर का आंतरिक URL इस्तेमाल करने के लिए Wi-Fi नेटवर्क का नाम पढ़ता है।"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A Trinote megmutatja a helyzetedet a térképen, amikor a helymeghatározás gombra koppintasz, és kiolvassa a Wi-Fi-hálózat nevét, hogy az általad választott otthoni hálózatokon a kiszolgáló belső URL-jét használja."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote mostra dove ti trovi su una mappa geografica quando tocchi il pulsante di posizione, e legge il nome della rete Wi-Fi per usare l’URL interno di un server sulle reti di casa che scegli."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote pokazuje Twoje położenie na mapie geograficznej, gdy stukniesz przycisk lokalizacji, i odczytuje nazwę sieci Wi-Fi, aby używać wewnętrznego adresu URL serwera w wybranych przez Ciebie sieciach domowych."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote показывает ваше местоположение на географической карте, когда вы нажимаете кнопку местоположения, и читает имя сети Wi-Fi, чтобы использовать внутренний URL сервера в выбранных вами домашних сетях."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当你点按地理地图上的定位按钮时，Trinote 会显示你的位置；它还会读取 Wi-Fi 网络名称，以便在你选择的家庭网络上使用服务器的内网地址。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "當你點一下地理地圖上的定位按鈕時，Trinote 會顯示你的所在位置；它也會讀取 Wi-Fi 網路名稱，以便在你選擇的家庭網路上使用伺服器的內網位址。"
+          }
+        }
+      }
+    },
+    "NSPhotoLibraryAddUsageDescription" : {
+      "comment" : "iOS permission alert: NSPhotoLibraryAddUsageDescription",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يحفظ Trinote الصور ومقاطع الفيديو التي تشاركها من الملاحظات في مكتبة صورك."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote ukládá obrázky a videa, která sdílíte z poznámek, do vaší knihovny fotek."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote sichert die Bilder und Videos, die du aus Notizen teilst, in deiner Fotomediathek."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote saves the images and videos you share from notes to your photo library."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote guarda en tu fototeca las imágenes y los vídeos que compartes desde las notas."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote enregistre dans votre photothèque les images et les vidéos que vous partagez depuis les notes."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "नोट से आप जो छवियाँ और वीडियो साझा करते हैं, Trinote उन्हें आपकी फ़ोटो लाइब्रेरी में सहेजता है।"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A Trinote a jegyzetekből megosztott képeket és videókat a fotótáradba menti."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote salva nella tua libreria foto le immagini e i video che condividi dalle note."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote zapisuje w Twojej bibliotece zdjęć obrazy i filmy udostępniane z notatek."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote сохраняет в медиатеку изображения и видео, которыми вы делитесь из заметок."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote 会将你从笔记中共享的图片和视频存储到照片图库。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote 會將你從筆記共享的圖片和影片儲存到照片圖庫。"
+          }
+        }
+      }
+    },
+    "NSPhotoLibraryUsageDescription" : {
+      "comment" : "iOS permission alert: NSPhotoLibraryUsageDescription",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يحتاج Trinote إلى الوصول إلى صورك لرفع الصور كمرفقات."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote potřebuje přístup k vašim fotkám, aby mohl nahrávat obrázkové přílohy."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote benötigt Zugriff auf deine Fotos, um Bilder als Anhänge hochzuladen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote needs access to your photos to upload image attachments."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote necesita acceso a tus fotos para subir imágenes adjuntas."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote a besoin d’accéder à vos photos pour envoyer des images en pièces jointes."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "छवि अटैचमेंट अपलोड करने के लिए Trinote को आपकी फ़ोटो की पहुँच चाहिए।"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A Trinote-nak hozzáférésre van szüksége a fotóidhoz a képmellékletek feltöltéséhez."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote ha bisogno di accedere alle tue foto per caricare immagini allegate."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote potrzebuje dostępu do Twoich zdjęć, aby przesyłać obrazy jako załączniki."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote нужен доступ к вашим фото, чтобы загружать изображения как вложения."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote 需要访问你的照片以上传图片附件。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trinote 需要取用你的照片，才能上傳圖片附件。"
+          }
+        }
+      }
+    },
+    "Trinote Note" : {
+
+    }
+  },
+  "version" : "1.0"
+}

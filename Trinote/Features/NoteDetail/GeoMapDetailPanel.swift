@@ -14,6 +14,9 @@ struct GeoMapDetailPanel: View {
     let onOpenNote: () -> Void
     let onMovePin: (() -> Void)?
     let onDelete: () -> Void
+    var isArchived = false
+    /// `nil` hides Archive (offline).
+    var onSetArchived: ((Bool) -> Void)?
     var onNoteLinkTapped: ((String) -> Void)?
     var onFocusMark: ((GeoMapMarkFocus) -> Void)?
     @Binding var focusedMarkId: String?
@@ -332,6 +335,7 @@ struct GeoMapDetailPanel: View {
                     action: onMovePin
                 )
             }
+            archiveButton
             detailIconButton(
                 systemName: "trash",
                 label: String(localized: "Delete", comment: "Geo map detail action"),
@@ -355,6 +359,7 @@ struct GeoMapDetailPanel: View {
                 label: String(localized: "Open note", comment: "Geo map detail action"),
                 action: onOpenNote
             )
+            archiveButton
             detailIconButton(
                 systemName: "trash",
                 label: String(localized: "Delete", comment: "Geo map detail action"),
@@ -368,6 +373,17 @@ struct GeoMapDetailPanel: View {
                     action: openInMaps
                 )
             }
+        }
+    }
+
+    @ViewBuilder
+    private var archiveButton: some View {
+        if let onSetArchived {
+            detailIconButton(
+                systemName: NoteArchiving.menuSystemImage(isArchived: isArchived),
+                label: NoteArchiving.menuTitle(isArchived: isArchived),
+                action: { onSetArchived(!isArchived) }
+            )
         }
     }
 

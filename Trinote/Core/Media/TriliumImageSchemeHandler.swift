@@ -100,9 +100,10 @@ final class TriliumImageSchemeHandler: NSObject, WKURLSchemeHandler {
             return
         }
         let mime = data.detectImageMIME()
+        let body = mime == "image/svg+xml" ? SVGDarkMode.adaptedForWebKit(data) : data
         let headers = [
             "Content-Type": mime,
-            "Content-Length": "\(data.count)",
+            "Content-Length": "\(body.count)",
             "Access-Control-Allow-Origin": "*",
         ]
         guard let response = HTTPURLResponse(
@@ -115,7 +116,7 @@ final class TriliumImageSchemeHandler: NSObject, WKURLSchemeHandler {
             return
         }
         task.didReceive(response)
-        task.didReceive(data)
+        task.didReceive(body)
         task.didFinish()
     }
 }

@@ -126,6 +126,25 @@ final class NoteDetailViewModel {
     /// The rich text editor's latest serialization (undecorated). Unlike `_pendingEditorHTML`, the draft loop
     /// doesn't consume it.
     @ObservationIgnored private var latestEditorBody: String?
+    /// The stored body the open editor began from, or last saved: what `EditOrigin` compares the device's copy with.
+    @ObservationIgnored private var editSessionSavedBody: Data?
+    /// The date that body had on this device.
+    @ObservationIgnored private var editSessionBodyDate: String?
+    /// The open editor shows the note (for text, its page has it in; the others draw it from the start).
+    private(set) var isEditorContentUp = false
+    /// What an editor's view belongs to. SwiftUI must not carry an editor over to another note (switching open tabs
+    /// goes from one note's editor straight to another's): its page would keep the first note's text and save it into
+    /// the second.
+    struct EditorIdentity: Hashable {
+        /// This opening of the note.
+        let opening = UUID()
+        /// Bumped when the open editor starts again from another version of the note (`takeOutsideChangeIntoEditor`).
+        fileprivate(set) var revision = 0
+    }
+
+    private(set) var editorIdentity = EditorIdentity()
+    /// `load()` was asked to begin with the cached note by `showCachedNote()`, which has shown it.
+    @ObservationIgnored private var cachedNoteShown = false
 
     // Title edit
     var editingTitle = false
@@ -669,23 +688,38 @@ final class NoteDetailViewModel {
             currentId = parentNoteId
         }
         if currentId == "root" {
-            crumbs.insert(BreadcrumbItem(noteId: "root", title: "Root", branchId: nil), at: 0)
+            crumbs.insert(BreadcrumbItem(noteId: "root", title: String(localized: "Root", comment: "The top note of the notes tree"), branchId: nil), at: 0)
         }
         breadcrumbs = crumbs
     }
 
     // MARK: - Loading
 
-    /// Loads note from cache instantly, then refreshes from server in the background.
-    func load() async {
-        let nid = self.noteId
-
-        // Show cached data immediately
+    /// The note as this device has it, body included. `load()` begins with it; a note that opens in the editor asks
+    /// for it first, so the editor is there on the first frame.
+    func showCachedNote() {
         loadFromCache()
         // Hydrate body from SwiftData before any network await. Otherwise `load()` can sit on
         // getNote + share-state checks while the UI already has a title but `contentString`
         // stays nil until `loadContent()` runs (after this method returns).
         loadContentFromCache()
+        cachedNoteShown = true
+    }
+
+    /// `showCachedNote()` with the note's waiting draft, for a note that opens in the editor: an editor opened without
+    /// knowing of the draft would drop it.
+    func showCachedNoteForEditor() {
+        showCachedNote()
+        if note != nil { checkForDraft() }
+    }
+
+    /// Loads note from cache instantly, then refreshes from server in the background.
+    func load() async {
+        let nid = self.noteId
+
+        // Show cached data immediately
+        if !cachedNoteShown { showCachedNote() }
+        cachedNoteShown = false
 
         if let note, let profileId = self.serverProfileId {
             try? self.persistence.recordRecentNote(
@@ -967,7 +1001,7 @@ final class NoteDetailViewModel {
             // the note is effectively deleted on the server.
             if case .serverError(let code, let msg) = apiError, code == 500,
                let msg, msg.contains("Cannot find content") {
-                self.error = "This note was deleted on the server."
+                self.error = String(localized: "This note was deleted on the server.", comment: "Opening a note that is gone")
                 if let profileId = self.serverProfileId {
                     GhostNoteTracker.shared.add(nid, serverProfileId: profileId)
                     try? self.persistence.deleteCachedNotes(noteIds: [nid], serverProfileId: profileId)
@@ -1019,6 +1053,14 @@ final class NoteDetailViewModel {
             parentNoteIds: parentNoteIdsForCache(noteId: noteId),
             refetch: refetch
         )
+    }
+
+    /// The canvas pictures `fileIds` that this note keeps as attachments, from the cache or the server.
+    func loadCanvasPictures(_ fileIds: [String]) async -> [CanvasSceneFiles.Picture] {
+        if !attachmentsLoaded { await loadAttachments() }
+        return await CanvasSceneFiles.load(fileIds, from: attachments) { item in
+            await self.loadImageBytes(routeType: "attachments", entityId: item.attachmentId)
+        }
     }
 
     /// `~imageLink` to mermaid/canvas notes still uses `api/images/{noteId}/…`, but `getNoteContent` returns diagram
@@ -1200,7 +1242,7 @@ final class NoteDetailViewModel {
                     let escSrc = dataURI
                         .replacingOccurrences(of: "&", with: "&amp;")
                         .replacingOccurrences(of: "\"", with: "&quot;")
-                    let imgTag = "<img class=\"trinote-include__img\" src=\"\(escSrc)\" alt=\"\" />"
+                    let imgTag = IncludeNoteResolver.imageTag(src: escSrc, data: Data(svg.utf8))
                     bodyHTML = "<div class=\"trinote-include__inner trinote-include__inner--image\">\(imgTag)</div>"
                 } else {
                     bodyHTML = "<div class=\"trinote-include__inner trinote-include__inner--image\">\(cleaned)</div>"
@@ -1534,7 +1576,7 @@ final class NoteDetailViewModel {
         ), !data.isEmpty else {
             return nil
         }
-        return String(data: data, encoding: .utf8)
+        return String(data: SVGDarkMode.adaptedForWebKit(data), encoding: .utf8)
     }
 
     private func canvasExportSVGAttachmentIdForEditor(noteId: String) async -> String? {
@@ -2212,24 +2254,13 @@ final class NoteDetailViewModel {
     /// - Returns: Whether the body was written locally and queued for upload.
     @discardableResult
     private func saveNoteBodyChange(_ html: String, mime explicitMime: String? = nil) -> Bool {
-        let nid = self.noteId
         let data = Data(html.utf8)
         let mime = explicitMime ?? note?.mime ?? "text/html"
         guard let profileId = serverProfileId else { return false }
 
         var saved = false
         do {
-            cacheNoteContentIfAllowed(nid, content: data, profileId: profileId)
-            // Pass nil so the upsert reads baseUtcDateModified from the cache for new rows.
-            // The cache is kept current by the flush after each successful upload, preventing
-            // false conflicts when rapid checkbox toggles create successive pending rows.
-            try persistence.upsertPendingNoteBodyUpload(
-                noteId: nid,
-                body: data,
-                mime: mime,
-                serverProfileId: profileId,
-                baseUtcDateModified: nil
-            )
+            try storeEditedBody(data, mime: mime, profileId: profileId)
             self.content = data
             saved = true
             if note?.isProtected == true {
@@ -2287,9 +2318,16 @@ final class NoteDetailViewModel {
 
     /// The jump a link left for this note, once.
     func consumePendingNoteJump() -> NoteJumpTarget? {
-        guard let pending = appState.pendingNoteJump, pending.noteId == noteId else { return nil }
+        guard let pending = appState.pendingNoteJump, pending.noteId == noteId, pending.target.attachmentId == nil else { return nil }
         appState.pendingNoteJump = nil
         return pending.target
+    }
+
+    /// The attachment a link asked to show over this note, once.
+    func consumePendingAttachmentLink() -> String? {
+        guard let pending = appState.pendingNoteJump, pending.noteId == noteId, let attachmentId = pending.target.attachmentId else { return nil }
+        appState.pendingNoteJump = nil
+        return attachmentId
     }
 
     /// Called from the rich text editor's JS bridge on every debounced keystroke.
@@ -2304,6 +2342,7 @@ final class NoteDetailViewModel {
         if undecorated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
         _pendingEditorHTML = undecorated
         latestEditorBody = undecorated
+        if isEditing, !isEditorContentUp { isEditorContentUp = true }
         return noteEditedBody(undecorated)
     }
 
@@ -2323,6 +2362,7 @@ final class NoteDetailViewModel {
         // A handwriting note is written on in its own editor, which its reading view opens; its JSON is never code to
         // edit. The same buttons and gestures reach it as every other note's editor.
         if note?.isHandwriting == true {
+            takeBodyChangedSinceShown()
             handwritingEditPending = true
             handwritingEditRequest += 1
             return
@@ -2333,6 +2373,7 @@ final class NoteDetailViewModel {
         }
         _pendingEditorHTML = nil
         if !hasDraft {
+            takeBodyChangedSinceShown()
             editableContent = richTextEditorSeedHTML
             if let empty = emptyBodyForUnreadableContent(editableContent) {
                 editableContent = empty
@@ -2469,7 +2510,7 @@ final class NoteDetailViewModel {
         guard let profileId = editSessionProfileId ?? self.serverProfileId else { return }
         // Nothing has been typed: this is only the editor's copy of the saved note, and a draft of it would be
         // offered back later and could upload whatever the editor couldn't keep.
-        if isEditing, !editSessionStartedFromDraft, bodyMatchesSavedNote(self.editableContent) {
+        if isEditing, !editSessionStartedFromDraft, bodyMatchesSavedNote(self.editableContent) || isUntouchedDrawing {
             try? self.persistence.deleteDraft(noteId: self.noteId, serverProfileId: profileId)
             return
         }
@@ -2479,6 +2520,21 @@ final class NoteDetailViewModel {
     /// Whether `body` is the note as last saved: the editor's copy of it, or the stored body before any autosave.
     private func bodyMatchesSavedNote(_ body: String) -> Bool {
         body == autosaveBaseline || (!hasAutosavedThisSession && body == editSessionOriginalBody)
+    }
+
+    /// An open canvas, mind map or spreadsheet nobody has changed. `editableContent` can still differ from the note: an
+    /// empty one opens as an empty drawing (`emptyBodyForUnreadableContent`).
+    private var isUntouchedDrawing: Bool {
+        isDrawingEditor && autosaveStatus == .idle
+    }
+
+    /// The note's editor holds a drawing or sheet in its own web view and writes it as JSON in its own way, so what it
+    /// gives back differs from the stored body even when nothing was changed.
+    var isDrawingEditor: Bool {
+        switch note?.type {
+        case .canvas?, .mindMap?, .spreadsheet?: true
+        default: false
+        }
     }
 
     /// Note, attachment and block ids in a text note's HTML: what an editor that drops unknown blocks would lose.
@@ -2511,6 +2567,11 @@ final class NoteDetailViewModel {
         autosaveBaseline = fromDraft ? nil : original
         resumedDraftBodies = fromDraft ? [editableContent] : []
         latestEditorBody = nil
+        editSessionSavedBody = rawContentString.map { Data($0.utf8) } ?? content ?? Data(original.utf8)
+        editSessionBodyDate = serverProfileId.flatMap {
+            try? persistence.fetchCachedNote(id: noteId, serverProfileId: $0)
+        }?.utcDateModified
+        isEditorContentUp = note?.type != .text
         hasAutosavedThisSession = false
         autosaveStatus = fromDraft ? .edited : .idle
     }
@@ -2523,6 +2584,9 @@ final class NoteDetailViewModel {
         resumedDraftBodies = []
         autosaveBaseline = nil
         latestEditorBody = nil
+        editSessionSavedBody = nil
+        editSessionBodyDate = nil
+        isEditorContentUp = false
         hasAutosavedThisSession = false
         autosaveStatus = .idle
     }
@@ -2531,7 +2595,9 @@ final class NoteDetailViewModel {
     /// updates it makes by itself (include titles) fire change events without changing the body, so edits
     /// are compared with this rather than the stored HTML; otherwise an untouched note would be re-saved.
     func setAutosaveBaselineFromEditor(_ html: String) {
-        guard isEditing, !hasAutosavedThisSession else { return }
+        guard isEditing else { return }
+        isEditorContentUp = true
+        guard !hasAutosavedThisSession else { return }
         let undecorated = Self.undecorateLinkedImagesFromEditor(in: html)
         guard !undecorated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         if editSessionStartedFromDraft {
@@ -2646,15 +2712,16 @@ final class NoteDetailViewModel {
     /// Synchronous autosave from what the view model already holds, for when the editor may be going away.
     /// Text uses the editor's last `contentChanged`; code, Markdown and Mermaid edit `editableContent`
     /// directly. Canvas, mind map and spreadsheet content lives only in their web views.
-    func autosaveLatestKnownContent() {
+    /// - Parameter userRequested: As for `autosaveEditedBody`.
+    func autosaveLatestKnownContent(userRequested: Bool = false) {
         guard isEditing, let note else { return }
         switch note.type {
         case .text:
             if let body = latestEditorBody ?? (editSessionStartedFromDraft ? editableContent : nil) {
-                autosaveEditedBody(body)
+                autosaveEditedBody(body, userRequested: userRequested)
             }
         case .code, .markdown, .mermaid:
-            autosaveEditedBody(editableContent)
+            autosaveEditedBody(editableContent, userRequested: userRequested)
         default:
             break
         }
@@ -2674,6 +2741,164 @@ final class NoteDetailViewModel {
         default:
             return note.mime
         }
+    }
+
+    // MARK: - What an edit began from
+
+    /// Keeps an edited body on the device and queues it for upload, with the version of the note it was written on. When
+    /// the server has another version by the time it goes up, the upload makes a copy instead of replacing that one.
+    /// - Parameter writtenOn: The stored body the edit began from; the open edit session knows its own.
+    private func storeEditedBody(
+        _ data: Data,
+        mime: String,
+        profileId: String,
+        attachments: [NoteDataAttachmentRow] = [],
+        writtenOn: Data? = nil
+    ) throws {
+        let origin = editOrigin(writtenOn: isEditing ? editSessionSavedBody : writtenOn, profileId: profileId)
+        cacheNoteContentIfAllowed(noteId, content: data, profileId: profileId, utcDateModified: origin.date)
+        try persistence.upsertPendingNoteBodyUpload(
+            noteId: noteId,
+            body: data,
+            mime: mime,
+            serverProfileId: profileId,
+            baseUtcDateModified: origin.date,
+            baseBlobId: origin.blobId,
+            attachments: attachments
+        )
+        if isEditing { editSessionSavedBody = data }
+    }
+
+    /// The version an edit was written on: its blob, so a rename meanwhile isn't taken for a conflict; and its date, only
+    /// when the device's copy is another version by now (a sync stored what another device saved while the editor was
+    /// open). The queue goes by the date of the device's copy otherwise, and the upload would replace that version
+    /// without a word.
+    private func editOrigin(writtenOn mine: Data?, profileId: String) -> (date: String?, blobId: String?) {
+        // An edit still waiting to upload keeps the origin it was queued with.
+        guard !persistence.hasPendingNoteBodyUpload(noteId: noteId, serverProfileId: profileId),
+              let cached = deviceCopy(profileId: profileId), let body = cached.readableContent
+        else { return (nil, nil) }
+        if let mine, mine != body, !isEditing || cached.utcDateModified != editSessionBodyDate,
+           !TriliumBodyTidying.isTidied(body, of: mine) {
+            let date = isEditing ? editSessionBodyDate : nil
+            return (date ?? Self.unknownVersionDate, cached.isProtected ? nil : TriliumBlobId.of(mine))
+        }
+        return (nil, cached.isProtected ? nil : TriliumBlobId.of(body))
+    }
+
+    /// Stands for a version whose date isn't known: older than any the server gives, so the upload looks closer.
+    private static let unknownVersionDate = "1970-01-01 00:00:00.000Z"
+
+    /// The note as this device keeps it; nil when it isn't kept here.
+    private func deviceCopy(profileId: String) -> CachedNote? {
+        guard !cacheExclusion.isNoteExcludedFromCache(
+            noteId: noteId,
+            parentNoteIds: parentNoteIdsForCache(noteId: noteId),
+            serverProfileId: profileId
+        ) else { return nil }
+        return try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId)
+    }
+
+    /// The note's body on this device when it isn't `known`: a sync stored another device's version, or a widget or
+    /// Shortcut changed the note here.
+    private func deviceBody(otherThan known: Data, profileId: String) -> Data? {
+        guard let cached = deviceCopy(profileId: profileId), !cached.isProtected || appState.protectedSessionActive,
+              // An edit still waiting to upload is what the note says here, whatever the cache holds meanwhile.
+              let body = persistence.readablePendingNoteBody(noteId: noteId, serverProfileId: profileId)
+                  ?? cached.readableContent,
+              body != known
+        else { return nil }
+        return body
+    }
+
+    /// The note may have changed on this device since the reading view drew it; an edit begins from what it says now.
+    private func takeBodyChangedSinceShown() {
+        guard let shown = rawContentString, let profileId = serverProfileId,
+              let body = deviceBody(otherThan: Data(shown.utf8), profileId: profileId),
+              let text = String(data: body, encoding: .utf8)
+        else { return }
+        showBody(text, data: body)
+    }
+
+    private func showBody(_ text: String, data: Data) {
+        content = data
+        rawContentString = text
+        contentString = text
+        serverContentHash = text.hashValue
+        guard note?.type == .text else { return }
+        Task { [weak self] in
+            await self?.refreshResolvedTextNoteDisplayAfterSave()
+        }
+    }
+
+    private func bodyChangedOutsideEditor() -> Data? {
+        guard isEditing, let mine = editSessionSavedBody,
+              let profileId = serverProfileId, profileId == editSessionProfileId else { return nil }
+        return deviceBody(otherThan: mine, profileId: profileId)
+    }
+
+    /// Nothing typed here would be lost by showing another version.
+    private var editorHoldsNothingUnsaved: Bool {
+        isEditing && !isSaving && mediaUploadStatus == nil && autosaveStatus != .edited
+            && (!editSessionStartedFromDraft || hasAutosavedThisSession)
+    }
+
+    /// The device has another version of the note than the open editor, which holds nothing unsaved: the editor can
+    /// start again from it (`takeOutsideChangeIntoEditor`).
+    var hasOutsideChangeForEditor: Bool {
+        editorHoldsNothingUnsaved && bodyChangedOutsideEditor() != nil
+    }
+
+    /// Starts the open editor again from the version of the note this device has by now. Does nothing once something is
+    /// typed: that edit is saved against the version it began from, and the server's stays (see `editOrigin`).
+    func takeOutsideChangeIntoEditor() async {
+        guard hasOutsideChangeForEditor, let changed = bodyChangedOutsideEditor(),
+              let text = String(data: changed, encoding: .utf8) else { return }
+        let body = emptyBodyForUnreadableContent(text) ?? text
+        let display = note?.type == .text ? await decorateLinkedImagesForEditor(in: body) : nil
+        guard editorHoldsNothingUnsaved, bodyChangedOutsideEditor() == changed else { return }
+        showBody(text, data: changed)
+        editableContent = body
+        _pendingEditorHTML = nil
+        // Drops a preparation of the version before, if one is still under way.
+        _editorPrepGeneration &+= 1
+        let contentWasUp = isEditorContentUp
+        startEditSession(fromDraft: false)
+        isEditorContentUp = contentWasUp
+        editorDisplayContent = display
+        editorIdentity.revision &+= 1
+        Log.api.info("The open editor took over a newer version of the note: \(self.noteId)")
+    }
+
+    /// The note's body is at hand, or known to be empty, so an editor opened now begins from the real one. A note
+    /// whose body couldn't be loaded must not open as an empty one: saving it would replace the note.
+    var isBodyKnown: Bool {
+        if rawContentString != nil || contentString != nil { return true }
+        guard let note, !note.isProtected else { return false }
+        if noteId.isOfflineLocalNoteId { return true }
+        guard let profileId = serverProfileId,
+              let cached = try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId) else { return false }
+        return TriliumNoteBodyPolicy.isBodyConfirmedEmpty(
+            serverBlobId: serverBlobId ?? cached.blobId,
+            cachedContent: cached.readableContent,
+            contentFetchedAt: cached.contentFetchedAt
+        )
+    }
+
+    /// The note's body is one its editor opens, or empty. Another type's content after a type change isn't: the reading
+    /// view says so first, as editing starts a new drawing.
+    var isBodyForEditor: Bool {
+        let body = rawContentString ?? contentString ?? ""
+        return body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || emptyBodyForUnreadableContent(body) == nil
+    }
+
+    /// The waiting draft was written on the version of the note this device has: not older than its body, and nothing
+    /// embedded is missing from it. Only such a draft is taken up again without asking.
+    var draftFollowsSavedNote: Bool {
+        guard hasDraft, !draftMayLackEmbeddedContent, let profileId = serverProfileId,
+              let draft = try? persistence.loadDraft(noteId: noteId, serverProfileId: profileId) else { return false }
+        let cached = try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId)
+        return cached?.contentFetchedAt.map { draft.savedAt >= $0 } ?? true
     }
 
     // MARK: - Saving
@@ -2701,14 +2926,7 @@ final class NoteDetailViewModel {
         do {
             let alreadySaved = isAlreadySaved(editableContent)
             if !alreadySaved {
-                cacheNoteContentIfAllowed(nid, content: data, profileId: profileId)
-                try persistence.upsertPendingNoteBodyUpload(
-                    noteId: nid,
-                    body: data,
-                    mime: note.mime,
-                    serverProfileId: profileId,
-                    baseUtcDateModified: nil
-                )
+                try storeEditedBody(data, mime: note.mime, profileId: profileId)
             }
             // An untouched save keeps the stored body: the editor's copy is only its own tidied version.
             // After an autosave the body is the edited one, which read mode still has to pick up.
@@ -2757,14 +2975,7 @@ final class NoteDetailViewModel {
 
         do {
             if !isAlreadySaved(json) {
-                cacheNoteContentIfAllowed(nid, content: data, profileId: profileId)
-                try persistence.upsertPendingNoteBodyUpload(
-                    noteId: nid,
-                    body: data,
-                    mime: note.mime.isEmpty ? "application/json" : note.mime,
-                    serverProfileId: profileId,
-                    baseUtcDateModified: nil
-                )
+                try storeEditedBody(data, mime: note.mime.isEmpty ? "application/json" : note.mime, profileId: profileId)
             }
             content = data
             contentString = json
@@ -2808,10 +3019,10 @@ final class NoteDetailViewModel {
         let nid = noteId
         let data = Data(json.utf8)
         do {
-            cacheNoteContentIfAllowed(nid, content: data, profileId: profileId)
-            try persistence.upsertPendingNoteBodyUpload(
-                noteId: nid, body: data, mime: note.mime, serverProfileId: profileId, baseUtcDateModified: nil,
-                attachments: thumbnailSVG.isEmpty ? [] : [.handwritingPicture(svg: thumbnailSVG)]
+            try storeEditedBody(
+                data, mime: note.mime, profileId: profileId,
+                attachments: thumbnailSVG.isEmpty ? [] : [.handwritingPicture(svg: thumbnailSVG)],
+                writtenOn: rawContentString.map { Data($0.utf8) }
             )
         } catch {
             saveError = error.localizedDescription
@@ -2853,14 +3064,7 @@ final class NoteDetailViewModel {
 
         do {
             if !isAlreadySaved(trimmed) {
-                cacheNoteContentIfAllowed(nid, content: data, profileId: profileId)
-                try persistence.upsertPendingNoteBodyUpload(
-                    noteId: nid,
-                    body: data,
-                    mime: note.mime.isEmpty ? "application/json" : note.mime,
-                    serverProfileId: profileId,
-                    baseUtcDateModified: nil
-                )
+                try storeEditedBody(data, mime: note.mime.isEmpty ? "application/json" : note.mime, profileId: profileId)
             }
             content = data
             contentString = trimmed
@@ -2891,7 +3095,7 @@ final class NoteDetailViewModel {
         var errorDescription: String? {
             String(
                 localized: "Your latest changes haven't reached the server yet, so the export would miss them. Try again once they've synced.",
-                comment: "Spreadsheet .xlsx export while a save is still queued"
+                comment: "Export while a save is still queued"
             )
         }
     }
@@ -2917,13 +3121,11 @@ final class NoteDetailViewModel {
 
     /// The note's title as a file name: no path or reserved characters, no leading dot, and not too long.
     nonisolated static func xlsxExportFileName(forTitle title: String) -> String {
-        let unsafe = CharacterSet(charactersIn: "/\\:?%*|\"<>").union(.controlCharacters).union(.newlines)
-        let cleaned = title.components(separatedBy: unsafe).joined(separator: " ")
-            .trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: ".")))
-        let base = cleaned.isEmpty
-            ? String(localized: "Spreadsheet", comment: "File name of an exported spreadsheet without a title")
-            : String(cleaned.prefix(120))
-        return base + ".xlsx"
+        ExportFolder.fileName(
+            forTitle: title,
+            fileExtension: "xlsx",
+            untitled: String(localized: "Spreadsheet", comment: "File name of an exported spreadsheet without a title")
+        )
     }
 
     private static func writeXlsxExport(_ data: Data, title: String) throws -> URL {
@@ -3731,12 +3933,12 @@ final class NoteDetailViewModel {
     func duplicateNote(withChildren: Bool = true) async -> (noteId: String, title: String)? {
         let nid = self.noteId
         guard let client, let note else {
-            self.saveError = "Cannot duplicate while offline."
+            self.saveError = String(localized: "Cannot duplicate while offline.", comment: "Duplicating a note without a connection")
             self.showSaveError = true
             return nil
         }
         if note.isProtected, !appState.protectedSessionActive {
-            self.saveError = "Unlock this protected note before duplicating."
+            self.saveError = String(localized: "Unlock this protected note before duplicating.", comment: "Duplicating a protected note")
             self.showSaveError = true
             return nil
         }
@@ -4406,7 +4608,7 @@ final class NoteDetailViewModel {
     func uploadAttachment(data: Data, filename: String, mime: String, ownerNoteId: String? = nil) async -> AttachmentItem? {
         let nid = ownerNoteId ?? self.noteId
         guard let client else {
-            self.saveError = "Cannot upload while offline."
+            self.saveError = String(localized: "Cannot upload while offline.", comment: "Adding an attachment without a connection")
             self.showSaveError = true
             return nil
         }
@@ -4666,7 +4868,7 @@ final class NoteDetailViewModel {
         return false
     }
 
-    private func fetchDirectChildrenFromServer() async {
+    func fetchDirectChildrenFromServer() async {
         guard let client, let profileId = serverProfileId else { return }
         let showSpinner = childNotes.isEmpty
         if showSpinner { isLoadingChildren = true }
@@ -5191,10 +5393,10 @@ final class NoteDetailViewModel {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let title = baseName.isEmpty ? String(localized: "Track", comment: "Default GPX track title") : baseName
         guard let xml = String(data: data, encoding: .utf8) else {
-            throw NSError(domain: "GeoMap", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid GPX encoding"])
+            throw NSError(domain: "GeoMap", code: 1, userInfo: [NSLocalizedDescriptionKey: String(localized: "The GPX file cannot be read.", comment: "Geo map: importing a GPX track")])
         }
         guard GeoMapGPXParser.readTrackLines(from: xml).isEmpty == false else {
-            throw NSError(domain: "GeoMap", code: 2, userInfo: [NSLocalizedDescriptionKey: "No track data in GPX file"])
+            throw NSError(domain: "GeoMap", code: 2, userInfo: [NSLocalizedDescriptionKey: String(localized: "There is no track in the GPX file.", comment: "Geo map: importing a GPX track")])
         }
 
         if let profileId = serverProfileId, client == nil || !isOnline {
@@ -5213,13 +5415,13 @@ final class NoteDetailViewModel {
                 iconClass: nil,
                 color: nil
             ) else {
-                throw NSError(domain: "GeoMap", code: 2, userInfo: [NSLocalizedDescriptionKey: "No track data in GPX file"])
+                throw NSError(domain: "GeoMap", code: 2, userInfo: [NSLocalizedDescriptionKey: String(localized: "There is no track in the GPX file.", comment: "Geo map: importing a GPX track")])
             }
             return track
         }
 
         guard let client else {
-            throw NSError(domain: "GeoMap", code: 3, userInfo: [NSLocalizedDescriptionKey: "No server connection"])
+            throw NSError(domain: "GeoMap", code: 3, userInfo: [NSLocalizedDescriptionKey: String(localized: "No server connection", comment: "Geo map: importing a GPX track")])
         }
         let response = try await client.createChildNoteWithContent(
             parentNoteId: parentNoteId,
@@ -5249,7 +5451,7 @@ final class NoteDetailViewModel {
             iconClass: nil,
             color: nil
         ) else {
-            throw NSError(domain: "GeoMap", code: 2, userInfo: [NSLocalizedDescriptionKey: "No track data in GPX file"])
+            throw NSError(domain: "GeoMap", code: 2, userInfo: [NSLocalizedDescriptionKey: String(localized: "There is no track in the GPX file.", comment: "Geo map: importing a GPX track")])
         }
         return track
     }
@@ -5736,7 +5938,7 @@ final class NoteDetailViewModel {
     /// cloned (with no other parent, the note itself is deleted, as in the tree). `alsoRemoveClones` deletes the note
     /// everywhere. Online-only.
     @discardableResult
-    func deleteKanbanCard(noteId cardNoteId: String, branchId: String, alsoRemoveClones: Bool) async -> Bool {
+    func deleteKanbanCard(noteId cardNoteId: String, branchId: String, alsoRemoveClones: Bool, under parentNoteId: String? = nil) async -> Bool {
         guard passesProtectedDeleteGuard([cardNoteId]) else { return false }
         guard let client, isOnline else {
             saveError = String(localized: "Connect to the server to delete cards.", comment: "Kanban offline delete card")
@@ -5755,11 +5957,11 @@ final class NoteDetailViewModel {
             } else {
                 var resolvedBranchId = branchId
                 if resolvedBranchId.isEmpty {
-                    resolvedBranchId = try await client.branchId(fromParentNoteId: noteId, toChildNoteId: cardNoteId) ?? ""
+                    resolvedBranchId = try await client.branchId(fromParentNoteId: parentNoteId ?? noteId, toChildNoteId: cardNoteId) ?? ""
                 }
                 guard !resolvedBranchId.isEmpty else { throw APIError.notFound(cardNoteId) }
                 try await client.deleteBranchWithNoProgressTask(resolvedBranchId)
-                forgetRemovedKanbanCardBranch(noteId: cardNoteId, branchId: resolvedBranchId)
+                forgetRemovedKanbanCardBranch(noteId: cardNoteId, branchId: resolvedBranchId, under: parentNoteId)
             }
             NotificationCenter.default.post(name: .noteDeleted, object: nil, userInfo: ["noteId": cardNoteId])
             return true
@@ -5813,18 +6015,19 @@ final class NoteDetailViewModel {
     }
 
     /// Cache cleanup once the board's branch of a card is gone on the server.
-    private func forgetRemovedKanbanCardBranch(noteId cardNoteId: String, branchId: String) {
+    private func forgetRemovedKanbanCardBranch(noteId cardNoteId: String, branchId: String, under parentNoteId: String? = nil) {
         guard let profileId = serverProfileId else { return }
+        let parentId = parentNoteId ?? noteId
         // Without another parent, Trilium deleted the note with its last branch, so its tabs close too.
         let otherParents = ((try? persistence.fetchCachedNote(id: cardNoteId, serverProfileId: profileId))?.parentNoteIds ?? [])
-            .filter { $0 != noteId }
+            .filter { $0 != parentId }
         if otherParents.isEmpty {
             persistence.closeOpenNoteTabs(forDeletedNoteId: cardNoteId, serverProfileId: profileId)
         }
         try? persistence.deleteCachedBranchAndReconcilePlacement(
             branchId: branchId,
             noteId: cardNoteId,
-            parentNoteId: noteId,
+            parentNoteId: parentId,
             serverProfileId: profileId,
             hiddenNoteIds: []
         )
@@ -6358,9 +6561,27 @@ final class NoteDetailViewModel {
         }
     }
 
+    /// Whether another note's cached copy has an `#archived` label of its own.
+    func isCachedNoteArchived(_ id: String) -> Bool {
+        guard let profileId = serverProfileId else { return false }
+        let cached = (try? persistence.fetchCachedAttributes(noteId: id, serverProfileId: profileId)) ?? []
+        return cached.contains { $0.type == "label" && $0.name == NoteArchiving.labelName }
+    }
+
+    /// Turns a boolean label of the note on screen on or off as Trilium does: off removes the note's own label, and
+    /// writes `false` over one it inherits.
+    @discardableResult
+    func setBooleanLabel(_ name: String, _ isOn: Bool) async -> Bool {
+        guard let note, note.isLabelTruthy(name) != isOn else { return true }
+        let inherits = note.inheritedAttributes.first { $0.type == .label && $0.name.caseInsensitiveCompare(name) == .orderedSame }
+            .map { $0.value != "false" } ?? false
+        if isOn != inherits { return await setNoteLabel(noteId: noteId, name: name, value: isOn ? "" : "false") }
+        return await removeNoteLabel(noteId: noteId, name: name)
+    }
+
     /// After a label write: the note on screen takes the server's answer at once, as the newest state (a refresh
     /// or children refetch that began earlier can't put the old labels back); another note just updates the cache.
-    private func applyNoteAfterLabelWrite(_ fresh: NoteResponse) async {
+    func applyNoteAfterLabelWrite(_ fresh: NoteResponse) async {
         guard let profileId = serverProfileId else {
             if fresh.noteId == noteId {
                 note = NoteItem(from: fresh)

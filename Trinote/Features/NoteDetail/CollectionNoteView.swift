@@ -70,7 +70,8 @@ struct CollectionNoteView: View {
 
     private var propertiesBar: some View {
         HStack(spacing: 12) {
-            viewMenu
+            CollectionViewMenu(viewModel: viewModel, view: view)
+                .disabled(!canEditCollection)
             if view == .list {
                 expandMenu
             }
@@ -81,39 +82,6 @@ struct CollectionNoteView: View {
         }
         .padding(.horizontal)
         .padding(.vertical, 8)
-    }
-
-    private var viewMenu: some View {
-        Menu {
-            ForEach(NoteTypeChange.switcherCollectionViews(serverInfo: appState.serverAppInfo)) { option in
-                Button {
-                    guard option != view else { return }
-                    Task { await viewModel.setCollectionView(option) }
-                } label: {
-                    if option == view {
-                        // A text check mark: menu rows drop an inline symbol, and put a label's symbol where the
-                        // system likes (before the name on recent iOS).
-                        Text(verbatim: "\(option.title) \u{2713}")
-                    } else {
-                        Text(option.title)
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 6) {
-                NoteIconView(iconClass: view.iconClass, fallbackNoteType: view.noteType, size: .compact, foregroundStyle: .secondary)
-                Text(view.title)
-                    .font(.subheadline.weight(.medium))
-                Image(systemName: "chevron.down")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Color(.secondarySystemGroupedBackground), in: Capsule())
-        }
-        .disabled(!canEditCollection)
-        .accessibilityLabel(String(localized: "Collection view", comment: "Collection view switcher"))
     }
 
     /// Trilium's list expand controls: how many levels start open is the collection's `#expanded` label.
@@ -269,7 +237,7 @@ struct CollectionNoteView: View {
             let table = await viewModel.loadCollectionTable(for: note, children: loaded)
             if Task.isCancelled { return }
             pageHTML = Builder.table(columns: table.columns, rows: table.rows)
-        case .calendar, .geoMap, .board, .presentation:
+        case .calendar, .geoMap, .board, .presentation, .tasks:
             pageHTML = nil
         }
         isLoading = false
@@ -323,5 +291,45 @@ struct CollectionNoteView: View {
             }
             return copy
         }
+    }
+}
+
+/// Switches a collection between the views drawn here, as Trilium's collection properties bar does.
+struct CollectionViewMenu: View {
+    let viewModel: NoteDetailViewModel
+    let view: NoteTypeChange.CollectionView
+
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
+        Menu {
+            ForEach(NoteTypeChange.switcherCollectionViews(serverInfo: appState.serverAppInfo)) { option in
+                Button {
+                    guard option != view else { return }
+                    Task { await viewModel.setCollectionView(option) }
+                } label: {
+                    if option == view {
+                        // A text check mark: menu rows drop an inline symbol, and put a label's symbol where the
+                        // system likes (before the name on recent iOS).
+                        Text(verbatim: "\(option.title) \u{2713}")
+                    } else {
+                        Text(option.title)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                NoteIconView(iconClass: view.iconClass, fallbackNoteType: view.noteType, size: .compact, foregroundStyle: .secondary)
+                Text(view.title)
+                    .font(.subheadline.weight(.medium))
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+        }
+        .accessibilityLabel(String(localized: "Collection view", comment: "Collection view switcher"))
     }
 }

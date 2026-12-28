@@ -74,7 +74,14 @@ struct HTMLNoteView: View {
     @AppStorage("noteCheckboxReorderEnabled") private var noteCheckboxReorderEnabled: Bool = true
     @AppStorage(DetectedDataSettings.enabledKey) private var detectedDataEnabled: Bool = DetectedDataSettings.enabledDefault
     @AppStorage(DetectedDataSettings.mapsAppKey) private var detectedDataMapsApp: String = DetectedDataSettings.MapsApp.apple.rawValue
+    @AppStorage(CodeDisplaySettings.optionsKey) private var codeBlockOptions: String = ""
+    @AppStorage(CodeDisplaySettings.lightThemeKey) private var codeThemeLight: String = CodeTheme.defaultLightID
+    @AppStorage(CodeDisplaySettings.darkThemeKey) private var codeThemeDark: String = CodeTheme.defaultDarkID
     @Environment(\.colorScheme) private var colorScheme
+
+    private var codeDisplay: CodeDisplayConfig {
+        CodeDisplaySettings.config(optionsText: codeBlockOptions, lightTheme: codeThemeLight, darkTheme: codeThemeDark)
+    }
 
     private var dataDetection: DataDetectionConfig? {
         guard detectsData, detectedDataEnabled else { return nil }
@@ -136,7 +143,8 @@ struct HTMLNoteView: View {
             inPlaceRevision: inPlaceRevision,
             collectionRowExpand: collectionRowExpand,
             onCollectionRowToggled: onCollectionRowToggled,
-            dataDetection: dataDetection
+            dataDetection: dataDetection,
+            codeDisplay: codeDisplay
         )
         .fullScreenCover(item: $fullScreenImage) { payload in
             FullScreenImageViewer(image: payload.image, title: payload.title) {
@@ -212,6 +220,7 @@ struct HTMLNoteWebView: UIViewRepresentable {
     var collectionRowExpand: ((String) async -> String?)?
     var onCollectionRowToggled: ((_ noteId: String, _ expanded: Bool) -> Void)?
     var dataDetection: DataDetectionConfig? = nil
+    var codeDisplay = CodeDisplayConfig()
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
@@ -247,6 +256,7 @@ struct HTMLNoteWebView: UIViewRepresentable {
         contentController.add(handler, name: "debugLog")
         contentController.add(handler, name: "imagePreview")
         contentController.add(handler, name: "collectionRow")
+        contentController.add(handler, name: CodeBlockHTML.copyHandlerName)
         contentController.addScriptMessageHandler(
             DetectedDataMessageHandler(), contentWorld: .page, name: DataDetectionHTML.messageHandlerName
         )
@@ -296,6 +306,7 @@ struct HTMLNoteWebView: UIViewRepresentable {
         handler.onCollectionRowToggled = onCollectionRowToggled
         handler.findControl = findControl
         handler.dataDetection = dataDetection
+        handler.codeDisplay = codeDisplay
         handler.lastAppliedColorScheme = colorScheme
         webView.applyTrinoteAppearanceMode()
         let wrapped = Self.wrapHTML(
@@ -306,7 +317,8 @@ struct HTMLNoteWebView: UIViewRepresentable {
             taskStates: taskStates,
             collapsibleReorderEnabled: collapsibleReorderEnabled,
             collapsibleTogglePersistEnabled: collapsibleTogglePersistEnabled,
-            dataDetection: dataDetection
+            dataDetection: dataDetection,
+            codeDisplay: codeDisplay
         )
         handler.beginPage(wrapped, layoutCacheKey: layoutCacheKey)
         handler.lastSizedReportedHeight = reportedHeight
@@ -359,7 +371,9 @@ struct HTMLNoteWebView: UIViewRepresentable {
             || collapsibleReorderEnabled != coordinator.collapsibleReorderEnabled
         let listInteractionChanged = listInteractionEnabled != coordinator.listInteractionEnabled
         let cycleChanged = taskStates != coordinator.taskStates
-        let detectionChanged = dataDetection != coordinator.dataDetection
+        // The themes and options for code matter only to a page that has some.
+        let codeDisplayChanged = codeDisplay != coordinator.codeDisplay && CodeBlockHTML.isUsed(in: html)
+        let detectionChanged = dataDetection != coordinator.dataDetection || codeDisplayChanged
         guard htmlChanged || themeChanged || reorderChanged || listInteractionChanged || cycleChanged || detectionChanged
         else { return }
 
@@ -373,7 +387,7 @@ struct HTMLNoteWebView: UIViewRepresentable {
             if coordinator.layoutCacheKey != nil {
                 let theme = themeColors
                 let options = (checkboxReorderEnabled, listInteractionEnabled, taskStates,
-                               collapsibleReorderEnabled, collapsibleTogglePersistEnabled, dataDetection)
+                               collapsibleReorderEnabled, collapsibleTogglePersistEnabled, dataDetection, codeDisplay)
                 DispatchQueue.main.async { [weak coordinator] in
                     guard let coordinator, coordinator.loadedHTML == html else { return }
                     let page = Self.wrapHTML(
@@ -384,7 +398,8 @@ struct HTMLNoteWebView: UIViewRepresentable {
                         taskStates: options.2,
                         collapsibleReorderEnabled: options.3,
                         collapsibleTogglePersistEnabled: options.4,
-                        dataDetection: options.5
+                        dataDetection: options.5,
+                        codeDisplay: options.6
                     )
                     coordinator.pageChangedInPlace(page)
                 }
@@ -405,7 +420,7 @@ struct HTMLNoteWebView: UIViewRepresentable {
                 // The page now matches `html` without reloading; key its remembered height to that, off the toggle's path.
                 let theme = themeColors
                 let options = (checkboxReorderEnabled, listInteractionEnabled, taskStates,
-                               collapsibleReorderEnabled, collapsibleTogglePersistEnabled, dataDetection)
+                               collapsibleReorderEnabled, collapsibleTogglePersistEnabled, dataDetection, codeDisplay)
                 DispatchQueue.main.async { [weak coordinator] in
                     guard let coordinator, coordinator.loadedHTML == html else { return }
                     let page = Self.wrapHTML(
@@ -416,7 +431,8 @@ struct HTMLNoteWebView: UIViewRepresentable {
                         taskStates: options.2,
                         collapsibleReorderEnabled: options.3,
                         collapsibleTogglePersistEnabled: options.4,
-                        dataDetection: options.5
+                        dataDetection: options.5,
+                        codeDisplay: options.6
                     )
                     coordinator.pageChangedInPlace(page)
                 }
@@ -443,7 +459,8 @@ struct HTMLNoteWebView: UIViewRepresentable {
             taskStates: taskStates,
             collapsibleReorderEnabled: collapsibleReorderEnabled,
             collapsibleTogglePersistEnabled: collapsibleTogglePersistEnabled,
-            dataDetection: dataDetection
+            dataDetection: dataDetection,
+            codeDisplay: codeDisplay
         )
         coordinator.beginPage(wrapped, layoutCacheKey: layoutCacheKey)
         container.invalidateIntrinsicContentSize()
@@ -490,6 +507,7 @@ struct HTMLNoteWebView: UIViewRepresentable {
         uc.removeScriptMessageHandler(forName: "debugLog")
         uc.removeScriptMessageHandler(forName: "imagePreview")
         uc.removeScriptMessageHandler(forName: "collectionRow")
+        uc.removeScriptMessageHandler(forName: CodeBlockHTML.copyHandlerName)
         uc.removeScriptMessageHandler(forName: DataDetectionHTML.messageHandlerName, contentWorld: .page)
     }
 
@@ -508,7 +526,8 @@ struct HTMLNoteWebView: UIViewRepresentable {
         taskStates: TaskStateWebConfig = .plain,
         collapsibleReorderEnabled: Bool = false,
         collapsibleTogglePersistEnabled: Bool = false,
-        dataDetection: DataDetectionConfig? = nil
+        dataDetection: DataDetectionConfig? = nil,
+        codeDisplay: CodeDisplayConfig = CodeDisplayConfig()
     ) -> String {
         """
         <!DOCTYPE html>
@@ -649,23 +668,23 @@ struct HTMLNoteWebView: UIViewRepresentable {
         aside.admonition > *:last-child, .tiptap-callout > *:last-child, div[data-callout-type] > *:last-child { margin-bottom: 0; }
         aside.admonition.note, .tiptap-callout--note, div[data-callout-type="note"] { border-color: #4a9eff; }
         aside.admonition.note::before, .tiptap-callout--note::before, div[data-callout-type="note"]::before {
-          content: "Note"; display: block; font-weight: 700; font-size: 0.82em; margin-bottom: 6px; color: #4a9eff;
+          content: \(PageTexts.cssString(PageTexts.callouts["Note"])); display: block; font-weight: 700; font-size: 0.82em; margin-bottom: 6px; color: #4a9eff;
         }
         aside.admonition.tip, .tiptap-callout--tip, div[data-callout-type="tip"] { border-color: #3fb950; }
         aside.admonition.tip::before, .tiptap-callout--tip::before, div[data-callout-type="tip"]::before {
-          content: "Tip"; display: block; font-weight: 700; font-size: 0.82em; margin-bottom: 6px; color: #3fb950;
+          content: \(PageTexts.cssString(PageTexts.callouts["Tip"])); display: block; font-weight: 700; font-size: 0.82em; margin-bottom: 6px; color: #3fb950;
         }
         aside.admonition.important, .tiptap-callout--important, div[data-callout-type="important"] { border-color: #a371f7; }
         aside.admonition.important::before, .tiptap-callout--important::before, div[data-callout-type="important"]::before {
-          content: "Important"; display: block; font-weight: 700; font-size: 0.82em; margin-bottom: 6px; color: #a371f7;
+          content: \(PageTexts.cssString(PageTexts.callouts["Important"])); display: block; font-weight: 700; font-size: 0.82em; margin-bottom: 6px; color: #a371f7;
         }
         aside.admonition.caution, .tiptap-callout--caution, div[data-callout-type="caution"] { border-color: #f85149; }
         aside.admonition.caution::before, .tiptap-callout--caution::before, div[data-callout-type="caution"]::before {
-          content: "Caution"; display: block; font-weight: 700; font-size: 0.82em; margin-bottom: 6px; color: #f85149;
+          content: \(PageTexts.cssString(PageTexts.callouts["Caution"])); display: block; font-weight: 700; font-size: 0.82em; margin-bottom: 6px; color: #f85149;
         }
         aside.admonition.warning, .tiptap-callout--warning, div[data-callout-type="warning"] { border-color: #d29922; }
         aside.admonition.warning::before, .tiptap-callout--warning::before, div[data-callout-type="warning"]::before {
-          content: "Warning"; display: block; font-weight: 700; font-size: 0.82em; margin-bottom: 6px; color: #d29922;
+          content: \(PageTexts.cssString(PageTexts.callouts["Warning"])); display: block; font-weight: 700; font-size: 0.82em; margin-bottom: 6px; color: #d29922;
         }
         @media (prefers-color-scheme: dark) {
           aside.admonition, .tiptap-callout, div[data-callout-type] { background: rgba(255,255,255,0.05); }
@@ -794,6 +813,8 @@ struct HTMLNoteWebView: UIViewRepresentable {
         ul.todo-list li { margin: 4px 0; }
         .todo-list__label { display: flex; align-items: flex-start; gap: 8px; cursor: default; }
         .todo-list__label__description { flex: 1; min-width: 0; transition: opacity 0.15s, text-decoration 0.15s; }
+        /* What follows an item's text stands under the text, not under its box. */
+        ul.todo-list > li > :is(p, pre, .trinote-code, blockquote, aside, details) { margin-left: 26px; }
         /* Trilium to-do task states: the boxes for every state (TaskStateStyles). */
         \(taskStates.css)
         ul.todo-list li > .todo-list__label input[type="checkbox"] { margin-top: 6px; }
@@ -959,15 +980,17 @@ struct HTMLNoteWebView: UIViewRepresentable {
             background: rgb(28, 28, 30);
             border-radius: 8px;
           }
-          section.trinote-include[data-note-type="canvas"] .trinote-include__inner--image img,
+          section.trinote-include[data-note-type="canvas"] .trinote-include__inner--image img:not(.trinote-svg-own-dark),
           section.trinote-include[data-note-type="canvas"] .trinote-include__inner--image svg,
-          section.trinote-include[data-note-type="handwriting"] .trinote-include__inner--image img,
+          section.trinote-include[data-note-type="handwriting"] .trinote-include__inner--image img:not(.trinote-svg-own-dark),
           section.trinote-include[data-note-type="mermaid"] .trinote-include__inner--image img,
           section.trinote-include[data-note-type="mermaid"] .trinote-include__inner--image svg {
             filter: invert(0.88) hue-rotate(180deg);
             background: transparent;
           }
         }
+        /* A picture that stays light in a dark theme is dark ink: it needs its light paper. */
+        .trinote-include .trinote-include__inner--image img.trinote-svg-light { background: #fff; }
         .trinote-include img, .trinote-include svg { pointer-events: none; }
         .trinote-include__children { margin: 0; padding-left: 1.2em; }
         .text-with-ellipsis a { display: inline-block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
@@ -1002,6 +1025,7 @@ struct HTMLNoteWebView: UIViewRepresentable {
         \(Self.katexStylesheetLinkIfNeeded(for: body))
         </head>
         <body>
+        <script>\(PageTexts.readingScript)</script>
         \(body)
         \(ContentEmbedHTML.readingViewSnippet(forBody: body))
         \(LinkPreviewHTML.readingViewSnippet(forBody: body))
@@ -1041,35 +1065,57 @@ struct HTMLNoteWebView: UIViewRepresentable {
                 while (n = w.nextNode()) list.push(n);
                 return list;
             }
+            // Colouring splits code into pieces, so a match in a code block may run over several text nodes: the
+            // block is searched as one text, and the pieces after a match's first are kept with it.
             function search(query) {
                 clear();
                 if (!query || query.length === 0) return;
                 var q = query.toLowerCase();
-                var nodes = collectTextNodes(document.body);
-                for (var i = 0; i < nodes.length; i++) {
-                    var textNode = nodes[i];
-                    if (!textNode.parentNode) continue;
-                    var text = textNode.nodeValue;
-                    var lower = text.toLowerCase();
-                    if (lower.indexOf(q) === -1) continue;
-                    var frag = document.createDocumentFragment();
-                    var pos = 0;
-                    while (pos < text.length) {
-                        var idx = lower.indexOf(q, pos);
-                        if (idx === -1) {
-                            frag.appendChild(document.createTextNode(text.substring(pos)));
-                            break;
+                var groups = [];
+                collectTextNodes(document.body).forEach(function(node) {
+                    var code = node.parentElement.closest('.trinote-code pre > code');
+                    var last = groups[groups.length - 1];
+                    if (code && last && last.code === code) last.nodes.push(node);
+                    else groups.push({ code: code, nodes: [node] });
+                });
+                groups.forEach(function(group) {
+                    var lower = group.nodes.map(function(node) { return node.nodeValue; }).join('').toLowerCase();
+                    var starts = [];
+                    for (var at = lower.indexOf(q); at !== -1; at = lower.indexOf(q, at + q.length)) starts.push(at);
+                    if (starts.length === 0) return;
+                    var next = 0;
+                    var offset = 0;
+                    group.nodes.forEach(function(textNode) {
+                        var text = textNode.nodeValue;
+                        var end = offset + text.length;
+                        var frag = null;
+                        var pos = offset;
+                        while (next < starts.length && starts[next] < end) {
+                            var from = Math.max(starts[next], offset);
+                            var to = Math.min(starts[next] + q.length, end);
+                            if (!frag) frag = document.createDocumentFragment();
+                            if (from > pos) frag.appendChild(document.createTextNode(text.substring(pos - offset, from - offset)));
+                            var mk = document.createElement('mark');
+                            mk.className = HIGHLIGHT;
+                            mk.appendChild(document.createTextNode(text.substring(from - offset, to - offset)));
+                            frag.appendChild(mk);
+                            if (from === starts[next]) {
+                                mk._trinotePieces = [mk];
+                                marks.push(mk);
+                            } else {
+                                marks[marks.length - 1]._trinotePieces.push(mk);
+                            }
+                            pos = to;
+                            if (starts[next] + q.length > end) break;
+                            next++;
                         }
-                        if (idx > pos) frag.appendChild(document.createTextNode(text.substring(pos, idx)));
-                        var mk = document.createElement('mark');
-                        mk.className = HIGHLIGHT;
-                        mk.appendChild(document.createTextNode(text.substring(idx, idx + query.length)));
-                        frag.appendChild(mk);
-                        marks.push(mk);
-                        pos = idx + query.length;
-                    }
-                    textNode.parentNode.replaceChild(frag, textNode);
-                }
+                        if (frag && textNode.parentNode) {
+                            if (pos < end) frag.appendChild(document.createTextNode(text.substring(pos - offset)));
+                            textNode.parentNode.replaceChild(frag, textNode);
+                        }
+                        offset = end;
+                    });
+                });
                 if (marks.length > 0) {
                     activeIdx = 0;
                     setActive(0);
@@ -1097,10 +1143,11 @@ struct HTMLNoteWebView: UIViewRepresentable {
                 }
             }
             function setActive(i) {
-                marks.forEach(function(m) { m.classList.remove(ACTIVE); });
+                marks.forEach(function(m) { m._trinotePieces.forEach(function(p) { p.classList.remove(ACTIVE); }); });
                 if (i < 0 || i >= marks.length) return;
                 activeIdx = i;
-                marks[i].classList.add(ACTIVE);
+                marks[i]._trinotePieces.forEach(function(p) { p.classList.add(ACTIVE); });
+                try { if (window.TrinoteCode) TrinoteCode.revealFolded(marks[i]); } catch (e) {}
                 try { if (window.trinoteContentBlocks) trinoteContentBlocks.revealTab(marks[i]); } catch (e) {}
                 try { revealInNestedScrollers(marks[i]); } catch (e) {}
             }
@@ -1241,7 +1288,7 @@ struct HTMLNoteWebView: UIViewRepresentable {
                 window.webkit.messageHandlers.attachmentLink.postMessage(apiId);
                 return true;
             }
-            if (href.indexOf('#/') === 0 || href.indexOf('#root') === 0) {
+            if (/^#(?:\\/|root(?:[\\/?]|$))/.test(href)) {
                 var parsed = trinoteParseHashLink(href);
                 if (parsed.viewMode === 'attachments' && parsed.attachmentId) {
                     e.preventDefault();
@@ -1721,7 +1768,7 @@ struct HTMLNoteWebView: UIViewRepresentable {
                 var handle = document.createElement('span');
                 handle.className = 'trinote-todo-drag-handle';
                 handle.setAttribute('role', 'button');
-                handle.setAttribute('aria-label', 'Reorder');
+                handle.setAttribute('aria-label', trinoteText('Reorder'));
                 handle.innerHTML = handleSvg;
                 li.appendChild(handle);
 
@@ -1949,7 +1996,7 @@ struct HTMLNoteWebView: UIViewRepresentable {
                 var handle = document.createElement('span');
                 handle.className = 'trinote-collapsible-drag-handle';
                 handle.setAttribute('role', 'button');
-                handle.setAttribute('aria-label', 'Reorder collapsible block');
+                handle.setAttribute('aria-label', trinoteText('Reorder Collapsible Block'));
                 handle.innerHTML = handleSvg;
                 summary.appendChild(handle);
 
@@ -1996,6 +2043,7 @@ struct HTMLNoteWebView: UIViewRepresentable {
             reportHeight();
         })();
         </script>
+        \(CodeBlockHTML.readingViewSnippet(body: body, config: codeDisplay))
         \(Self.katexSnippetIfNeeded(for: body))
         \(Self.mermaidSnippetIfNeeded(for: body))
         </body>
@@ -2135,20 +2183,21 @@ struct HTMLNoteWebView: UIViewRepresentable {
         """#
     }
 
-    /// Use the app bundle as the document base when bundled `vendor/…` scripts are referenced (Mermaid, KaTeX) so
+    /// Use the app bundle as the document base when bundled `vendor/…` scripts are referenced (code, Mermaid, KaTeX) so
     /// WKWebView resolves `vendor/*.js` from the app bundle instead of the note’s canonical base URL.
     private static func effectiveReadOnlyHTMLBaseURL(body: String, canonicalBase: URL?) -> URL? {
         guard readOnlyHTMLNeedsBundleBaseURL(body: body) else { return canonicalBase }
         return Bundle.main.bundleURL
     }
 
-    /// True when the wrapper will inject `vendor/mermaid.min.js` or `vendor/katex/…` for this body.
+    /// True when the wrapper will inject `vendor/code-view.js`, `vendor/mermaid.min.js` or `vendor/katex/…` for this body.
     ///
     /// Asks the body rather than the wrapped document: the two are equivalent (only a note body carries
     /// `class="mermaid"` or math markup — the wrapper's own `.mermaid` / `.math-tex` CSS rules don't match
     /// either detector), but the body lets those detectors bail on a cheap byte probe instead of running a
     /// regex over the whole document.
     private static func readOnlyHTMLNeedsBundleBaseURL(body: String) -> Bool {
+        if CodeBlockHTML.isUsed(in: body) { return true }
         if htmlContainsInlineMermaidBlocks(body),
            Bundle.main.url(forResource: "mermaid.min", withExtension: "js", subdirectory: "vendor") != nil {
             return true
@@ -2258,6 +2307,7 @@ struct HTMLNoteWebView: UIViewRepresentable {
         var onCollectionRowToggled: ((_ noteId: String, _ expanded: Bool) -> Void)?
         weak var findControl: FindOnPageControl?
         var dataDetection: DataDetectionConfig?
+        var codeDisplay = CodeDisplayConfig()
         var lastAppliedColorScheme: ColorScheme?
         var onNoteLinkTapped: ((String) -> Void)?
         var onNoteJumpLinkTapped: ((String, NoteJumpTarget) -> Void)?
@@ -2404,7 +2454,8 @@ struct HTMLNoteWebView: UIViewRepresentable {
                 taskStates: taskStates,
                 collapsibleReorderEnabled: collapsibleReorderEnabled,
                 collapsibleTogglePersistEnabled: collapsibleTogglePersistEnabled,
-                dataDetection: dataDetection
+                dataDetection: dataDetection,
+                codeDisplay: codeDisplay
             )
             webView.loadHTMLString(
                 page,
@@ -2534,6 +2585,9 @@ struct HTMLNoteWebView: UIViewRepresentable {
                 // This stays correct while the outer SwiftUI ScrollView moves under the finger.
                 let windowY = webView.convert(CGPoint(x: webView.bounds.midX, y: clientY), to: nil).y
                 dragScrollWindowY = windowY
+            case CodeBlockHTML.copyHandlerName:
+                guard let text = message.body as? String else { return }
+                UIPasteboard.general.string = text
             case "imagePreview":
                 guard let dict = Self.dictionaryFromScriptMessageBody(message.body) else { return }
                 let title = (dict["alt"] as? String).flatMap { $0.isEmpty ? nil : $0 }
@@ -2762,7 +2816,19 @@ struct HTMLNoteWebView: UIViewRepresentable {
                     return .cancel
                 }
 
-                await UIApplication.shared.open(url)
+                // A `trilium://` link to a note opens like a link inside the note.
+                if case .note(let noteId, let target) = TriliumAppLink(url) {
+                    if let attachmentId = target?.attachmentId {
+                        onAttachmentLinkTapped?(attachmentId)
+                    } else if let target, let onNoteJumpLinkTapped {
+                        onNoteJumpLinkTapped(noteId, target)
+                    } else {
+                        onNoteLinkTapped?(noteId)
+                    }
+                    return .cancel
+                }
+
+                ExternalLink.open(url)
                 return .cancel
             }
 

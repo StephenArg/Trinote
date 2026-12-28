@@ -292,6 +292,7 @@ struct PresentationNoteView: View {
                             headingColor: style.heading
                         )
                     )
+                    .environment(\.colorScheme, style.isDark ? .dark : .light)
                     .padding(.horizontal, 8)
                 }
             }

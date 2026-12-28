@@ -3,10 +3,11 @@ import ImageIO
 import UIKit
 import UniformTypeIdentifiers
 
-/// A picture on a handwriting note turned by quarter turns and cut down to a part of it. A picture in Trilium's
-/// handwriting format is a URL and a rectangle, with no turn or crop of its own, so an edit is saved as a new
-/// picture: the pixels turned and cut, uploaded as an attachment of the note, in place of the old one, which Trilium
-/// erases once the note no longer uses it.
+/// A picture on a handwriting note turned by quarter turns and cut down to a part of it. Trilium v0.109 keeps both with
+/// the picture on the note (`applied(to:)`), and the file stays as it is. Before, a picture was a URL and a rectangle
+/// with no turn or crop of its own, so for those servers an edit is saved as a new picture: the pixels turned and cut,
+/// uploaded as an attachment of the note, in place of the old one, which Trilium erases once the note no longer uses it
+/// (`baked(into:)`).
 struct InkPictureEdit: Equatable, Sendable {
     /// What a drag in the crop screen moves: a corner, an edge, or the whole frame.
     enum CropHandle: Equatable, Sendable {
@@ -29,18 +30,27 @@ struct InkPictureEdit: Equatable, Sendable {
         self.crop = crop
     }
 
-    var isUnchanged: Bool {
-        quarterTurns == 0 && Self.isWhole(crop)
+    /// The picture as `image` shows it now: the part shown, on its side when its rotation is nearest to that. What
+    /// the rotation has beyond quarter turns stays with the picture and isn't part of an edit.
+    init(showing image: InkImage) {
+        let turns = Int((image.rotation / 90).rounded())
+        self.init(quarterTurns: turns, crop: image.crop ?? Self.wholePicture)
+        for _ in 0..<quarterTurns { crop = Self.turnedRight(crop) }
     }
+
+    /// Whether this shows the same as `other`.
+    func isSame(as other: InkPictureEdit) -> Bool {
+        let tolerance = 1e-4
+        return quarterTurns == other.quarterTurns
+            && abs(crop.minX - other.crop.minX) < tolerance && abs(crop.minY - other.crop.minY) < tolerance
+            && abs(crop.width - other.crop.width) < tolerance && abs(crop.height - other.crop.height) < tolerance
+    }
+
+    /// The whole picture, not turned.
+    var isUnchanged: Bool { isSame(as: InkPictureEdit()) }
 
     /// Whether the turned picture lies on its side, its width and height swapped.
     var isSideways: Bool { quarterTurns % 2 == 1 }
-
-    private static func isWhole(_ crop: CGRect) -> Bool {
-        let tolerance = 1e-4
-        return abs(crop.minX) < tolerance && abs(crop.minY) < tolerance
-            && abs(crop.width - 1) < tolerance && abs(crop.height - 1) < tolerance
-    }
 
     // MARK: Turning
 
@@ -80,18 +90,34 @@ struct InkPictureEdit: Equatable, Sendable {
         isSideways ? CGSize(width: size.height, height: size.width) : size
     }
 
-    /// Where the edited picture lies on the paper, from where the picture lies: turned about its middle, then cut
-    /// down, so the part kept stays where it was.
-    func worldRect(from rect: CGRect) -> CGRect {
-        let turned = isSideways
-            ? CGRect(x: rect.midX - rect.height / 2, y: rect.midY - rect.width / 2, width: rect.height, height: rect.width)
-            : rect
-        return CGRect(
-            x: turned.minX + crop.minX * turned.width,
-            y: turned.minY + crop.minY * turned.height,
-            width: crop.width * turned.width,
-            height: crop.height * turned.height
+    /// `image` with this edit kept as its rotation and crop: turned about its middle as it lies, then cut down, so the
+    /// part shown stays where it was. The file isn't touched.
+    func applied(to image: InkImage) -> InkImage {
+        let turn = Double(quarterTurns - InkPictureEdit(showing: image).quarterTurns) * 90
+        let source = sourceCrop
+        let whole = image.wholeRect
+        let shown = CGRect(
+            x: whole.minX + source.minX * whole.width, y: whole.minY + source.minY * whole.height,
+            width: source.width * whole.width, height: source.height * whole.height
         )
+        var edited = image
+        edited.rotation = InkTurnedRect.normalized(image.rotation + turn)
+        edited.crop = InkImage.normalizedCrop(source)
+        let turned = InkTurnedRect(rect: image.rect, rotation: edited.rotation, pivot: CGPoint(x: image.rect.midX, y: image.rect.midY))
+        let middle = CGPoint(x: shown.midX, y: shown.midY).applying(turned.transform)
+        edited.rect = CGRect(x: middle.x - shown.width / 2, y: middle.y - shown.height / 2, width: shown.width, height: shown.height)
+        return edited
+    }
+
+    /// `image` once its file is replaced by one with this edit in its pixels (`render`): in the same place, with only
+    /// what its rotation has beyond this edit's quarter turns, and no crop.
+    func baked(into image: InkImage) -> InkImage {
+        var edited = applied(to: image)
+        edited.rotation = InkTurnedRect.normalized(edited.rotation - Double(quarterTurns) * 90)
+        edited.crop = nil
+        let size = turnedSize(edited.rect.size)
+        edited.rect = CGRect(x: edited.rect.midX - size.width / 2, y: edited.rect.midY - size.height / 2, width: size.width, height: size.height)
+        return edited
     }
 
     // MARK: Cropping

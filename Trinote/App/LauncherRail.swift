@@ -85,6 +85,7 @@ struct LauncherRail: View {
             NavigationStack {
                 NotificationPanelView()
             }
+            .undoNoticeOverlay()
             .frame(idealWidth: 420, idealHeight: 640)
             .environment(appState)
             .environment(\.noteWorkspace, noteWorkspace)

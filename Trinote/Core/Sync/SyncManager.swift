@@ -584,7 +584,7 @@ final class SyncManager {
             Log.sync.error("Sync failed: \(error)")
             try? await self.store.recordSyncError(
                 domain: "fullSync",
-                error: apiError.localizedDescription ?? "Unknown",
+                error: apiError.localizedDescription ?? String(localized: "Unknown error", comment: "AI chat: an error without a message"),
                 profileId: profileId
             )
         }
@@ -724,7 +724,7 @@ final class SyncManager {
             Log.sync.error("Incremental sync failed: \(error)")
             try? await self.store.recordSyncError(
                 domain: "incrementalSync",
-                error: apiError.localizedDescription ?? "Unknown",
+                error: apiError.localizedDescription ?? String(localized: "Unknown error", comment: "AI chat: an error without a message"),
                 profileId: profileId
             )
         }

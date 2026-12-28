@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": ["../src/array.ts"],
+  "sourcesContent": ["export function arrayRemove<T>(array: T[], item: T): T[] {\n  const copy = [...array];\n  const index = copy.indexOf(item);\n  if (index !== -1) {\n    copy.splice(index, 1);\n  }\n  return copy;\n}\n\nexport function arrayInsert<T>(array: T[], item: T, index: number): T[] {\n  return [...array.slice(0, index), item, ...array.slice(index)];\n}\n\n/**\n * Wraps an array around itself at a given start index\n * Example: `wrapArray(['a', 'b', 'c', 'd'], 2) === ['c', 'd', 'a', 'b']`\n */\nexport function wrapArray<T>(array: T[], index: number): T[] {\n  if (!Number.isInteger(index) || index < 0) {\n    return [...array];\n  }\n  return array.map((_, r) => array[(index + r) % array.length]!);\n}\n"],
+  "mappings": ";;;;AAAO,SAAS,YAAe,OAAY,MAAc;AACvD,QAAM,OAAO,CAAC,GAAG,KAAK;AACtB,QAAM,QAAQ,KAAK,QAAQ,IAAI;AAC/B,MAAI,UAAU,IAAI;AAChB,SAAK,OAAO,OAAO,CAAC;AAAA,EACtB;AACA,SAAO;AACT;AAPgB;AAST,SAAS,YAAe,OAAY,MAAS,OAAoB;AACtE,SAAO,CAAC,GAAG,MAAM,MAAM,GAAG,KAAK,GAAG,MAAM,GAAG,MAAM,MAAM,KAAK,CAAC;AAC/D;AAFgB;AAQT,SAAS,UAAa,OAAY,OAAoB;AAC3D,MAAI,CAAC,OAAO,UAAU,KAAK,KAAK,QAAQ,GAAG;AACzC,WAAO,CAAC,GAAG,KAAK;AAAA,EAClB;AACA,SAAO,MAAM,IAAI,CAAC,GAAG,MAAM,OAAO,QAAQ,KAAK,MAAM,MAAM,CAAE;AAC/D;AALgB;",
+  "names": []
+}

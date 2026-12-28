@@ -13,6 +13,45 @@ final class ReminderIdentityTests: XCTestCase {
         XCTAssertEqual(ReminderIdentity.hash(["v1", "", "2027-03-16T10:00", "", "0m", "end", "2027-03-16T11:30"]), "9MjwJ3tk1lDCBvWNu9k6")
         XCTAssertEqual(ReminderIdentity.hash(["v1", "", "2026-12-09T21:40", "", "5m"]), "1lJsrbW1KHOKyNMMNsv9")
         XCTAssertEqual(ReminderIdentity.hash(["v1", "U6SdJmLKsbXd", "1lJsrbW1KHOK", "Europe/Bucharest", ""]), "te2m5S0sMV2N10UrNXn5")
+        // Due dates of tasks (v0.109).
+        XCTAssertEqual(ReminderIdentity.hash(["v1", "", "2026-12-25", "", "0m", "class", "due"]), "gevispsAxOGpp0YaN7BK")
+        XCTAssertEqual(ReminderIdentity.hash(["v1", "johnSmith001", "gevispsAxOGp", "Europe/Bucharest", "09:00"]), "wJ2ssVlOgPNxlhhUbODE")
+        XCTAssertEqual(ReminderIdentity.hash(["v1", "", "2026-12-21", "RRULE:FREQ=WEEKLY", "0m", "class", "due"]), "1ZjEpTxn5eYGp4GJqykQ")
+    }
+
+    private func dueTask(_ extra: String = "") throws -> ReminderInfo {
+        try JSONDecoder().decode(ReminderInfo.self, from: Data("""
+        {"noteId":"johnSmith001","class":"due","definition":"due:johnSmith001","notifyBefore":"start","startDate":"2026-12-25",
+         "occurrence":{"date":"2026-12-25","notifyDate":"2026-12-25","notifyTime":"09:00","isDismissed":false}\(extra)}
+        """.utf8))
+    }
+
+    func testDueDatesHaveTheirOwnKeys() throws {
+        let task = try dueTask()
+        XCTAssertTrue(task.isDueDate)
+        XCTAssertEqual(ReminderIdentity.candidateKeys(for: task), ["gevispsAxOGp"])
+        XCTAssertEqual(
+            ReminderIdentity.notificationIds(noteId: task.noteId, keys: ["gevispsAxOGp"], occurrenceTag: "20261225", options: bucharest),
+            ["trilium:reminders:wJ2ssVlOgPNxlhhUbODE"]
+        )
+        XCTAssertEqual(try dueTask(#","isSuppressed":true"#).isSuppressed, true, "a closed task")
+        XCTAssertNil(task.isSuppressed)
+    }
+
+    /// The list of reminders names the card of a repeating task that moved, whose key no search result gives.
+    func testTheServersListGivesCardIds() throws {
+        let json = """
+        {"entries":[
+          {"id":"trilium:reminders:AAAA","noteId":"johnSmith001","status":"upcoming","time":"2026-12-25 07:00:00.000Z","occurrence":"2026-12-25",
+           "hasBothNotifications":false,"reminder":{"noteId":"johnSmith001","class":"due","definition":"due:johnSmith001","notifyBefore":"start","startDate":"2026-12-25"}},
+          {"id":"off:reminder:x","noteId":"x","status":"off","time":"2026-12-25 07:00:00.000Z","occurrence":"2026-12-25",
+           "hasBothNotifications":false,"reminder":{"noteId":"x","definition":"reminder:x","notifyBefore":"start","startDate":"2026-12-25"}}],
+         "hasMore":false,"anchor":"2026-12-25 00:00:00.000Z","counts":{"upcoming":1,"overdue":0,"dismissed":0,"off":1},"revision":"r","evaluatedAt":"x","zone":"Europe/Bucharest","isCategoryOff":false}
+        """
+        let page = try JSONDecoder().decode(ReminderListPage.self, from: Data(json.utf8))
+        let ids = ReminderIdentity.cardIds(in: page.entries)
+        XCTAssertEqual(ids.count, 1, "a reminder that is off has no card")
+        XCTAssertEqual(ids[ReminderIdentity.listKey(try dueTask())], ["trilium:reminders:AAAA"])
     }
 
     func testWritesJSONAsJavaScriptDoes() {
@@ -316,6 +355,13 @@ final class ReminderIdentityTests: XCTestCase {
             action: .snooze, duration: "5m"
         )
         XCTAssertEqual(ReminderBannerActions.match(for: bound, in: [startCard], options: NotificationOptions()), .card(startCard.ref))
+
+        // The zone changed since the server named the card: the id computed from the key finds it.
+        let renamed = ReminderAnswerQueue.Entry(
+            profileId: "p", noteId: "a67axFRB64BQ", ref: nil, cardIds: ["trilium:reminders:OLD"], keys: ["5xoGSdjpyw4u"],
+            occurrenceTag: "20261209T2138", action: .dismiss, duration: nil
+        )
+        XCTAssertEqual(ReminderBannerActions.match(for: renamed, in: [startCard], options: bucharest), .card(startCard.ref))
 
         let old = ReminderAnswerQueue.Entry(profileId: "p", noteId: "a67axFRB64BQ", ref: nil, action: .dismiss, duration: nil)
         XCTAssertFalse(old.canMatch)

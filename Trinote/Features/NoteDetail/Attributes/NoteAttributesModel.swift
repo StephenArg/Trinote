@@ -1,5 +1,17 @@
 import Foundation
 
+/// What the attribute screens need from whoever has the note open.
+@MainActor
+protocol NoteAttributesHost: AnyObject {
+    var noteId: String { get }
+    var note: NoteItem? { get }
+    /// The note is protected and protected notes are locked.
+    var needsProtectedSession: Bool { get }
+    func applyServerNoteUpdate(_ response: NoteResponse, profileId: String) async
+}
+
+extension NoteDetailViewModel: NoteAttributesHost {}
+
 /// The Attributes sheet's state: the note's own and inherited attributes, the titles of the notes they point at or
 /// come from, and saving changes. Changes need the server (they aren't queued offline).
 ///
@@ -16,13 +28,13 @@ final class NoteAttributesModel {
     var errorMessage: String?
 
     let noteId: String
-    private let viewModel: NoteDetailViewModel
+    private let viewModel: any NoteAttributesHost
     private let appState: AppState
     private let client: (any TriliumClientProtocol)?
     private let profileId: String?
     @ObservationIgnored private var valuesByName: [String: [String]] = [:]
 
-    init(viewModel: NoteDetailViewModel, appState: AppState) {
+    init(viewModel: any NoteAttributesHost, appState: AppState) {
         self.viewModel = viewModel
         self.appState = appState
         self.noteId = viewModel.noteId
@@ -50,6 +62,29 @@ final class NoteAttributesModel {
         inherited = note.inheritedAttributes.sorted {
             $0.noteId == $1.noteId ? $0.position < $1.position : $0.noteId < $1.noteId
         }
+    }
+
+    // MARK: Reminders
+
+    /// The reminder of `kind` the note has in labels of their own, with those it inherits.
+    func longhand(_ kind: ReminderClass) -> LonghandReminder {
+        // As the server sent them: `inherited` is grouped for the list on screen.
+        LonghandReminder(kind, own: owned, inherited: viewModel.note?.inheritedAttributes ?? [])
+    }
+
+    /// The note's reminders as its screens list them: for a due date also while its notification is off.
+    func reminderSources(isV0109: Bool) -> [ReminderSource] {
+        let longhands = ReminderClass.allCases.filter { kind in
+            let reminder = longhand(kind)
+            return reminder.date(.startDate) != nil && (reminder.isOn || (kind == .due && isV0109))
+        }
+        let names = (isV0109 ? ReminderClass.allCases : [.reminder]).map(\.labelName)
+        let labels = owned.filter { attribute in
+            guard attribute.type == .label, names.contains(attribute.name) else { return false }
+            // The flag of a reminder already listed isn't one of its own.
+            return ReminderShorthand.isShorthand(attribute.value) || !longhands.contains { $0.labelName == attribute.name }
+        }
+        return longhands.map(ReminderSource.longhand) + labels.map { .label(attributeId: $0.attributeId) }
     }
 
     // MARK: Titles

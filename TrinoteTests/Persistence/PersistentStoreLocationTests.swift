@@ -52,6 +52,22 @@ final class PersistentStoreLocationTests: XCTestCase {
         try write("blob", to: ".Trinote_SUPPORT/_EXTERNAL_DATA/blob-1", in: legacy)
     }
 
+    /// SwiftData closes a store a moment after its container is gone, on another thread, and SQLite refuses a store that
+    /// is moved while open. The app moves its store before opening it.
+    private func waitUntilStoresAreClosed(file: StaticString = #filePath, line: UInt = #line) {
+        let deadline = Date(timeIntervalSinceNow: 10)
+        while hasOpenFiles, Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        XCTAssertFalse(hasOpenFiles, "a store is still open", file: file, line: line)
+    }
+
+    /// Whether this process has a file of the test's folder open.
+    private var hasOpenFiles: Bool {
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        return (0..<min(getdtablesize(), 10_000)).contains { descriptor in
+            fcntl(descriptor, F_GETPATH, &path) == 0 && String(cString: path).contains(root.lastPathComponent)
+        }
+    }
+
     private func assertSameFile(_ url: URL, _ expected: URL, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertEqual(url.standardizedFileURL.path, expected.standardizedFileURL.path, file: file, line: line)
     }
@@ -169,6 +185,7 @@ final class PersistentStoreLocationTests: XCTestCase {
         try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
         try makeStore(at: app.appending(path: "Trinote.store"), itemName: "older copy")
         try makeStore(at: legacy.appending(path: "Trinote.store"), itemName: "live")
+        waitUntilStoresAreClosed()
 
         let url = PersistentStoreLocation.storeURL(in: app, movingLegacyStoreFrom: legacy)
         let container = try ModelContainer(
@@ -230,6 +247,7 @@ final class PersistentStoreLocationTests: XCTestCase {
             try context.save()
         }
         XCTAssertTrue(exists(".Trinote_SUPPORT", in: legacy), "the data should be stored outside the database file")
+        waitUntilStoresAreClosed()
 
         let url = PersistentStoreLocation.storeURL(in: app, movingLegacyStoreFrom: legacy)
 

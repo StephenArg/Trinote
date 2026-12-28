@@ -31,10 +31,16 @@ struct CanvasNoteView: View {
     let client: (any TriliumClientProtocol)?
     let excalidrawJSON: String?
     var savedPreview: SavedCanvasPreview? = nil
+    /// Loads pictures the drawing keeps as attachments of the note, by their `fileId`s.
+    var loadPictures: (([String]) async -> [CanvasSceneFiles.Picture])? = nil
+    /// Shows the notes on the canvas and opens its links.
+    var notes: CanvasNotes? = nil
 
     @State private var svgData: Data?
     @State private var isLoading = true
     @State private var useFallback = false
+    /// The drawing with its attached pictures, drawn when there is no exported picture of it.
+    @State private var sceneJSON: String?
     @State private var errorMessage: String?
     /// No drawing and no exported preview: a new canvas, or a note just changed to Canvas.
     @State private var isEmpty = false
@@ -62,11 +68,11 @@ struct CanvasNoteView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 40)
             } else if let svgData, !useFallback {
-                CanvasSVGWebView(svgData: svgData, onHeightChanged: { contentHeight = $0 })
+                CanvasSVGWebView(svgData: svgData, notes: notes, onHeightChanged: { contentHeight = $0 })
                     .frame(minHeight: bodyHeight)
                     .frame(height: bodyHeight)
-            } else if useFallback, let json = excalidrawJSON, !json.isEmpty {
-                ExcalidrawReadOnlyWebView(json: json, onHeightChanged: { contentHeight = $0 })
+            } else if useFallback, let json = sceneJSON ?? excalidrawJSON, !json.isEmpty {
+                ExcalidrawReadOnlyWebView(json: json, notes: notes, onHeightChanged: { contentHeight = $0 })
                     .frame(minHeight: bodyHeight)
                     .frame(height: bodyHeight)
             } else if let errorMessage {
@@ -119,6 +125,7 @@ struct CanvasNoteView: View {
             isLoading = false
             return
         case .scene?:
+            await prepareScene()
             useFallback = true
             isLoading = false
             return
@@ -139,6 +146,7 @@ struct CanvasNoteView: View {
 
         if let json = excalidrawJSON, !json.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             if NoteEditorSaving.isUsableCanvasJSON(json) {
+                await prepareScene()
                 useFallback = true
             } else {
                 isUnreadable = true
@@ -148,9 +156,17 @@ struct CanvasNoteView: View {
             guard attachmentsLoaded else { return }
             isEmpty = true
         } else {
-            errorMessage = "No canvas data available."
+            errorMessage = String(localized: "No canvas data available.", comment: "Canvas note without a drawing")
         }
         isLoading = false
+    }
+
+    private func prepareScene() async {
+        sceneJSON = nil
+        guard let json = excalidrawJSON, let loadPictures else { return }
+        let missing = CanvasSceneFiles.missingFileIds(inScene: json)
+        guard !missing.isEmpty else { return }
+        sceneJSON = CanvasSceneFiles.adding(await loadPictures(missing), toScene: json)
     }
 }
 
@@ -174,13 +190,18 @@ struct CanvasSVGWebView: UIViewRepresentable {
     /// Scales a picture narrower than the screen up to it, to at most this many points. A handwriting note's
     /// picture is a page 600 px wide, which would otherwise sit small on an iPad.
     var fillsWidthUpTo: CGFloat? = nil
+    /// For a canvas: the notes on it and its links. Without it nothing in the picture can be tapped.
+    var notes: CanvasNotes? = nil
     var onHeightChanged: ((CGFloat) -> Void)?
 
     func makeUIView(context: Context) -> WKWebView {
         let uc = WKUserContentController()
         uc.add(context.coordinator, name: "heightUpdate")
+        uc.add(context.coordinator, name: "canvasNotesNeeded")
+        uc.add(context.coordinator, name: "canvasOpenLink")
         let config = WKWebViewConfiguration()
         config.userContentController = uc
+        notes?.registerImages(in: config)
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.isOpaque = false
         webView.backgroundColor = .clear
@@ -194,19 +215,31 @@ struct CanvasSVGWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
-        guard let svgString = String(data: svgData, encoding: .utf8) else { return }
-
         context.coordinator.onHeightChanged = onHeightChanged
+        context.coordinator.notes = notes
+        context.coordinator.webView = webView
 
         if context.coordinator.loadedHash == svgData.hashValue { return }
         context.coordinator.loadedHash = svgData.hashValue
+        guard let svgString = String(data: SVGDarkMode.adaptedForWebKit(svgData), encoding: .utf8) else { return }
 
+        // A picture that darkens itself isn't darkened again; one that stays light gets the light paper it is drawn for.
+        let darkRule = SVGDarkMode.staysLight(svgData)
+            ? "svg { background: #fff; }"
+            : SVGDarkMode.followsColorScheme(svgData) ? "" : "svg { filter: invert(0.88) hue-rotate(180deg); }"
         let widthRule = fillsWidthUpTo.map { "svg { width: 100%; max-width: \(Int($0))px; margin: 0 auto; }" } ?? ""
+        // The picture is another program's file: only this page's own script may run.
+        let nonce = UUID().uuidString
+        // A linked shape or a note on the canvas is an `<a>` in the picture.
+        let linkScript = notes != nil && svgString.contains("<a ")
+            ? "<script nonce=\"\(nonce)\">\(CanvasNoteCard.script)\ncanvasNoteCards.decorate(document.querySelector('svg'));</script>"
+            : ""
         let html = """
         <!DOCTYPE html>
         <html>
         <head>
         <meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="script-src 'nonce-\(nonce)'; object-src 'none'; frame-src 'none'">
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5, user-scalable=yes">
         <style>
             * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -215,13 +248,14 @@ struct CanvasSVGWebView: UIViewRepresentable {
             svg { max-width: 100%; height: auto; display: block; }
             \(widthRule)
             @media (prefers-color-scheme: dark) {
-                svg { filter: invert(0.88) hue-rotate(180deg); }
+                \(darkRule)
             }
         </style>
         </head>
         <body>
         \(svgString)
-        <script>\(heightReportJS)</script>
+        \(linkScript)
+        <script nonce="\(nonce)">\(heightReportJS)</script>
         </body>
         </html>
         """
@@ -230,7 +264,9 @@ struct CanvasSVGWebView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "heightUpdate")
+        for name in ["heightUpdate", "canvasNotesNeeded", "canvasOpenLink"] {
+            webView.configuration.userContentController.removeScriptMessageHandler(forName: name)
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -238,6 +274,8 @@ struct CanvasSVGWebView: UIViewRepresentable {
     class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         var loadedHash: Int?
         var onHeightChanged: ((CGFloat) -> Void)?
+        var notes: CanvasNotes?
+        weak var webView: WKWebView?
         /// The page showing, for loading it again if iOS ends its process (WebKit's own reload brings a page loaded
         /// from a string back blank).
         var loadedPage: String?
@@ -257,7 +295,14 @@ struct CanvasSVGWebView: UIViewRepresentable {
                 DispatchQueue.main.async {
                     self.onHeightChanged?(CGFloat(h))
                 }
+            } else {
+                notes?.handle(message, in: webView)
             }
+        }
+
+        /// The picture is another program's file: its links open as links, never inside this view.
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+            navigationAction.navigationType == .linkActivated ? .cancel : .allow
         }
     }
 }
@@ -266,14 +311,19 @@ struct CanvasSVGWebView: UIViewRepresentable {
 
 struct ExcalidrawReadOnlyWebView: UIViewRepresentable {
     let json: String
+    var notes: CanvasNotes? = nil
     var onHeightChanged: ((CGFloat) -> Void)?
 
     func makeUIView(context: Context) -> WKWebView {
         let uc = WKUserContentController()
         uc.add(context.coordinator, name: "canvasReady")
+        uc.addUserScript(PageTexts.viewerScript)
         uc.add(context.coordinator, name: "canvasRendered")
+        uc.add(context.coordinator, name: "canvasNotesNeeded")
+        uc.add(context.coordinator, name: "canvasOpenLink")
         let config = WKWebViewConfiguration()
         config.userContentController = uc
+        notes?.registerImages(in: config)
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.isOpaque = false
         webView.backgroundColor = .clear
@@ -281,6 +331,7 @@ struct ExcalidrawReadOnlyWebView: UIViewRepresentable {
         webView.scrollView.bounces = false
         webView.scrollView.backgroundColor = .clear
         context.coordinator.json = json
+        context.coordinator.notes = notes
         context.coordinator.webView = webView
         context.coordinator.onHeightChanged = onHeightChanged
 
@@ -293,6 +344,7 @@ struct ExcalidrawReadOnlyWebView: UIViewRepresentable {
 
     func updateUIView(_ webView: WKWebView, context: Context) {
         context.coordinator.json = json
+        context.coordinator.notes = notes
         context.coordinator.onHeightChanged = onHeightChanged
         // Re-paint the Excalidraw scene whenever `json` changes (e.g. pull-to-refresh).
         context.coordinator.renderIfNeeded()
@@ -302,12 +354,15 @@ struct ExcalidrawReadOnlyWebView: UIViewRepresentable {
         let uc = webView.configuration.userContentController
         uc.removeScriptMessageHandler(forName: "canvasReady")
         uc.removeScriptMessageHandler(forName: "canvasRendered")
+        uc.removeScriptMessageHandler(forName: "canvasNotesNeeded")
+        uc.removeScriptMessageHandler(forName: "canvasOpenLink")
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     class Coordinator: NSObject, WKScriptMessageHandler {
         var json: String = ""
+        var notes: CanvasNotes?
         weak var webView: WKWebView?
         var onHeightChanged: ((CGFloat) -> Void)?
         private var isReady = false
@@ -327,7 +382,7 @@ struct ExcalidrawReadOnlyWebView: UIViewRepresentable {
                     }
                 }
             default:
-                break
+                notes?.handle(message, in: webView)
             }
         }
 

@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import Trinote
 
@@ -20,8 +21,27 @@ final class LaunchCurtainTests: XCTestCase {
         XCTAssertEqual(LaunchCurtain.initialPhase(isTestHost: true, animationEnabled: true, reduceMotion: false, videoAvailable: true), .lifted)
     }
 
-    func testBundledVideoIsPresent() {
-        XCTAssertNotNil(LaunchCurtain.videoURL)
+    /// One second, silent, and in the shape the cover expects.
+    func testBundledVideo() async throws {
+        let asset = AVURLAsset(url: try XCTUnwrap(LaunchCurtain.videoURL))
+        let duration = try await asset.load(.duration)
+        XCTAssertEqual(duration.seconds, 1, accuracy: 0.1)
+        let audio = try await asset.loadTracks(withMediaType: .audio)
+        XCTAssertTrue(audio.isEmpty)
+        let video = try await asset.loadTracks(withMediaType: .video)
+        let size = try await XCTUnwrap(video.first).load(.naturalSize)
+        XCTAssertEqual(size, CGSize(width: 1200, height: 1600))
+    }
+
+    /// The finished logo pulses for a while before the loader replaces it, so a normal launch never changes screens.
+    func testTheFinishedLogoStaysForAWhile() async {
+        let curtain = LaunchCurtain(phase: .video)
+        curtain.expect(.note("a"))
+        curtain.videoDidEnd()
+        await wait(700)
+        XCTAssertEqual(curtain.phase, .video)
+        curtain.noteShown("a")
+        XCTAssertEqual(curtain.phase, .lifted)
     }
 
     func testVideoPlaysToTheEndEvenWhenTheAppIsReady() {

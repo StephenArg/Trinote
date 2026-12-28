@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 enum SharedImportImporter {
     enum ImportError: LocalizedError, Equatable {
@@ -63,6 +64,15 @@ enum SharedImportImporter {
         let name = payload.filename?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let filename = name.isEmpty ? OfficeMimeTypes.filename(fromTitle: title, mime: mime) : name
         return ContentNote(noteType: noteType, mime: mime, filename: filename, data: data)
+    }
+
+    /// The name of a shared file. An app that shares one without its extension still says what kind it is.
+    static func fileName(for payload: SharedImportPayload) -> String {
+        let name = payload.filename?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? "shared-file"
+        guard (name as NSString).pathExtension.isEmpty else { return name }
+        let type = payload.uti.flatMap { UTType($0) } ?? payload.mimeType.flatMap { UTType(mimeType: $0) }
+        guard let type, type != .data, let fileExtension = type.preferredFilenameExtension else { return name }
+        return "\(name).\(fileExtension)"
     }
 
     /// Makes the image or file note on the device, as a text share is made: it shows at once, and the creation queue

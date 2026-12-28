@@ -368,7 +368,7 @@ final class LlmChatSession {
                 } else if case .cancelled = APIError.from(error) {
                     stopped = true
                 } else {
-                    transportFailure = LlmChatStreamFailure(message: "LLM stream interrupted: \(APIError.from(error).localizedDescription)")
+                    transportFailure = LlmChatStreamFailure(message: String(localized: "The answer was interrupted: \(APIError.from(error).localizedDescription)", comment: "AI chat: the connection broke, with the reason"))
                 }
             }
             guard let self else { return }

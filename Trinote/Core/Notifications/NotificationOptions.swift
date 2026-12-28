@@ -7,7 +7,10 @@ struct NotificationOptions: Codable, Equatable, Sendable {
     static let disabledCategoriesName = "notificationDisabledCategories"
     static let reminderTimeZoneName = "reminderTimeZone"
     static let reminderAllDayTimeName = "reminderAllDayTime"
+    /// Only on Trilium's main branch before the release of v0.109, which fixed the default at 10 minutes.
     static let reminderDefaultSnoozeName = "reminderDefaultSnooze"
+    /// The release the server's update notice doesn't mention any more (Trilium v0.109+).
+    static let skippedUpdateName = "skippedSoftwareUpdateVersion"
 
     /// Trilium's defaults.
     static let defaultAllDayTime = "09:00"
@@ -23,6 +26,8 @@ struct NotificationOptions: Codable, Equatable, Sendable {
         didSet { rawAllDayTime = nil }
     }
     var reminderDefaultSnooze = defaultSnooze
+    /// The server has a default snooze to change.
+    var hasDefaultSnooze: Bool?
     /// The two reminder options exactly as the server stores them (empty where it has none), since the ids of
     /// reminder cards hash them so. Nil after this device changed the option: it then stores what it wrote.
     private var rawTimeZone: String?
@@ -36,6 +41,7 @@ struct NotificationOptions: Codable, Equatable, Sendable {
         reminderTimeZone = values[Self.reminderTimeZoneName]?.trimmingCharacters(in: .whitespaces) ?? ""
         reminderAllDayTime = values[Self.reminderAllDayTimeName]?.nilIfEmpty ?? Self.defaultAllDayTime
         reminderDefaultSnooze = values[Self.reminderDefaultSnoozeName]?.nilIfEmpty ?? Self.defaultSnooze
+        hasDefaultSnooze = values[Self.reminderDefaultSnoozeName] != nil
         rawTimeZone = values[Self.reminderTimeZoneName] ?? ""
         rawAllDayTime = values[Self.reminderAllDayTimeName] ?? ""
     }

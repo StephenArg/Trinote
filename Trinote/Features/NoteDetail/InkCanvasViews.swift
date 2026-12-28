@@ -190,6 +190,8 @@ final class InkEditorSurface: UIView, UIScrollViewDelegate, UIPencilInteractionD
     private static let tapSlop: CGFloat = 6
     /// How near a selection's handle a touch picks it, in screen points.
     private static let handleReach: CGFloat = 24
+    /// How far below the selection the handle that turns it is, in screen points.
+    private static let turnHandleDistance: CGFloat = 32
 
     init(model: InkEditorModel) {
         self.model = model
@@ -212,7 +214,7 @@ final class InkEditorSurface: UIView, UIScrollViewDelegate, UIPencilInteractionD
         lassoLayer.fillColor = UIColor.tintColor.withAlphaComponent(0.06).cgColor
         lassoLayer.strokeColor = UIColor.tintColor.cgColor
         lassoLayer.lineDashPattern = [4, 4]
-        dragLayer.actions = ["position": NSNull(), "bounds": NSNull(), "contents": NSNull(), "hidden": NSNull()]
+        dragLayer.actions = ["position": NSNull(), "bounds": NSNull(), "contents": NSNull(), "hidden": NSNull(), "transform": NSNull()]
         dragLayer.isHidden = true
         content.layer.addSublayer(dragLayer)
         overlay.isUserInteractionEnabled = false
@@ -438,7 +440,7 @@ final class InkEditorSurface: UIView, UIScrollViewDelegate, UIPencilInteractionD
     }
 
     @objc private func twoFingerTapped() {
-        model.undo()
+        if model.twoFingerUndo { model.undo() }
     }
 
     // MARK: Apple Pencil
@@ -533,8 +535,7 @@ final class InkEditorSurface: UIView, UIScrollViewDelegate, UIPencilInteractionD
             endSelecting(at: point, screenPoint: touch.location(in: self), cancelled: cancelled)
         case .text:
             if !cancelled, let start = tapStart, hypot(touch.location(in: self).x - start.x, touch.location(in: self).y - start.y) < Self.tapSlop {
-                let box = currentScene?.textBoxFrames.first { $0.value.contains(point) }?.key
-                onTextTap?(point, box)
+                onTextTap?(point, model.textBox(at: point)?.id)
             }
             tapStart = nil
         case .pan:
@@ -560,6 +561,7 @@ final class InkEditorSurface: UIView, UIScrollViewDelegate, UIPencilInteractionD
     private var rawPoints: [Double] = []
     private var builder: InkStrokeOutline.Builder?
     private var strokeHasRealPressure = false
+    private var strokeStart: CGPoint?
     private var lastEraserPoint: CGPoint?
     private var holdTimer: Timer?
     private var holdOrigin: CGPoint = .zero
@@ -571,6 +573,7 @@ final class InkEditorSurface: UIView, UIScrollViewDelegate, UIPencilInteractionD
         let style = model.strokeStyle
         strokeHasRealPressure = touch.type == .pencil
         rawPoints = []
+        strokeStart = touch.preciseLocation(in: content)
         snapped = nil
         builder = InkStrokeOutline.Builder(size: style.size, simulatePressure: !strokeHasRealPressure)
         var color = appearance.text
@@ -599,9 +602,17 @@ final class InkEditorSurface: UIView, UIScrollViewDelegate, UIPencilInteractionD
     private func endStroke(cancelled: Bool) {
         holdTimer?.invalidate()
         holdTimer = nil
-        let points = snapped?.points ?? rawPoints
+        var points = snapped?.points ?? rawPoints
         let isShape = snapped != nil
         let pressure = strokeHasRealPressure
+        if !cancelled, !isShape, pressure {
+            if points.isEmpty, let start = strokeStart {
+                // A touch too light to have a pressure is still a dot.
+                points = [Double(start.x), Double(start.y), 0.3]
+            } else {
+                points = InkStrokeOutline.trimmingLiftOff(points)
+            }
+        }
         rawPoints = []
         builder = nil
         snapped = nil
@@ -621,6 +632,8 @@ final class InkEditorSurface: UIView, UIScrollViewDelegate, UIPencilInteractionD
             var pressure = 0.5
             if strokeHasRealPressure, touch.maximumPossibleForce > 0 {
                 pressure = Double(min(1, max(0, touch.force / touch.maximumPossibleForce)))
+                // The pen as it comes down or lifts, which draws nothing in Trilium either.
+                if pressure == 0 { continue }
             }
             rawPoints.append(contentsOf: [Double(point.x), Double(point.y), pressure])
             builder.add(x: Double(point.x), y: Double(point.y), pressure: pressure)
@@ -679,11 +692,12 @@ final class InkEditorSurface: UIView, UIScrollViewDelegate, UIPencilInteractionD
 
     // MARK: Selecting
 
-    private enum DragKind {
+    private enum DragKind: Equatable {
         case move
         case corner(InkGeometry.Corner)
-        case textWidth
-        case noteSize
+        case turn
+        /// The handle of a text box or note box selected on its own.
+        case boxSize
     }
 
     private struct Drag {
@@ -691,9 +705,12 @@ final class InkEditorSurface: UIView, UIScrollViewDelegate, UIPencilInteractionD
         let start: CGPoint
         let bounds: CGRect
         /// The selection is left out of the drawing and follows the touch as a picture.
-        let hidesSelection: Bool
+        var hidesSelection = false
         var transform = InkGeometry.Transform()
-        var frame: CGRect
+        /// The size a box is dragged to.
+        var boxSize: CGSize?
+        /// The turn stopped at an eighth of a turn.
+        var isSnapped = false
     }
 
     private var drag: Drag?
@@ -703,36 +720,62 @@ final class InkEditorSurface: UIView, UIScrollViewDelegate, UIPencilInteractionD
     private func beginSelecting(at point: CGPoint, screenPoint: CGPoint) {
         tapStart = screenPoint
         if let bounds = model.selectionBounds, let kind = dragKind(at: screenPoint, worldPoint: point, bounds: bounds) {
-            drag = Drag(kind: kind, start: point, bounds: bounds, hidesSelection: false, frame: bounds)
+            drag = Drag(kind: kind, start: point, bounds: bounds)
             return
         }
         lassoPoints = [Double(point.x), Double(point.y)]
     }
 
-    /// What a touch at `screenPoint` does to the selection: a handle resizes, the inside moves, elsewhere nothing.
-    private func dragKind(at screenPoint: CGPoint, worldPoint: CGPoint, bounds: CGRect) -> DragKind? {
+    /// The handles of what is selected and where they are on screen: a corner each to resize it, one below to turn it,
+    /// and for a text box or note box selected on its own one to give it another size, where the box ends as it is
+    /// turned. A note box has only that one instead of the corners, as in Trilium.
+    private func selectionHandles(bounds: CGRect) -> [(kind: DragKind, point: CGPoint)] {
         let screen = content.convert(bounds, to: self)
-        func near(_ handle: CGPoint) -> Bool { hypot(handle.x - screenPoint.x, handle.y - screenPoint.y) <= Self.handleReach }
-        switch model.selection {
-        case .objects:
-            let corners: [(InkGeometry.Corner, CGPoint)] = [
-                (.topLeft, CGPoint(x: screen.minX, y: screen.minY)), (.topRight, CGPoint(x: screen.maxX, y: screen.minY)),
-                (.bottomRight, CGPoint(x: screen.maxX, y: screen.maxY)), (.bottomLeft, CGPoint(x: screen.minX, y: screen.maxY)),
-            ]
-            if let corner = corners.first(where: { near($0.1) }) { return .corner(corner.0) }
-        case .textBox:
-            if near(CGPoint(x: screen.maxX, y: screen.midY)) { return .textWidth }
-        case .noteBox:
-            if near(CGPoint(x: screen.maxX, y: screen.maxY)) { return .noteSize }
-        case .none:
-            return nil
+        var handles: [(kind: DragKind, point: CGPoint)] = []
+        var hasCorners = true
+        switch model.soleBox {
+        case .text(let text):
+            let shape = model.textBoxShape(text)
+            let end = CGPoint(x: shape.rect.maxX, y: shape.rect.midY).applying(shape.transform)
+            handles.append((.boxSize, content.convert(end, to: self)))
+        case .note(let note):
+            hasCorners = false
+            let end = CGPoint(x: note.rect.maxX, y: note.rect.maxY).applying(note.shape.transform)
+            handles.append((.boxSize, content.convert(end, to: self)))
+        default:
+            break
         }
+        if hasCorners {
+            handles += [
+                (.corner(.topLeft), CGPoint(x: screen.minX, y: screen.minY)), (.corner(.topRight), CGPoint(x: screen.maxX, y: screen.minY)),
+                (.corner(.bottomRight), CGPoint(x: screen.maxX, y: screen.maxY)), (.corner(.bottomLeft), CGPoint(x: screen.minX, y: screen.maxY)),
+            ]
+        }
+        if model.canTurnSelection { handles.append((.turn, turnHandle(below: screen))) }
+        return handles
+    }
+
+    /// Where the handle that turns the selection is: below it, or at the bottom of the view for a selection that goes on
+    /// past it.
+    private func turnHandle(below screen: CGRect) -> CGPoint {
+        let lowest = max(screen.minY + Self.turnHandleDistance, self.bounds.maxY - Self.turnHandleDistance)
+        return CGPoint(x: screen.midX, y: min(screen.maxY + Self.turnHandleDistance, lowest))
+    }
+
+    /// What a touch at `screenPoint` does to the selection: the nearest handle in reach, else the inside moves it, and
+    /// elsewhere nothing.
+    private func dragKind(at screenPoint: CGPoint, worldPoint: CGPoint, bounds: CGRect) -> DragKind? {
+        let reached = selectionHandles(bounds: bounds)
+            .map { (kind: $0.kind, distance: hypot($0.point.x - screenPoint.x, $0.point.y - screenPoint.y)) }
+            .filter { $0.distance <= Self.handleReach }
+            .min { $0.distance < $1.distance }
+        if let reached { return reached.kind }
         return bounds.insetBy(dx: -4 / zoom, dy: -4 / zoom).contains(worldPoint) ? .move : nil
     }
 
     private func moveSelecting(to point: CGPoint, screenPoint: CGPoint) {
-        // Strokes and pictures follow the touch as a picture of them, once it moves.
-        if let drag, !drag.hidesSelection, case .objects = model.selection,
+        // The selection follows the touch as a picture of itself, once it moves.
+        if let drag, !drag.hidesSelection, drag.kind != .boxSize,
            let start = tapStart, hypot(screenPoint.x - start.x, screenPoint.y - start.y) >= Self.tapSlop {
             beginDragPreview(bounds: drag.bounds)
         }
@@ -742,24 +785,18 @@ final class InkEditorSurface: UIView, UIScrollViewDelegate, UIPencilInteractionD
             switch drag.kind {
             case .move:
                 drag.transform = .move(dx, dy)
-                drag.frame = drag.bounds.offsetBy(dx: dx, dy: dy)
             case .corner(let corner):
                 drag.transform = InkGeometry.resizeTransform(drag.bounds, corner: corner, to: point)
-                drag.frame = drag.transform.rect(drag.bounds)
-            case .textWidth:
-                drag.frame = CGRect(
-                    x: drag.bounds.minX, y: drag.bounds.minY,
-                    width: max(InkEditorModel.minTextBoxWidth, point.x - drag.bounds.minX), height: drag.bounds.height
-                )
-            case .noteSize:
-                drag.frame = CGRect(
-                    x: drag.bounds.minX, y: drag.bounds.minY,
-                    width: max(InkEditorModel.minNoteBoxSize.width, point.x - drag.bounds.minX),
-                    height: max(InkEditorModel.minNoteBoxSize.height, point.y - drag.bounds.minY)
-                )
+            case .turn:
+                let turned = InkGeometry.rotateTransform(drag.bounds, from: drag.start, to: point, base: model.selectionRotation)
+                if turned.isSnapped, !drag.isSnapped { UISelectionFeedbackGenerator().selectionChanged() }
+                drag.transform = turned.transform
+                drag.isSnapped = turned.isSnapped
+            case .boxSize:
+                drag.boxSize = model.soleBoxSize(draggedBy: dx, dy)
             }
             self.drag = drag
-            if !dragLayer.isHidden { dragLayer.frame = drag.frame }
+            placeDragLayer(drag)
             updateOverlay()
             return
         }
@@ -782,20 +819,16 @@ final class InkEditorSurface: UIView, UIScrollViewDelegate, UIPencilInteractionD
         if let drag {
             self.drag = nil
             endDragPreview()
-            if cancelled || isTap {
-                if drag.hidesSelection { sceneChanged(dirty: drag.bounds) }
-                // A tap picks what is under it, as anywhere else.
-                if isTap, !cancelled { model.select(at: point, radius: InkEditorModel.hitRadius / zoom) }
-            } else {
-                switch drag.kind {
-                case .move, .corner:
-                    if case .objects = model.selection {
-                        model.transformSelection(drag.transform)
-                    } else {
-                        model.setBoxFrame(drag.frame)
-                    }
-                case .textWidth, .noteSize:
-                    model.setBoxFrame(drag.frame)
+            // A drag that came back to where it began moved the selection too: it has to be drawn again.
+            if drag.hidesSelection, cancelled || drag.transform.isIdentity { sceneChanged(dirty: drag.bounds) }
+            if !cancelled {
+                if isTap, !drag.hidesSelection {
+                    // A tap picks what is under it, as anywhere else.
+                    model.select(at: point, radius: InkEditorModel.hitRadius / zoom)
+                } else if drag.kind == .boxSize {
+                    if let size = drag.boxSize { model.resizeSoleBox(to: size) }
+                } else {
+                    model.transformSelection(drag.transform)
                 }
             }
             updateOverlay()
@@ -820,10 +853,17 @@ final class InkEditorSurface: UIView, UIScrollViewDelegate, UIPencilInteractionD
         let scale = min(zoom * (window?.screen.scale ?? 2), 4096 / max(bounds.width, bounds.height, 1))
         guard let picture = selectionOnly.image(of: bounds, scale: scale, options: InkScene.Options(drawsPaper: false, adaptsColors: true))?.cgImage else { return }
         dragLayer.contents = picture
+        dragLayer.setAffineTransform(.identity)
         dragLayer.frame = bounds
         dragLayer.isHidden = false
-        drag = Drag(kind: drag?.kind ?? .move, start: drag?.start ?? .zero, bounds: bounds, hidesSelection: true, frame: bounds)
+        drag?.hidesSelection = true
         sceneChanged(dirty: bounds)
+    }
+
+    private func placeDragLayer(_ drag: Drag) {
+        guard !dragLayer.isHidden else { return }
+        dragLayer.position = drag.transform.point(CGPoint(x: drag.bounds.midX, y: drag.bounds.midY))
+        dragLayer.setAffineTransform(CGAffineTransform(rotationAngle: drag.transform.rotation * .pi / 180).scaledBy(x: drag.transform.scale, y: drag.transform.scale))
     }
 
     private func endDragPreview() {
@@ -834,26 +874,38 @@ final class InkEditorSurface: UIView, UIScrollViewDelegate, UIPencilInteractionD
     // MARK: The selection's outline
 
     private func updateOverlay() {
-        guard tool == .select, let bounds = drag?.frame ?? model.selectionBounds else {
-            overlay.update(rect: nil, handles: [])
+        guard tool == .select, let bounds = drag?.bounds ?? model.selectionBounds else {
+            overlay.update(corners: [], handles: [], turnHandle: nil)
+            return
+        }
+        if let drag {
+            // The outline follows the touch without its handles, which a finger covers anyway.
+            var corners = drag.transform.corners(drag.bounds)
+            if drag.kind == .boxSize, let size = drag.boxSize {
+                switch model.soleBox {
+                case .text(var text):
+                    text.width = size.width
+                    corners = text.shape(height: size.height).corners
+                case .note(var note):
+                    note.rect.size = size
+                    corners = note.shape.corners
+                default:
+                    break
+                }
+            }
+            overlay.update(corners: corners.map { content.convert($0, to: self) }, handles: [], turnHandle: nil)
             return
         }
         let screen = content.convert(bounds, to: self)
-        let handles: [CGPoint]
-        switch model.selection {
-        case .objects:
-            handles = [
+        let handles = selectionHandles(bounds: bounds)
+        overlay.update(
+            corners: [
                 CGPoint(x: screen.minX, y: screen.minY), CGPoint(x: screen.maxX, y: screen.minY),
                 CGPoint(x: screen.maxX, y: screen.maxY), CGPoint(x: screen.minX, y: screen.maxY),
-            ]
-        case .textBox:
-            handles = [CGPoint(x: screen.maxX, y: screen.midY)]
-        case .noteBox:
-            handles = [CGPoint(x: screen.maxX, y: screen.maxY)]
-        case .none:
-            handles = []
-        }
-        overlay.update(rect: screen, handles: handles)
+            ],
+            handles: handles.filter { $0.kind != .turn }.map(\.point),
+            turnHandle: handles.first { $0.kind == .turn }?.point
+        )
     }
 
     /// Takes the touches of one finger or a pencil. A second finger is the scroll view's, which then cancels these.
@@ -900,31 +952,63 @@ final class InkEditorSurface: UIView, UIScrollViewDelegate, UIPencilInteractionD
 
 /// The dashed outline of what is selected, and its handles, drawn over the note at a constant size.
 final class SelectionOverlay: UIView {
-    private var rect: CGRect?
+    /// The outline's corners from the top left clockwise, turned with what is being turned; none for no selection.
+    private var corners: [CGPoint] = []
     private var handles: [CGPoint] = []
+    private var turnHandle: CGPoint?
 
-    func update(rect: CGRect?, handles: [CGPoint]) {
-        guard rect != self.rect || handles != self.handles else { return }
-        self.rect = rect
+    private static let turnSymbol = UIImage(
+        systemName: "arrow.trianglehead.2.clockwise.rotate.90", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+    ) ?? UIImage(systemName: "arrow.clockwise", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
+
+    func update(corners: [CGPoint], handles: [CGPoint], turnHandle: CGPoint?) {
+        guard corners != self.corners || handles != self.handles || turnHandle != self.turnHandle else { return }
+        self.corners = corners
         self.handles = handles
+        self.turnHandle = turnHandle
         setNeedsDisplay()
     }
 
+    /// `corners` moved `distance` outwards along both sides.
+    static func outset(_ corners: [CGPoint], by distance: CGFloat) -> [CGPoint] {
+        guard corners.count == 4 else { return corners }
+        func unit(_ from: CGPoint, _ to: CGPoint) -> CGPoint {
+            let length = hypot(to.x - from.x, to.y - from.y)
+            return length > 0 ? CGPoint(x: (to.x - from.x) / length * distance, y: (to.y - from.y) / length * distance) : .zero
+        }
+        let across = unit(corners[0], corners[1])
+        let down = unit(corners[0], corners[3])
+        let signs: [(CGFloat, CGFloat)] = [(-1, -1), (1, -1), (1, 1), (-1, 1)]
+        return zip(corners, signs).map { corner, sign in
+            CGPoint(x: corner.x + sign.0 * across.x + sign.1 * down.x, y: corner.y + sign.0 * across.y + sign.1 * down.y)
+        }
+    }
+
     override func draw(_ dirty: CGRect) {
-        guard let rect, let context = UIGraphicsGetCurrentContext() else { return }
-        let outline = rect.insetBy(dx: -4, dy: -4)
+        guard corners.count == 4, let context = UIGraphicsGetCurrentContext() else { return }
+        let outline = Self.outset(corners, by: 4)
         context.setStrokeColor(UIColor.tintColor.cgColor)
         context.setLineWidth(1.5)
         context.setLineDash(phase: 0, lengths: [5, 4])
-        context.stroke(outline)
+        context.addLines(between: outline)
+        context.closePath()
+        context.strokePath()
         context.setLineDash(phase: 0, lengths: [])
-        for handle in handles {
-            let circle = CGRect(x: handle.x - 7, y: handle.y - 7, width: 14, height: 14)
-            context.setFillColor(UIColor.systemBackground.cgColor)
-            context.fillEllipse(in: circle)
-            context.setStrokeColor(UIColor.tintColor.cgColor)
-            context.setLineWidth(2)
-            context.strokeEllipse(in: circle)
+        for handle in handles { drawHandle(at: handle, radius: 7, in: context) }
+        if let turnHandle {
+            drawHandle(at: turnHandle, radius: 11, in: context)
+            if let symbol = Self.turnSymbol?.withTintColor(.tintColor, renderingMode: .alwaysOriginal) {
+                symbol.draw(at: CGPoint(x: turnHandle.x - symbol.size.width / 2, y: turnHandle.y - symbol.size.height / 2))
+            }
         }
+    }
+
+    private func drawHandle(at point: CGPoint, radius: CGFloat, in context: CGContext) {
+        let circle = CGRect(x: point.x - radius, y: point.y - radius, width: 2 * radius, height: 2 * radius)
+        context.setFillColor(UIColor.systemBackground.cgColor)
+        context.fillEllipse(in: circle)
+        context.setStrokeColor(UIColor.tintColor.cgColor)
+        context.setLineWidth(2)
+        context.strokeEllipse(in: circle)
     }
 }

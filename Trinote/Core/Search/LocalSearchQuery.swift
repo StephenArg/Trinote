@@ -54,6 +54,16 @@ struct LocalSearchQuery: Equatable, Sendable {
                 continue
             }
             var text = token.text
+            // Trilium v0.109's `note.isDueOn(TODAY-6 -> TODAY)`: a function with its dates, spaces and all.
+            if let function = text.range(of: #"\.(isEditedOn|hasReminderFor|isDueOn)\("#, options: [.regularExpression, .caseInsensitive]) {
+                hasUnsupportedOperators = true
+                if text[function.upperBound...].contains(")") { continue }
+                while index + 1 < tokens.count {
+                    index += 1
+                    if tokens[index].text.contains(")") { break }
+                }
+                continue
+            }
             if text.contains("(") || text.contains(")") {
                 hasUnsupportedOperators = true
                 text = text.replacingOccurrences(of: "(", with: "").replacingOccurrences(of: ")", with: "")

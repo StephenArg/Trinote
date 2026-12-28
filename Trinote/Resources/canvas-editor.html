@@ -9,9 +9,11 @@
   html, body {
     width: 100%; height: 100%;
     overflow: hidden;
-    background: transparent;
+    background: #fff;
     -webkit-touch-callout: none;
   }
+  /* A canvas without a background of its own shows the page: UIColor.trinoteCanvasBackground. */
+  @media (prefers-color-scheme: dark) { html, body { background: #1c1c1e; } }
   #root {
     width: 100%;
     height: 100%;
@@ -43,6 +45,7 @@
 </head>
 <body>
 <div id="root"></div>
+<script src="canvas-note-cards.js"></script>
 <script src="canvas-editor-assets/excalidraw-bundle.js"></script>
 </body>
 </html>

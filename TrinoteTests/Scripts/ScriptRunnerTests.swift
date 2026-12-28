@@ -173,7 +173,7 @@ final class ScriptRunnerTests: XCTestCase {
         """
     }
 
-    private static func frontendRequest(main: String) throws -> ScriptRunRequest {
+    private static func frontendRequest(main: String, isStrict: Bool = false) throws -> ScriptRunRequest {
         let script = bundleModule(noteId: "help1", title: "helper", content: "module.exports = { double: (x) => x * 2 }", root: false, modules: [])
             + bundleModule(noteId: "main1", title: "Main", content: main, root: true, modules: [("help1", "helper")])
         let bundle: JSONValue = .object([
@@ -192,6 +192,7 @@ final class ScriptRunnerTests: XCTestCase {
         let context: JSONValue = .object([
             "notes": .object(["main1": note("main1", "Main"), "help1": note("help1", "helper")]),
             "options": .object(["backendScriptingEnabled": .bool(true), "sqlConsoleEnabled": .bool(false)]),
+            "isStrict": .bool(isStrict),
         ])
         return ScriptRunRequest(language: "trilium-frontend", code: "", bundleJSON: bundle.jsonText, contextJSON: context.jsonText)
     }
@@ -216,6 +217,70 @@ final class ScriptRunnerTests: XCTestCase {
         XCTAssertEqual(outcome.text(.log), "found Other red false\n10 Dec 2026\n")
         XCTAssertEqual(outcome.apiCalls, ["getNotes"])
         XCTAssertEqual(outcome.end, .finished(returned: "Main"))
+    }
+
+    func testFrontendScriptChangesLabelsAndSeesTheNewValue() async throws {
+        let request = try Self.frontendRequest(main: """
+        await api.setLabel('main1', 'status', 'done');
+        api.log(api.startNote.getLabelValue('status'), api.currentNote.hasLabel('status'));
+        await api.removeRelation('main1', 'target', 'abc');
+        try { await api.setLabel('main1', '#status'); } catch (e) { api.log('refused'); }
+        """)
+        var changes: [JSONValue] = []
+        let outcome = try await run(request) { name, args in
+            XCTAssertEqual(name, "changeAttribute")
+            changes.append(args)
+            return .success(.object([
+                "noteId": .string("main1"), "title": .string("Main"), "type": .string("code"), "mime": .string(""),
+                "attributes": .array([.object(["type": .string("label"), "name": .string("status"), "value": .string("done")])]),
+            ]))
+        }
+        XCTAssertEqual(outcome.text(.log), "done true\nrefused\n")
+        XCTAssertEqual(changes, [
+            .object(["noteId": .string("main1"), "type": .string("label"), "name": .string("status"), "value": .string("done")]),
+            .object(["noteId": .string("main1"), "type": .string("relation"), "name": .string("target"), "isRemoved": .bool(true), "value": .string("abc")]),
+        ])
+    }
+
+    func testFrontendScriptRemindersAndNotifications() async throws {
+        let request = try Self.frontendRequest(main: """
+        const made = await api.createReminder('main1', { startDate: '2027-01-02', startTime: '09:00' });
+        api.log(await api.removeReminder(made));
+        const card = await api.notifications.create({ title: 'Hi' });
+        await api.notifications.update(card, { title: 'Bye' });
+        await api.notifications.dismiss('card1');
+        const work = api.notifications.createTransientNotification({ title: 'Working', progress: 0 });
+        work.setProgress(0.5);
+        work.setProgress(1);
+        """)
+        var calls: [(String, JSONValue)] = []
+        let outcome = try await run(request) { name, args in
+            calls.append((name, args))
+            switch name {
+            case "createReminder": return .success(.object(["definition": .string("reminder:main1@x")]))
+            case "removeReminder": return .success(.bool(true))
+            case "createNotification": return .success(.object(["id": .string("card1"), "revision": .string("r1")]))
+            case "putTransientNotification": return .success(.string("token"))
+            default: return .success(.null)
+            }
+        }
+        XCTAssertEqual(outcome.end, .finished(returned: nil))
+        XCTAssertEqual(outcome.text(.log), "true\n")
+        XCTAssertEqual(calls.map(\.0).prefix(5), ["createReminder", "removeReminder", "createNotification", "updateNotification", "dismissNotification"])
+        XCTAssertEqual(calls[1].1["definition"], .string("reminder:main1@x"))
+        XCTAssertEqual(calls[3].1["revision"], .string("r1"))
+        // The run waits for the last state of the notification, and quick changes go out as one.
+        let sent = calls.filter { $0.0 == "putTransientNotification" }.map(\.1)
+        XCTAssertLessThanOrEqual(sent.count, 2)
+        XCTAssertEqual(sent.last?["notification"]?["progress"], .int(1))
+    }
+
+    func testFrontendScriptsRunInStrictModeOnlyWhereTriliumDoes() async throws {
+        let sloppy = try await run(Self.frontendRequest(main: "undeclared = 5; api.log(undeclared);"))
+        XCTAssertEqual(sloppy.text(.log), "5\n")
+        let strict = try await run(Self.frontendRequest(main: "undeclared = 5; api.log(undeclared);", isStrict: true))
+        guard case .failed(let message) = strict.end else { return XCTFail("expected failure") }
+        XCTAssertTrue(message.contains("undeclared"), message)
     }
 
     func testFrontendScriptGetsAClearErrorForUnavailableApi() async throws {

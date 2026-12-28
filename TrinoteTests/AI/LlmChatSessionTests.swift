@@ -107,7 +107,7 @@ final class LlmChatSessionTests: XCTestCase {
         session.send(text: "Hi")
         await session.waitForTurn()
         XCTAssertEqual(session.messages.last?.kind, .error)
-        XCTAssertTrue(session.messages.last?.text.hasPrefix("LLM stream interrupted:") == true)
+        XCTAssertEqual(session.messages.last?.text, "The answer was interrupted: \(APIError.networkUnavailable.localizedDescription)")
     }
 
     func testLaterTurnsSendTheHistoryAndRegenerateDropsTheLastReply() async throws {

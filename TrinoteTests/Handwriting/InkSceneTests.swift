@@ -75,6 +75,68 @@ final class InkSceneTests: XCTestCase {
         XCTAssertEqual(pixel(image, x: 100, y: 120).r, 255, "nor between two rules")
     }
 
+    func testIsometricPaperIsNotDrawnAsRules() throws {
+        func rows(_ paper: String) throws -> Int {
+            let scene = InkScene(document: document("", paper: paper), assets: InkAssetStore(), appearance: InkAppearance(isDark: false))
+            let image = try XCTUnwrap(scene.image(of: CGRect(x: 0, y: 0, width: 200, height: 300), scale: 1))
+            // Rows marked in all three columns: a level rule marks every column at the same height.
+            return (120..<280).filter { y in [41, 87, 133].allSatisfy { pixel(image, x: $0, y: y).r < 250 } }.count
+        }
+        XCTAssertGreaterThan(try rows("ruled"), 2)
+        XCTAssertLessThan(try rows("isometric_grid"), try rows("ruled"))
+        XCTAssertEqual(try rows("isometric_dots"), 0)
+    }
+
+    func testATurnedAndCroppedPictureIsDrawnAsTriliumShowsIt() throws {
+        // Four quarters: red, green over blue, white.
+        let quarters = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 40)).image { context in
+            for (color, x, y) in [(UIColor.red, 0, 0), (.green, 20, 0), (.blue, 0, 20), (.white, 20, 20)] {
+                color.setFill()
+                context.fill(CGRect(x: x, y: y, width: 20, height: 20))
+            }
+        }
+        let assets = InkAssetStore()
+        assets.setImage(try XCTUnwrap(quarters.cgImage), attachmentId: "att1")
+        func shown(_ fields: String, version: Int) throws -> UIImage {
+            let picture = ##"{"o":"image","id":"i1","at":1,"url":"api/attachments/att1/image/a.png","x":100,"y":100,"w":100,"h":100\##(fields)}"##
+            let note = InkDocument(content: ##"{"version":\##(version),"paper":"blank","layout":"pages","objects":[\##(picture)]}"##)
+            let scene = InkScene(document: note, assets: assets, appearance: InkAppearance(isDark: false))
+            return try XCTUnwrap(scene.image(of: CGRect(x: 0, y: 0, width: 300, height: 300), scale: 1))
+        }
+        func name(_ image: UIImage, _ x: Int, _ y: Int) -> String {
+            let color = pixel(image, x: x, y: y)
+            switch (color.r > 128, color.g > 128, color.b > 128) {
+            case (true, false, false): return "red"
+            case (false, true, false): return "green"
+            case (false, false, true): return "blue"
+            default: return "white"
+            }
+        }
+        let upright = try shown("", version: 2)
+        XCTAssertEqual([name(upright, 125, 125), name(upright, 175, 125), name(upright, 125, 175)], ["red", "green", "blue"])
+        // A quarter turn clockwise: the bottom left comes to the top left.
+        let turned = try shown(##","r":90"##, version: 3)
+        XCTAssertEqual([name(turned, 125, 125), name(turned, 175, 125), name(turned, 175, 175)], ["blue", "red", "green"])
+        // The right half of the picture only, over its whole box.
+        let cropped = try shown(##","c":[0.5,0,0.5,1]"##, version: 4)
+        XCTAssertEqual([name(cropped, 110, 125), name(cropped, 190, 125), name(cropped, 125, 175)], ["green", "green", "white"])
+    }
+
+    func testAHighlighterLeavesTheInkUnderItReadable() throws {
+        let marker = ##"{"id":"h","t":"h","c":"#e5e64d","w":40,"s":1,"p":[1000,1000,128,1000,0,0,1000,0,0,1000,0,0]}"##
+        for isDark in [false, true] {
+            let scene = InkScene(document: document(Self.line + "," + marker, paper: "blank"), assets: InkAssetStore(), appearance: InkAppearance(isDark: isDark))
+            let image = try XCTUnwrap(scene.image(of: CGRect(x: 0, y: 0, width: 500, height: 200), scale: 1))
+            let ink = pixel(image, x: 250, y: 100), marked = pixel(image, x: 250, y: 112), paper = pixel(image, x: 250, y: 160)
+            XCTAssertNotEqual([marked.r, marked.g, marked.b], [paper.r, paper.g, paper.b], "the marker shows")
+            if isDark {
+                XCTAssertGreaterThan(ink.r, 180, "light ink stays light")
+            } else {
+                XCTAssertLessThan(ink.r, 60, "dark ink stays dark")
+            }
+        }
+    }
+
     // MARK: The saved picture
 
     func testThePictureOfAPagedNoteIsItsFirstSheetWithoutThePaper() throws {
@@ -170,8 +232,8 @@ final class InkSceneTests: XCTestCase {
         model.tool = .highlighter
         model.addStroke(points: [10, 300, 0.5, 60, 300, 0.5, 110, 300, 0.5], hasRealPressure: false)
         model.tool = .pen
-        model.penColor = "#e64d4d"
-        model.penSize = 6
+        model.ink.penColor = "#e64d4d"
+        model.ink.penSize = 6
         model.addStroke(points: [10, 400, 0.2, 60, 400, 0.9], hasRealPressure: true)
         XCTAssertEqual(model.document.strokes.count, 3)
         XCTAssertTrue(model.hasChanges)

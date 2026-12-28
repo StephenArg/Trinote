@@ -430,6 +430,7 @@ struct MarkdownLivePreview: View {
     var baseURL: URL?
     var taskStates: TaskStateWebConfig = .plain
 
+    @Environment(AppState.self) private var appState: AppState?
     @State private var html = ""
 
     var body: some View {
@@ -453,8 +454,9 @@ struct MarkdownLivePreview: View {
             guard !Task.isCancelled else { return }
             let text = source
             let states = taskStates.states
+            let titles = appState?.cachedNoteTitles(MarkdownToNoteHTML.wikiLinkNoteIds(in: text)) ?? [:]
             let converted = await Task.detached(priority: .userInitiated) {
-                MarkdownToNoteHTML.convert(text, options: .markdownNote(taskStates: states))
+                MarkdownToNoteHTML.convert(text, options: .markdownNote(taskStates: states, noteTitles: titles))
             }.value
             guard !Task.isCancelled else { return }
             html = converted

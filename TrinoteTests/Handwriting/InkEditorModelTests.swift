@@ -7,19 +7,21 @@ import XCTest
 final class InkEditorModelTests: XCTestCase {
     private static let empty = #"{"version":2,"paper":"ruled","objects":[]}"#
 
-    private var savedEraserMode: String?
-    private var savedSensitivity: Any?
+    /// What the editor keeps on the device: a test starts without it, and it is put back afterwards.
+    private static let settings = ["handwritingEraserMode", "handwritingPressureSensitivity", "handwritingInkSettings"]
+    private var savedSettings: [String: Any] = [:]
 
-    override func setUp() {
-        super.setUp()
-        savedEraserMode = UserDefaults.standard.string(forKey: "handwritingEraserMode")
-        savedSensitivity = UserDefaults.standard.object(forKey: "handwritingPressureSensitivity")
+    override func setUp() async throws {
+        try await super.setUp()
+        for key in Self.settings {
+            savedSettings[key] = UserDefaults.standard.object(forKey: key)
+            UserDefaults.standard.removeObject(forKey: key)
+        }
     }
 
-    override func tearDown() {
-        UserDefaults.standard.set(savedEraserMode, forKey: "handwritingEraserMode")
-        UserDefaults.standard.set(savedSensitivity, forKey: "handwritingPressureSensitivity")
-        super.tearDown()
+    override func tearDown() async throws {
+        for key in Self.settings { UserDefaults.standard.set(savedSettings[key], forKey: key) }
+        try await super.tearDown()
     }
 
     private func model(_ content: String = InkEditorModelTests.empty) -> InkEditorModel {
@@ -203,6 +205,82 @@ final class InkEditorModelTests: XCTestCase {
         XCTAssertEqual(model.selection, .none)
     }
 
+    // MARK: Turning
+
+    private static let mixed = ##"{"version":2,"paper":"ruled","objects":[{"o":"image","id":"i1","url":"api/attachments/a1/image/a.png","x":100,"y":100,"w":100,"h":50},{"o":"text","id":"t1","x":300,"y":100,"w":100,"html":"<p>text</p>"},{"id":"s1","w":3,"p":[1000,3000,128,1000,0,0]}]}"##
+
+    func testEverythingIsSelectedMovedAndTurnedTogether() throws {
+        let model = InkEditorModel(document: InkDocument(content: Self.mixed), assets: InkAssetStore(), keepsTurnedObjects: true)
+        model.selectAll()
+        XCTAssertEqual(model.selection, .objects(["i1", "t1", "s1"]))
+        XCTAssertTrue(model.canTurnSelection)
+        model.transformSelection(InkGeometry.Transform(origin: .zero, rotation: 90))
+        let image = try XCTUnwrap(model.image(id: "i1"))
+        XCTAssertEqual(image.rotation, 90)
+        XCTAssertEqual(image.rect.midX, -125, accuracy: 1e-6, "its middle follows")
+        XCTAssertEqual(image.rect.midY, 150, accuracy: 1e-6)
+        XCTAssertEqual(image.rect.size, CGSize(width: 100, height: 50))
+        let text = try XCTUnwrap(model.textBox(id: "t1"))
+        XCTAssertEqual(text.x, -100, accuracy: 1e-6, "its corner follows")
+        XCTAssertEqual(text.y, 300, accuracy: 1e-6)
+        XCTAssertEqual(text.rotation, 90)
+        XCTAssertNil(text.fontSize, "only scaling gives a box a size of its own")
+        XCTAssertEqual(model.document.strokes[0].points[0], -300, accuracy: 0.1)
+        XCTAssertTrue(model.document.serialized().hasPrefix(##"{"version":3,"##))
+
+        model.transformSelection(InkGeometry.Transform(origin: .zero, scale: 2))
+        XCTAssertEqual(model.textBox(id: "t1")?.fontSize, 35.2)
+        XCTAssertEqual(model.textBox(id: "t1")?.width, 200)
+
+        let count = model.document.entries.count
+        model.duplicateSelection()
+        XCTAssertEqual(model.document.entries.count, count * 2)
+        XCTAssertEqual(model.document.images.map(\.rotation), [90, 90])
+        model.undo()
+        model.undo()
+        model.undo()
+        XCTAssertTrue(model.document.serialized().hasPrefix(##"{"version":2,"##), "undone, an older Trilium can edit it again")
+    }
+
+    func testAnOlderServerOnlyTurnsStrokes() {
+        let model = InkEditorModel(document: InkDocument(content: Self.mixed), assets: InkAssetStore())
+        XCTAssertFalse(model.papers.contains(.isometricGrid))
+        model.selectAll()
+        XCTAssertFalse(model.canTurnSelection)
+        model.select(at: CGPoint(x: 150, y: 300), radius: 6)
+        XCTAssertEqual(model.selection, .objects(["s1"]))
+        XCTAssertTrue(model.canTurnSelection)
+        let turned = InkEditorModel(document: InkDocument(content: Self.mixed.replacingOccurrences(of: ##""h":50"##, with: ##""h":50,"r":5"##)), assets: InkAssetStore())
+        turned.selectAll()
+        XCTAssertTrue(turned.canTurnSelection, "a note that has something turned already")
+    }
+
+    func testATurnedPictureIsHitWhereItIsDrawn() {
+        let content = Self.mixed.replacingOccurrences(of: ##""h":50"##, with: ##""h":50,"r":90"##)
+        let model = InkEditorModel(document: InkDocument(content: content), assets: InkAssetStore())
+        model.tool = .select
+        // It covers 125…175 by 75…175 once turned.
+        model.select(at: CGPoint(x: 150, y: 80), radius: 1)
+        XCTAssertEqual(model.selection, .objects(["i1"]))
+        model.select(at: CGPoint(x: 105, y: 125), radius: 1)
+        XCTAssertEqual(model.selection, .none)
+        model.select(inLasso: [120, 70, 180, 70, 180, 180, 120, 180])
+        XCTAssertEqual(model.selection, .objects(["i1"]))
+    }
+
+    func testATurnStopsAtAnEighthOfATurn() {
+        let bounds = CGRect(x: 0, y: 0, width: 100, height: 100)
+        func turned(_ degrees: Double, base: Double = 0) -> (transform: InkGeometry.Transform, isSnapped: Bool) {
+            let angle = (90 + degrees) * .pi / 180
+            return InkGeometry.rotateTransform(bounds, from: CGPoint(x: 50, y: 150), to: CGPoint(x: 50 + 100 * cos(angle), y: 50 + 100 * sin(angle)), base: base)
+        }
+        XCTAssertEqual(turned(20).transform.rotation, 20, accuracy: 1e-6)
+        XCTAssertFalse(turned(20).isSnapped)
+        XCTAssertEqual(turned(43.5).transform.rotation, 45, accuracy: 1e-6)
+        XCTAssertEqual(turned(-12, base: 10).transform.rotation, -10, accuracy: 1e-6, "back upright")
+        XCTAssertEqual(turned(20).transform.origin, CGPoint(x: 50, y: 50))
+    }
+
     // MARK: Text and note boxes
 
     func testTextBoxesAreAddedChangedAndRemovedByEmptyingThem() throws {
@@ -229,14 +307,15 @@ final class InkEditorModelTests: XCTestCase {
     func testANoteBoxShowsAnotherNoteInTheMiddleOfTheView() throws {
         let model = model()
         model.addNoteBoxes(noteIds: ["abc123"])
-        guard case .noteBox(let id) = model.selection else { return XCTFail("the new box is selected") }
-        let box = try XCTUnwrap(model.noteBox(id: id))
+        guard case .note(let box) = model.soleBox else { return XCTFail("the new box is selected") }
         XCTAssertEqual(box.noteId, "abc123")
         XCTAssertEqual(box.rect.midX, 397, accuracy: 0.5)
         XCTAssertEqual(box.rect.size, InkEditorModel.noteBoxSize)
 
-        model.setBoxFrame(CGRect(x: 10, y: 10, width: 50, height: 50))
-        XCTAssertEqual(model.noteBox(id: id)?.rect.origin, CGPoint(x: 10, y: 10))
+        XCTAssertEqual(model.soleBoxSize(draggedBy: -400, 20), CGSize(width: 120, height: 340), "no narrower than Trilium's")
+        model.resizeSoleBox(to: CGSize(width: 50, height: 200))
+        model.transformSelection(.move(10, 10))
+        XCTAssertEqual(model.noteBox(id: box.id)?.rect, CGRect(x: box.rect.minX + 10, y: box.rect.minY + 10, width: 120, height: 200))
         XCTAssertTrue(model.document.serialized().contains(#""noteId":"abc123""#))
     }
 

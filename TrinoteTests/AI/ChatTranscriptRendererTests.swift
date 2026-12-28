@@ -131,7 +131,7 @@ final class ChatTranscriptRendererTests: XCTestCase {
         XCTAssertEqual(streaming["status"] as? String, "Searching the web…")
         XCTAssertEqual((streaming["blocks"] as? [[String: Any]])?.count, 1)
         XCTAssertEqual(ChatTranscriptRenderer.toolActivity("rename_note"), "Editing a note…")
-        XCTAssertEqual(ChatTranscriptRenderer.toolActivity("load_skill"), "Running load_skill…")
+        XCTAssertEqual(ChatTranscriptRenderer.toolActivity("load_skill"), "Load skill…")
     }
 
     func testToolCardsCarryTheirApproval() {

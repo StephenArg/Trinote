@@ -31,12 +31,13 @@ enum AttributeNames {
         reminderServiceLabels.contains(guardedName(name))
     }
 
-    /// Labels that make or shape a reminder or a notification (`reminder`, `reminder:*`, `notificationGroup`,
-    /// `notificationChannel`): Trilium counts them as dangerous, and a safe import saves them with a `disabled:`
+    /// Labels that make or shape a reminder or a notification (`reminder`, `reminder:*`, `due`, `due:*`,
+    /// `notificationGroup`, `notificationChannel`): Trilium counts them as dangerous, and a safe import saves them with a `disabled:`
     /// prefix so they do nothing until the user turns them on.
     static func isReminderGrantLabel(_ name: String) -> Bool {
         let guarded = guardedName(name)
         return guarded == "reminder" || guarded.hasPrefix("reminder:")
+            || guarded == "due" || guarded.hasPrefix("due:")
             || guarded == "notificationgroup" || guarded == "notificationchannel"
     }
 

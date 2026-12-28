@@ -46,10 +46,15 @@
 </style>
 </head>
 <body>
-<div id="loading">Rendering diagram...</div>
+<div id="loading"></div>
 <div id="diagram"></div>
 <div id="error"></div>
 
+<script>
+// The app's texts for this page (PageTexts.swift), or the English text itself.
+function trinoteText(text) { return (window.trinotePageTexts && window.trinotePageTexts[text]) || text; }
+document.getElementById('loading').textContent = trinoteText('Rendering diagram…');
+</script>
 <script src="vendor/mermaid.min.js"></script>
 <script>
 // Post diagnostic strings to the native `MermaidRenderer.userContentController` (when that handler is
@@ -209,7 +214,7 @@ window.mermaidViewer = {
         } catch (e) {
             loadEl.style.display = 'none';
             errEl.style.display = 'block';
-            errEl.textContent = 'Diagram error: ' + (e.message || e);
+            errEl.textContent = trinoteText('Diagram error: %@').replace('%@', () => e.message || e);
             trinoteMermaidLog('render ERROR ' + (e.message || e));
             reportHeight();
         } finally {

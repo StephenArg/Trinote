@@ -121,10 +121,10 @@ struct ReminderSnoozeSheet: View {
     }
 }
 
-/// After Dismiss, for a reminder that asks for one: a new date (and time) to move it, or its calendar entry, to.
-/// Closing leaves the reminder dismissed, as in Trilium.
+/// Dismiss on a reminder that asks for one: a new date (and time) to move it, its calendar entry or its task to. Move
+/// sends the Dismiss with the date. Closing leaves the reminder waiting, as in Trilium.
 struct ReminderRescheduleSheet: View {
-    let reschedule: ReminderDismissResponse.Reschedule
+    let request: ReminderRescheduleRequest
     let send: (String) async throws -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -132,11 +132,13 @@ struct ReminderRescheduleSheet: View {
     @State private var hasTime: Bool
     @State private var error: String?
     @State private var isSending = false
+    /// The server refused for another reason than the date, so no other date helps.
+    @State private var isRefused = false
 
-    init(reschedule: ReminderDismissResponse.Reschedule, send: @escaping (String) async throws -> Void) {
-        self.reschedule = reschedule
+    init(request: ReminderRescheduleRequest, send: @escaping (String) async throws -> Void) {
+        self.request = request
         self.send = send
-        let parsed = ReminderStart.parse(reschedule.start)
+        let parsed = ReminderStart.parse(request.start)
         _date = State(initialValue: parsed?.date ?? .now)
         _hasTime = State(initialValue: parsed?.hasTime ?? false)
     }
@@ -152,9 +154,7 @@ struct ReminderRescheduleSheet: View {
                     )
                     Toggle(String(localized: "Time", comment: "Reschedule sheet: the reminder has a time of day"), isOn: $hasTime)
                 } header: {
-                    Text(reschedule.isEntryDate
-                        ? String(localized: "Move this calendar entry and the reminders that use its date to:", comment: "Reschedule sheet (Trilium's wording)")
-                        : String(localized: "Move this reminder to:", comment: "Reschedule sheet (Trilium's wording)"))
+                    Text(headerText)
                         .textCase(nil)
                 }
                 if let error {
@@ -168,18 +168,28 @@ struct ReminderRescheduleSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(String(localized: "Not Now", comment: "Reschedule sheet: close and leave the reminder dismissed")) { dismiss() }
+                    Button(String(localized: "Cancel", comment: "Cancel button")) { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if isSending {
                         ProgressView()
                     } else {
                         Button(String(localized: "Move", comment: "Reschedule sheet: move the reminder to the date")) { submit() }
+                            .disabled(isRefused)
                     }
                 }
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private var headerText: String {
+        if request.isDueDate {
+            return String(localized: "Move the due date of this task to:", comment: "Reschedule sheet for the due date of a task")
+        }
+        return request.isEntryDate
+            ? String(localized: "Move this calendar entry and the reminders that use its date to:", comment: "Reschedule sheet (Trilium's wording)")
+            : String(localized: "Move this reminder to:", comment: "Reschedule sheet (Trilium's wording)")
     }
 
     private func submit() {
@@ -194,33 +204,30 @@ struct ReminderRescheduleSheet: View {
             } catch {
                 // A passed or unwritable date keeps the sheet open for another one.
                 self.error = ReminderSnoozeSheet.message(for: error)
+                if let refusal = error as? TriliumNotificationAPIError { isRefused = !refusal.isAboutDate }
             }
         }
     }
 }
 
-/// The Snooze and Dismiss buttons of a reminder card.
+/// The Snooze and Dismiss buttons of a reminder card, and Mark as… on that of a task's due date.
 struct ReminderCardButtons: View {
     let item: TriliumNotificationItem
     let isOnline: Bool
     let isAnswering: Bool
     let onSnooze: () -> Void
     let onDismiss: () -> Void
+    /// Nil for a card that takes no state.
+    let onMark: (() -> Void)?
+
+    static var markCaption: String { String(localized: "Mark as…", comment: "Reminder card of a task's due date: choose the task's state (Trilium's wording)") }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Button(action: onSnooze) {
-                    Label(caption(for: "snooze") ?? String(localized: "Snooze", comment: "Reminder card: snooze button"), systemImage: "zzz")
-                }
-                Button(action: onDismiss) {
-                    Label(caption(for: "dismiss") ?? String(localized: "Dismiss", comment: "Reminder card: dismiss button (Trilium's wording)"), systemImage: "checkmark")
-                }
-                if isAnswering {
-                    ProgressView()
-                        .controlSize(.small)
-                }
-            }
+            // Three buttons don't fit beside each other in every language or text size.
+            FlowLayout(spacing: 8, lineSpacing: 6) { buttons }
+                // A list gives its labels a wide column for the icon, which left no room for the words.
+                .labelStyle(CompactLabelStyle())
             .font(.footnote.weight(.medium))
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -234,8 +241,36 @@ struct ReminderCardButtons: View {
         .padding(.top, 2)
     }
 
+    @ViewBuilder
+    private var buttons: some View {
+        Button(action: onSnooze) {
+            Label(caption(for: "snooze") ?? String(localized: "Snooze", comment: "Reminder card: snooze button"), systemImage: "zzz")
+        }
+        Button(action: onDismiss) {
+            Label(caption(for: "dismiss") ?? String(localized: "Dismiss", comment: "Reminder card: dismiss button (Trilium's wording)"), systemImage: onMark == nil ? "checkmark" : "xmark")
+        }
+        if let onMark {
+            Button(action: onMark) {
+                Label(caption(for: "mark") ?? Self.markCaption, systemImage: "checkmark.square")
+            }
+        }
+        if isAnswering {
+            ProgressView()
+                .controlSize(.small)
+        }
+    }
+
     private func caption(for actionId: String) -> String? {
         item.actions?.first { $0.id == actionId }?.caption?.nilIfEmpty
+    }
+}
+
+private struct CompactLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 5) {
+            configuration.icon
+            configuration.title.lineLimit(1)
+        }
     }
 }
 

@@ -1,4 +1,4 @@
-// CSS — order matches Trilium v0.105 Spreadsheet.tsx.
+// CSS — order matches Trilium's Spreadsheet.tsx.
 import "@univerjs/preset-sheets-core/lib/index.css";
 import "@univerjs/preset-sheets-drawing/lib/index.css";
 import "@univerjs/preset-sheets-sort/lib/index.css";
@@ -9,7 +9,7 @@ import "@univerjs/preset-sheets-filter/lib/index.css";
 import "@univerjs/preset-sheets-hyper-link/lib/index.css";
 import "@univerjs/preset-sheets-data-validation/lib/index.css";
 
-import { CommandType, ICommandService, IURLImageService, LocaleType, LogLevel } from "@univerjs/core";
+import { CommandType, Direction, ICommandService, IURLImageService, LocaleType, LogLevel } from "@univerjs/core";
 import { IDrawingManagerService, getDrawingShapeKeyByDrawingSearch } from "@univerjs/drawing";
 import { IRenderManagerService } from "@univerjs/engine-render";
 import {
@@ -58,10 +58,12 @@ import {
   SetRangeValuesMutation,
 } from "@univerjs/sheets";
 import { ComponentManager } from "@univerjs/ui";
+import { flushSync } from "react-dom";
 import {
   AutoFillPopupMenu,
   AutoFillUIController,
   IEditorBridgeService,
+  ISheetClipboardService,
   SheetCellEditorResizeService,
 } from "@univerjs/sheets-ui";
 import {
@@ -94,7 +96,8 @@ let lastCellReport = null;
 // corners (or anything else under the finger).
 const activePointers = new Set();
 let lastPointerEventAt = 0;
-let lastPointerUpAt = 0;
+// The last quick tap on the sheet itself: not on Univer's buttons and menus, nor the end of a drag or a long press.
+let lastTapAt = 0;
 let cellReportWaitingForPointer = false;
 
 function postMessage(handler, body) {
@@ -458,7 +461,7 @@ function activeCellState() {
     text: cellInputText(cell),
     isEditingInCell: isEditingInCell(),
     // Chosen by a finger just now, not by Trinote (Return moves down) or Univer itself.
-    fromTap: Date.now() - lastPointerUpAt < 700,
+    fromTap: Date.now() - lastTapAt < 700,
   };
 }
 
@@ -472,14 +475,18 @@ function trackPointers() {
   const touched = () => {
     lastPointerEventAt = Date.now();
   };
+  let start = null;
   document.addEventListener("pointerdown", (e) => {
     touched();
     activePointers.add(e.pointerId);
+    start = e.target instanceof HTMLCanvasElement ? { x: e.clientX, y: e.clientY, at: Date.now() } : null;
   }, true);
   document.addEventListener("pointermove", touched, true);
   const lifted = (e) => {
     touched();
-    if (e.type === "pointerup") lastPointerUpAt = Date.now();
+    const isTap = e.type === "pointerup" && start && Date.now() - start.at < 400
+      && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 10;
+    lastTapAt = isTap ? Date.now() : 0;
     activePointers.delete(e.pointerId);
     if (!activePointers.size && cellReportWaitingForPointer) {
       cellReportWaitingForPointer = false;
@@ -687,6 +694,44 @@ function scheduleDrawingRefreshAfterRender() {
   });
 }
 
+/** Arrow keys stop at the edge of the sheet, as in Excel and Trilium; Univer goes on at the opposite edge. */
+function stopArrowKeysAtTheEdge() {
+  univerAPI.addEvent(univerAPI.Event.BeforeCommandExecute, (event) => {
+    if (event.id !== "sheet.command.move-selection" || !event.params || event.params.extra) return;
+    const sheet = univerAPI.getActiveWorkbook()?.getActiveSheet();
+    const range = sheet?.getActiveRange();
+    if (!range) return;
+    const isAtEdge = {
+      [Direction.UP]: () => range.getRow() <= 0,
+      [Direction.DOWN]: () => range.getLastRow() >= sheet.getMaxRows() - 1,
+      [Direction.LEFT]: () => range.getColumn() <= 0,
+      [Direction.RIGHT]: () => range.getLastColumn() >= sheet.getMaxColumns() - 1,
+    }[event.params.direction];
+    if (isAtEdge && isAtEdge()) event.cancel = true;
+  });
+}
+
+/** Cells pasted from elsewhere don't bring their font, as in Trilium: there is no menu here to change it back. */
+function leavePastedFontsBehind(injector) {
+  const withoutFont = (style) => {
+    if (style) delete style.ff;
+  };
+  injector.get(ISheetClipboardService).addClipboardHook({
+    id: "trinote.no-pasted-fonts",
+    priority: Number.MIN_SAFE_INTEGER,
+    onPasteCells(_from, _to, cells, payload) {
+      if (!payload.copyId) {
+        cells.forValue((_row, _column, cell) => {
+          if (cell.s && typeof cell.s === "object") withoutFont(cell.s);
+          withoutFont(cell.p?.documentStyle?.textStyle);
+          for (const run of cell.p?.body?.textRuns ?? []) withoutFont(run.ts);
+        });
+      }
+      return { undos: [], redos: [] };
+    },
+  });
+}
+
 /** Sheet plugins register asynchronously; wait until services like IAutoFillService exist. */
 function deferPostBootSetup() {
   if (!univerAPI) return;
@@ -698,6 +743,12 @@ function deferPostBootSetup() {
       configureAutoFillBehavior(univerAPI._injector);
     } catch (e) {
       log("configureAutoFillBehavior error: " + (e && e.message));
+    }
+    try {
+      stopArrowKeysAtTheEdge();
+      leavePastedFontsBehind(univerAPI._injector);
+    } catch (e) {
+      log("configureKeysAndClipboard error: " + (e && e.message));
     }
     try {
       configureMobileSelectionHandles(univerAPI._injector);
@@ -740,6 +791,19 @@ function whenWorkbookRenderReady(run, attemptsLeft = 100) {
   }, 50);
 }
 
+/** Whether a formula has no stored result: a spreadsheet written by Trilium's AI tools or by a script (Trilium v0.109's
+ * `needsFormulaRecalculation`). Zero, false and an empty text are results. */
+function needsFormulaRecalculation(workbook) {
+  for (const sheet of Object.values((workbook && workbook.sheets) || {})) {
+    for (const row of Object.values((sheet && sheet.cellData) || {})) {
+      for (const cell of Object.values(row || {})) {
+        if (cell && typeof cell === "object" && (cell.f || cell.si) && cell.v === undefined) return true;
+      }
+    }
+  }
+  return false;
+}
+
 // Public bridge consumed by SpreadsheetEditorView.swift.
 window.univerBridge = {
   async loadWorkbook(jsonString) {
@@ -766,7 +830,10 @@ window.univerBridge = {
       cellPreviews.clear();
       configureURLImageDownloader();
       await inlineWorkbookImages(workbookData || {});
-      activeWorkbook = univerAPI.createWorkbook(workbookData || {});
+      const needsCalculation = needsFormulaRecalculation(workbookData);
+      // In one go: Univer's layout reads its "ready" outside React's state, so an unrelated update of the layout at this
+      // moment could make React skip the step that draws the sheet. It stayed blank then, and formulas weren't calculated.
+      activeWorkbook = flushSync(() => univerAPI.createWorkbook(workbookData || {}));
       wireWorkbookMutationListener(activeWorkbook);
       whenWorkbookRenderReady(() => {
         try {
@@ -778,6 +845,16 @@ window.univerBridge = {
           configureMobileDrawingTouch(univerAPI._injector);
         } catch (e) {
           log("configureMobileDrawingTouch error: " + (e && e.message));
+        }
+        if (needsCalculation) {
+          try {
+            // A save meanwhile waits for the results.
+            recalcPending = true;
+            Promise.resolve(univerAPI.getFormula().executeCalculation()).catch((e) => log("calculate error: " + (e && e.message)));
+          } catch (e) {
+            recalcPending = false;
+            log("calculate error: " + (e && e.message));
+          }
         }
       });
       scheduleDrawingRefreshAfterRender();
@@ -937,6 +1014,10 @@ function boot() {
       UniverPresetSheetsDataValidationEnUS,
       UniverPresetSheetsConditionalFormattingEnUS,
       UniverPresetSheetsHyperLinkEnUS,
+      // Univer's texts in the app's language (build.mjs), from the script univer-editor.html adds before this one. They
+      // stand in for the English ones while the locale stays English: it also decides how numbers and dates are read,
+      // and the cell bar writes them the English way.
+      window.trinoteUniverTexts || {},
     );
 
     const created = createUniver({

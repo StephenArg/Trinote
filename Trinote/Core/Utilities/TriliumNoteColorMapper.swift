@@ -55,19 +55,13 @@ enum TriliumNoteColorMapper {
 
     /// Returns a color when `raw` is a recognized hex or palette name; otherwise `nil` so callers fall back to app theme colors.
     static func swiftUIColor(for raw: String?) -> Color? {
-        guard let raw else { return nil }
+        raw.flatMap(hex(for:)).map { Color(hex: $0) }
+    }
+
+    /// The same colour as `#rrggbb`, for web pages that draw it themselves.
+    static func hex(for raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { return nil }
-
-        if let hex = parseHexColor(trimmed) {
-            return Color(hex: hex)
-        }
-
-        let key = trimmed.lowercased()
-        if let hex = namedHex[key] {
-            return Color(hex: hex)
-        }
-        return nil
+        return (parseHexColor(trimmed) ?? namedHex[trimmed.lowercased()]).map { "#\($0)" }
     }
 
     // MARK: - Hex

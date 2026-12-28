@@ -49,7 +49,7 @@ struct CodeNoteView: View {
     /// Set for an icon pack note (Trilium v0.102+): the JSON gets a Source / Preview switch, the preview a grid of its icons.
     var iconPack: IconPackNoteInfo?
 
-    @Environment(\.colorScheme) private var colorScheme
+    @ChosenCodeTheme() private var codeTheme
     @State private var bodyWidth: CGFloat = 0
     @State private var viewportHeight: CGFloat = 160
     @State private var renderedHTML: String = ""
@@ -67,6 +67,12 @@ struct CodeNoteView: View {
     /// what's left, so both halves are on screen together.
     @State private var spaceBelow: CGFloat = 0
     @State private var controlsHeight: CGFloat = 0
+
+    @Environment(AppState.self) private var appState: AppState?
+
+    private func wikiLinkTitles(in markdown: String) -> [String: String] {
+        appState?.cachedNoteTitles(MarkdownToNoteHTML.wikiLinkNoteIds(in: markdown)) ?? [:]
+    }
 
     private var isMarkdown: Bool {
         CodeNoteLanguage.isMarkdownMime(mime)
@@ -218,7 +224,7 @@ struct CodeNoteView: View {
                 return
             }
             // Convert on the calling executor so the first paint is real HTML (async left a blank flash).
-            let html = MarkdownToNoteHTML.convert(source, options: .markdownNote(taskStates: states))
+            let html = MarkdownToNoteHTML.convert(source, options: .markdownNote(taskStates: states, noteTitles: wikiLinkTitles(in: source)))
             renderedHTML = html
             lastConvertedMarkdown = source
             lastConvertedStates = states
@@ -229,9 +235,10 @@ struct CodeNoteView: View {
             guard isMarkdown, markdownMode != .source else { return }
             let source = content
             let states = taskStates.states
+            let titles = wikiLinkTitles(in: source)
             Task {
                 let html = await Task.detached(priority: .userInitiated) {
-                    MarkdownToNoteHTML.convert(source, options: .markdownNote(taskStates: states))
+                    MarkdownToNoteHTML.convert(source, options: .markdownNote(taskStates: states, noteTitles: titles))
                 }.value
                 renderedHTML = html
                 lastConvertedMarkdown = source
@@ -286,7 +293,7 @@ struct CodeNoteView: View {
         CodeReadonlyTextView(
             text: content,
             mime: mime,
-            darkMode: colorScheme == .dark,
+            theme: codeTheme,
             findControl: findControl
         )
         .frame(maxWidth: .infinity)
@@ -297,7 +304,7 @@ struct CodeNoteView: View {
                 Color.clear.preference(key: CodeNoteTextWidthKey.self, value: g.size.width)
             }
         }
-        .background(Color(.secondarySystemGroupedBackground))
+        .background(CodeThemeBackground())
     }
 
     /// Width from `GeometryReader` is often `0` on the first pass; using that for measurement forces a ~`minH` frame until a second pass, which can never arrive. Fall back to the window width (minus a typical inset) for **measurement** only; the real width still applies once layout settles.
@@ -390,6 +397,9 @@ struct NewNoteCodeLanguageRow: View {
 /// notes and by Change Note Type.
 struct CodeNoteLanguageList: View {
     let currentMime: String
+    /// Offers a first row that leaves the language to be guessed; it selects an empty MIME type.
+    var automaticTitle: String?
+    var isAutomatic = false
     var onSelect: (String) -> Void
 
     @State private var query = ""
@@ -415,6 +425,9 @@ struct CodeNoteLanguageList: View {
                 } header: {
                     Text(String(localized: "Current", comment: "Code language picker: current MIME not in defaults"))
                 }
+            }
+            if let automaticTitle, query.isEmpty {
+                Section { languageRow(title: automaticTitle, mime: "", isCurrent: isAutomatic) }
             }
             Section {
                 ForEach(filtered) { lang in
@@ -442,9 +455,11 @@ struct CodeNoteLanguageList: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .foregroundStyle(.primary)
-                    Text(mime)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                    if !mime.isEmpty {
+                        Text(mime)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
                 if isCurrent {
@@ -461,7 +476,7 @@ struct CodeNoteLanguageList: View {
 private struct CodeReadonlyTextView: UIViewRepresentable {
     let text: String
     let mime: String
-    let darkMode: Bool
+    let theme: CodeTheme?
     var findControl: FindOnPageControl?
 
     func makeCoordinator() -> Coordinator {
@@ -473,57 +488,94 @@ private struct CodeReadonlyTextView: UIViewRepresentable {
         tv.isEditable = false
         tv.isSelectable = true
         tv.font = .monospacedSystemFont(ofSize: 17, weight: .regular)
-        tv.backgroundColor = UIColor.secondarySystemGroupedBackground
+        tv.backgroundColor = .clear
         tv.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
         tv.textContainer.lineFragmentPadding = 0
         tv.isScrollEnabled = true
         tv.alwaysBounceVertical = false
         tv.showsVerticalScrollIndicator = false
         tv.showsHorizontalScrollIndicator = true
-        tv.textColor = .label
-        let attributed = CodeSyntaxHighlighter.attributedString(code: text, mime: mime, darkMode: darkMode)
-        tv.attributedText = attributed
-        context.coordinator.lastText = text
-        context.coordinator.lastMime = mime
-        context.coordinator.lastDarkMode = darkMode
-        context.coordinator.baseAttributedText = attributed
         context.coordinator.textView = tv
-        findControl?.registerCodeTextView(tv, plainText: text, baseAttributedText: attributed)
+        context.coordinator.show(text, mime: mime, theme: theme, findControl: findControl)
         return tv
     }
 
     func updateUIView(_ uiView: UITextView, context: Context) {
         context.coordinator.textView = uiView
-
-        let needsRefresh =
-            text != context.coordinator.lastText
-            || mime != context.coordinator.lastMime
-            || darkMode != context.coordinator.lastDarkMode
-
-        if needsRefresh {
-            context.coordinator.lastText = text
-            context.coordinator.lastMime = mime
-            context.coordinator.lastDarkMode = darkMode
-            let attributed = CodeSyntaxHighlighter.attributedString(code: text, mime: mime, darkMode: darkMode)
-            context.coordinator.baseAttributedText = attributed
-            uiView.attributedText = attributed
-            // Re-finds on the new text, keeping the active match.
-            findControl?.registerCodeTextView(uiView, plainText: text, baseAttributedText: attributed)
-        } else {
-            findControl?.registerCodeTextView(
-                uiView,
-                plainText: text,
-                baseAttributedText: context.coordinator.baseAttributedText
-            )
-        }
+        context.coordinator.show(text, mime: mime, theme: theme, findControl: findControl)
     }
 
+    static func dismantleUIView(_ uiView: UITextView, coordinator: Coordinator) {
+        coordinator.colouring?.cancel()
+    }
+
+    @MainActor
     final class Coordinator {
+        private struct Shown: Equatable {
+            let text: String
+            let mime: String
+            let theme: CodeTheme?
+        }
+
         weak var textView: UITextView?
-        var lastText: String = ""
-        var lastMime: String = ""
-        var lastDarkMode: Bool = false
-        var baseAttributedText: NSAttributedString = NSAttributedString()
+        private(set) var colouring: Task<Void, Never>?
+        private var shown: Shown?
+        private var baseAttributedText = NSAttributedString()
+        private weak var findControl: FindOnPageControl?
+
+        /// The text at once, and its colours when they are ready.
+        func show(_ text: String, mime: String, theme: CodeTheme?, findControl: FindOnPageControl?) {
+            self.findControl = findControl
+            let wanted = Shown(text: text, mime: mime, theme: theme)
+            if wanted != shown {
+                colouring?.cancel()
+                colouring = nil
+                shown = wanted
+                if let coloured = CodeSyntaxHighlighter.cached(text, mime: mime, theme: theme) {
+                    draw(coloured)
+                } else {
+                    draw(CodeSyntaxHighlighter.plain(text, theme: theme))
+                    colouring = Task { [weak self] in
+                        guard let coloured = await CodeSyntaxHighlighter.highlighted(text, mime: mime, theme: theme),
+                              let self, !Task.isCancelled, self.shown == wanted else { return }
+                        self.draw(coloured)
+                        self.register(text)
+                    }
+                }
+            }
+            register(text)
+        }
+
+        private func draw(_ attributed: NSAttributedString) {
+            baseAttributedText = attributed
+            guard let textView else { return }
+            let selection = textView.selectedRange
+            textView.attributedText = attributed
+            if selection.length > 0, NSMaxRange(selection) <= attributed.length { textView.selectedRange = selection }
+        }
+
+        /// Re-finds when the text is a new one, keeping the active match.
+        private func register(_ text: String) {
+            guard let textView else { return }
+            findControl?.registerCodeTextView(textView, plainText: text, baseAttributedText: baseAttributedText)
+        }
+    }
+}
+
+/// The strip under a code body that reaches the bottom of the screen, in the body's own background.
+struct CodeBodyClearance: View {
+    let mime: String
+    let isIconPack: Bool
+    @AppStorage("markdownReadingViewMode") private var markdownModeRaw = MarkdownViewMode.preview.rawValue
+    @AppStorage("iconPackReadingViewMode") private var iconPackModeRaw = MarkdownViewMode.preview.rawValue
+
+    var body: some View {
+        if showsCode { CodeThemeBackground() } else { Color(.secondarySystemGroupedBackground) }
+    }
+
+    private var showsCode: Bool {
+        if isIconPack { return iconPackModeRaw == MarkdownViewMode.source.rawValue }
+        return !CodeNoteLanguage.isMarkdownMime(mime) || markdownModeRaw == MarkdownViewMode.source.rawValue
     }
 }
 

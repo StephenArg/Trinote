@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 /// Which card of the server a reminder that rang on this device is, as Trilium's guide describes it ("Finding the card
@@ -12,13 +11,9 @@ enum ReminderIdentity {
 
     // MARK: - The hash
 
-    /// Trilium's `hashedBlobId(JSON.stringify(values))`: SHA-512 of the JSON text, the first 15 bytes in Base64 with
-    /// `+` as `X` and `/` as `Y`. 20 letters and digits.
+    /// Trilium's `hashedBlobId(JSON.stringify(values))`: 20 letters and digits.
     static func hash(_ values: [String]) -> String {
-        let digest = SHA512.hash(data: Data(jsonText(values).utf8))
-        return Data(digest.prefix(15)).base64EncodedString()
-            .replacingOccurrences(of: "+", with: "X")
-            .replacingOccurrences(of: "/", with: "Y")
+        TriliumBlobId.of(Data(jsonText(values).utf8))
     }
 
     /// An array of strings as `JSON.stringify` writes it: no spaces, `/` and non-ASCII as they are, control
@@ -52,12 +47,18 @@ enum ReminderIdentity {
     // MARK: - Keys and ids
 
     /// The key of a reminder in its note: what decides when it notifies. A notification about the end also hashes
-    /// the anchor of the end.
-    static func key(anchorId: String?, start: String, recurrence: String?, leadTime: ReminderDuration, endAnchor: String?) -> String {
+    /// the anchor of the end, and one of the due date of a task its class.
+    static func key(
+        anchorId: String?, start: String, recurrence: String?, leadTime: ReminderDuration, endAnchor: String?,
+        reminderClass: String? = nil
+    ) -> String {
         let rule = recurrence?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() ?? ""
         var values = ["v1", anchorId ?? "", start, rule, leadTime.serverText]
         if let endAnchor {
             values.append(contentsOf: ["end", endAnchor])
+        }
+        if let reminderClass {
+            values.append(contentsOf: ["class", reminderClass])
         }
         return String(hash(values).prefix(keyLength))
     }
@@ -113,6 +114,12 @@ enum ReminderIdentity {
         return day * minutesPerDay + minutes
     }
 
+    /// `YYYY-MM-DD` or `YYYY-MM-DDTHH:mm`, as the server writes an occurrence.
+    static func localMinutes(_ text: String) -> Int? {
+        let parts = text.split(separator: "T", maxSplits: 1).map(String.init)
+        return parts.first.flatMap { localMinutes(date: $0, time: parts.count > 1 ? parts[1] : nil) }
+    }
+
     /// Days since 1970-01-01 in the proleptic Gregorian calendar.
     static func dayNumber(year: Int, month: Int, day: Int) -> Int {
         let shiftedYear = month <= 2 ? year - 1 : year
@@ -123,7 +130,7 @@ enum ReminderIdentity {
         return era * 146_097 + dayOfEra - 719_468
     }
 
-    private static func civilDate(_ dayNumber: Int) -> (Int, Int, Int) {
+    static func civilDate(_ dayNumber: Int) -> (Int, Int, Int) {
         let shifted = dayNumber + 719_468
         let era = floorDiv(shifted, 146_097)
         let dayOfEra = shifted - era * 146_097
@@ -135,7 +142,7 @@ enum ReminderIdentity {
         return (yearOfEra + era * 400 + (month <= 2 ? 1 : 0), month, day)
     }
 
-    private static func daysInMonth(year: Int, month: Int) -> Int {
+    static func daysInMonth(year: Int, month: Int) -> Int {
         if month == 2 {
             return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) ? 29 : 28
         }
@@ -331,7 +338,8 @@ enum ReminderIdentity {
 
     /// The keys the result's notification can have. One for a shorthand, read from the value of its label. The
     /// longhand gives only minutes, so a lead time of a day or more has a key for each way to write it (`1d`, `24h`
-    /// → `1440m`, …). Empty when the result doesn't read.
+    /// → `1440m`, …). Empty when the result doesn't read. A repeating task whose due date moved keeps the key of its
+    /// first date (`#taskSeries`), which a result doesn't tell: the server's list of reminders names that card.
     static func candidateKeys(for reminder: ReminderInfo) -> [String] {
         guard let times = eventTimes(startDate: reminder.startDate, startTime: reminder.startTime, endDate: reminder.endDate, endTime: reminder.endTime)
         else { return [] }
@@ -350,7 +358,10 @@ enum ReminderIdentity {
             leads = leadCandidates(minutes: reminder.leadMinutes)
         }
         return leads.map {
-            key(anchorId: anchorId, start: times.startText, recurrence: reminder.recurrence, leadTime: $0, endAnchor: anchor)
+            key(
+                anchorId: anchorId, start: times.startText, recurrence: reminder.recurrence, leadTime: $0, endAnchor: anchor,
+                reminderClass: reminder.isDueDate ? reminder.reminderClass : nil
+            )
         }
     }
 
@@ -367,6 +378,22 @@ enum ReminderIdentity {
         if reminder.isAboutEnd { return true }
         if reminder.shorthandValue != nil { return reminder.notifyBeforeEndMinutes?.minutes != nil }
         return results.contains { $0.definition == reminder.definition && $0.noteId == reminder.noteId && $0.isAboutEnd }
+    }
+
+    // MARK: - Ids from the server
+
+    /// The ids of the cards of each reminder in the server's list (`POST /api/reminders/list`), by `listKey`. More
+    /// than one where two notifications differ only in how their lead time is written (`1d` and `24h`).
+    static func cardIds(in entries: [ReminderListEntry]) -> [String: Set<String>] {
+        entries.reduce(into: [:]) { ids, entry in
+            guard entry.id.hasPrefix(idPrefix) else { return }
+            ids[listKey(entry.reminder), default: []].insert(entry.id)
+        }
+    }
+
+    /// What tells one notification of a reminder from another, in a search result and in the list alike.
+    static func listKey(_ reminder: ReminderInfo) -> String {
+        "\(reminder.isAboutEnd ? "end" : "start").\(reminder.leadMinutes)m.\(reminder.definition)"
     }
 
     // MARK: - Tags

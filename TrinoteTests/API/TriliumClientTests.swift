@@ -2477,6 +2477,15 @@ extension TriliumClientTests {
     private static let sync42AppInfoJSON = #"{"appVersion":"0.108.0","dbVersion":248,"syncVersion":42}"#
 
     /// What a fake sync-42 server saw.
+    /// The JSON bodies sent to each route.
+    private final class RouteLog: @unchecked Sendable {
+        var bodies: [String: Any] = [:]
+
+        func record(_ request: URLRequest, body: Data) {
+            bodies[request.url!.path] = try? JSONSerialization.jsonObject(with: body)
+        }
+    }
+
     private final class SyncServerLog: @unchecked Sendable {
         var paths: [String] = []
         var loginBodies: [[String: Any]] = []
@@ -2711,36 +2720,69 @@ extension TriliumClientTests {
 
     // MARK: Reminders
 
-    func testReminderDismissNamesTheDateToAskFor() async throws {
+    /// Trilium v0.109: the new date goes out with the Dismiss, which answers nothing.
+    func testReminderDismissTakesTheNewDate() async throws {
+        let seen = RouteLog()
         let client = try await clientForRouteTests(appInfo: Self.sync42AppInfoJSON) { request in
+            seen.record(request, body: self.requestBody(request))
             if request.url!.absoluteString.hasSuffix("/api/reminders/notification/n%2F1") {
-                return (200, #"{"snooze":"1h","asksForReschedule":true,"isEntryDate":false}"#)
+                return (200, #"{"class":"due","snooze":"1h","asksForReschedule":true,"isEntryDate":true,"start":"2026-12-25 09:00"}"#)
             }
+            return request.url!.path == "/api/reminders/dismiss" ? (204, "") : (404, "")
+        }
+        let prompt = try await client.getReminderPrompt(cardId: "n/1")
+        XCTAssertEqual(prompt.start, "2026-12-25 09:00")
+        XCTAssertEqual(prompt.reminderClass, "due")
+
+        let ref = TriliumNotificationRef(id: "n1", raisedAt: "2026-12-25 12:00:00.000Z")
+        try await client.dismissReminder(ref, start: nil)
+        XCTAssertEqual(seen.bodies["/api/reminders/dismiss"] as? [String: String], ["id": "n1", "raisedAt": "2026-12-25 12:00:00.000Z"])
+        try await client.dismissReminder(ref, start: "2026-12-26 10:00")
+        XCTAssertEqual((seen.bodies["/api/reminders/dismiss"] as? [String: String])?["start"], "2026-12-26 10:00")
+        XCTAssertNil(seen.bodies["/api/reminders/reschedule"])
+    }
+
+    /// Builds of Trilium's main branch before the release name the reminder to move, for a second route.
+    func testReminderDismissBeforeTheReleaseMovesInASecondStep() async throws {
+        let seen = RouteLog()
+        let client = try await clientForRouteTests(appInfo: Self.sync42AppInfoJSON) { request in
+            seen.record(request, body: self.requestBody(request))
             if request.url!.path == "/api/reminders/dismiss" {
                 return (200, #"{"reschedule":{"reference":{"id":"n1","raisedAt":"2026-12-09 12:00:00.000Z","noteId":"abc","revision":"r1"},"start":"2026-12-09 09:00","isEntryDate":true}}"#)
             }
-            return (404, "")
+            return request.url!.path == "/api/reminders/reschedule" ? (200, "{}") : (404, "")
         }
-        let answer = try await client.dismissReminder(TriliumNotificationRef(id: "n1", raisedAt: "2026-12-09 12:00:00.000Z"))
-        XCTAssertEqual(answer.reschedule?.start, "2026-12-09 09:00")
-        XCTAssertEqual(answer.reschedule?.reference.revision, "r1")
-        XCTAssertEqual(answer.reschedule?.isEntryDate, true)
-
-        let prompt = try await client.getReminderPrompt(cardId: "n/1")
-        XCTAssertEqual(prompt, ReminderPromptInfo(snooze: "1h", asksForReschedule: true, isEntryDate: false))
+        try await client.dismissReminder(TriliumNotificationRef(id: "n1", raisedAt: "2026-12-09 12:00:00.000Z"), start: "2026-12-10")
+        let moved = try XCTUnwrap(seen.bodies["/api/reminders/reschedule"] as? [String: Any])
+        XCTAssertEqual(moved["start"] as? String, "2026-12-10")
+        XCTAssertEqual((moved["reference"] as? [String: String])?["revision"], "r1")
     }
 
     func testReminderRefusalsCarryTriliumsCode() async throws {
         let client = try await clientForRouteTests(appInfo: Self.sync42AppInfoJSON) { request in
-            request.url!.path == "/api/reminders/reschedule" ? (400, #"{"code":"date-passed"}"#) : (404, "")
+            request.url!.path == "/api/reminders/dismiss" ? (400, #"{"code":"date-passed"}"#) : (404, "")
         }
-        let reference = ReminderReference(id: "n1", raisedAt: "2026-12-09 12:00:00.000Z", noteId: "abc", revision: "r1")
         do {
-            try await client.rescheduleReminder(reference: reference, start: "2020-01-01")
+            try await client.dismissReminder(TriliumNotificationRef(id: "n1", raisedAt: "2026-12-09 12:00:00.000Z"), start: "2020-01-01")
             XCTFail("expected a refusal")
-        } catch let error as TriliumNotificationAPIError {
-            XCTAssertEqual(error, TriliumNotificationAPIError(code: "date-passed", statusCode: 400))
-            XCTAssertEqual(error.errorDescription, "This date has passed. Enter a later one.")
+        } catch let refusal as TriliumNotificationAPIError {
+            XCTAssertEqual(refusal.code, "date-passed")
+            XCTAssertTrue(refusal.isAboutDate, "the dialog stays open for another date")
+            XCTAssertFalse(refusal.isStale)
+        }
+    }
+
+    func testProtectedUnlockRefusalsOfV0109() async throws {
+        for (status, expected) in [(400, ProtectedSessionRefusal.wrongPassword), (429, .tooManyTries)] {
+            let client = try await clientForRouteTests(appInfo: Self.sync42AppInfoJSON) { request in
+                request.url!.path == "/api/login/protected" ? (status, #"{"message":"The password you entered is incorrect."}"#) : (404, "")
+            }
+            do {
+                try await client.enterProtectedSession(password: "wrong")
+                XCTFail("expected a refusal")
+            } catch let refusal as ProtectedSessionRefusal {
+                XCTAssertEqual(refusal, expected)
+            }
         }
     }
 

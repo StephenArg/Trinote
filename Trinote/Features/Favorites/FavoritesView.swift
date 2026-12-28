@@ -90,7 +90,7 @@ struct FavoritesView: View {
                             protectedSessionActive: appState.protectedSessionActive
                         )
                     } else {
-                        titles[key] = "Notebook"
+                        titles[key] = String(localized: "Notebook", comment: "Default notebook title")
                     }
                 }
             } else {
@@ -587,7 +587,7 @@ struct FavoritesView: View {
 
     private func performBulkDeleteNotes(eraseNotes: Bool) async {
         guard appState.client != nil, appState.activeProfile?.id != nil else {
-            deleteError = "Cannot delete while offline."
+            deleteError = String(localized: "Cannot delete while offline.", comment: "Deleting notes without a connection")
             return
         }
         let ids = Array(selectedIds)
@@ -637,8 +637,8 @@ struct FavoritesView: View {
         }
         if failures > 0 {
             deleteError = failures == ids.count
-                ? "Could not duplicate the selected notes."
-                : "\(failures) of \(ids.count) notes could not be duplicated (e.g. protected notes)."
+                ? String(localized: "Could not duplicate the selected notes.", comment: "Favorites: duplicating several notes")
+                : String(localized: "\(failures) of \(ids.count) notes could not be duplicated (e.g. protected notes).", comment: "Favorites: duplicating several notes")
         }
         selectedIds.removeAll()
         isEditMode = false
@@ -662,7 +662,7 @@ struct FavoritesView: View {
 
     private func deleteFavoriteNoteOnServer(_ fav: FavoriteNoteItem, postSync: Bool, eraseNotes: Bool) async {
         guard let client = appState.client, let profileId = appState.activeProfile?.id else {
-            if postSync { deleteError = "Cannot delete while offline." }
+            if postSync { deleteError = String(localized: "Cannot delete while offline.", comment: "Deleting notes without a connection") }
             return
         }
         guard fav.noteId != "root" else { return }

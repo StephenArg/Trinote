@@ -34,13 +34,8 @@ settings:
     VERSIONING_SYSTEM: apple-generic
     # Source of truth for XcodeGen. Identity Version/Build is applied on the next
     # build (Scripts/sync_project_yml_version.sh writes the values back here).
-    MARKETING_VERSION: "1.25.3"
-    CURRENT_PROJECT_VERSION: "32"
-
-packages:
-  Highlightr:
-    url: https://github.com/raspu/Highlightr
-    from: "2.2.0"
+    MARKETING_VERSION: "1.26.0"
+    CURRENT_PROJECT_VERSION: "33"
 
 targets:
   Trinote:
@@ -58,6 +53,8 @@ targets:
           # Same rationale as canvas-editor-build: the univer-editor-build/ npm project
           # produces univer-editor-assets/, which is the runtime artifact bundled below.
           - "**/Resources/univer-editor-build/**"
+          # Builds vendor/code-view.js and vendor/code-themes.json, which are the runtime files.
+          - "**/Resources/code-view-build/**"
           # Directories below are added as folder references so HTML files can use relative paths
           # (e.g. vendor/leaflet.js, canvas-editor-assets/excalidraw-bundle.js).
           - "**/Resources/vendor/**"
@@ -89,7 +86,6 @@ targets:
         excludes:
           - "node_modules"
     dependencies:
-      - package: Highlightr
       - target: TrinoteShare
         embed: true
         codeSign: true

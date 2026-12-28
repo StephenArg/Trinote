@@ -41,6 +41,7 @@ struct AddNoteKindSheet: View {
                         supportsPresentation: TriliumServerCompatibility.supportsPresentationNotes(appState.serverAppInfo),
                         supportsAIChat: appState.showsAIEntryPoints,
                         supportsDashboard: TriliumServerCompatibility.supportsDashboardView(appState.serverAppInfo),
+                        supportsTasks: TriliumServerCompatibility.usesV0109(appState.serverAppInfo),
                         supportsHandwriting: TriliumServerCompatibility.supportsHandwriting(appState.serverAppInfo)
                     )
                     if kind == .type(.code) {

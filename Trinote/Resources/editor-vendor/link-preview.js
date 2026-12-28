@@ -125,6 +125,9 @@
       + '</a>';
   }
 
+  /** The editor's page has the app's texts; the reading view names these itself. */
+  function text(english) { return window.trinoteText ? window.trinoteText(english) : english; }
+
   /**
    * The block preview: a card, or for a YouTube embed the stored thumbnail with a play badge. Trinote opens the
    * video outside the app instead of swapping in an inline player.
@@ -133,7 +136,7 @@
     var media = mediaKind(data);
     if (media === 'audio') {
       return '<button type="button" class="link-embed-media-facade link-embed-audio-facade" data-media-kind="audio"'
-        + ' data-media-url="' + escapeHtml(data.url) + '" aria-label="' + escapeHtml(data.title || 'Play audio') + '">'
+        + ' data-media-url="' + escapeHtml(data.url) + '" aria-label="' + escapeHtml(data.title || text('Play audio')) + '">'
         + '<span class="link-embed-audio-play" aria-hidden="true"></span>'
         + '<span class="link-embed-audio-title">' + escapeHtml(data.title || hostname(data.url)) + '</span>'
         + '</button>';
@@ -144,7 +147,7 @@
       var shape = /^\d{1,4}\/\d{1,4}$/.test(data.aspectRatio || '') ? ' style="aspect-ratio:' + data.aspectRatio + '"' : '';
       return '<div class="link-embed-video">'
         + '<button type="button" class="link-embed-media-facade link-embed-video-facade" data-media-kind="video"'
-        + ' data-media-url="' + escapeHtml(data.url) + '" aria-label="' + escapeHtml(data.title || 'Play video') + '"' + shape + '>'
+        + ' data-media-url="' + escapeHtml(data.url) + '" aria-label="' + escapeHtml(data.title || text('Play video')) + '"' + shape + '>'
         + picture(data.image, 'link-embed-video-thumbnail')
         + '<span class="link-embed-video-play" aria-hidden="true"></span>'
         + '</button></div>';
@@ -152,7 +155,7 @@
     if (isVideo(data)) {
       if (boxSize === 'compact') return mentionHTML(data);
       return '<a class="link-embed-video" href="' + escapeHtml(href(data.url)) + '" rel="noopener noreferrer"'
-        + ' aria-label="' + escapeHtml(data.title || 'Play video') + '">'
+        + ' aria-label="' + escapeHtml(data.title || text('Play video')) + '">'
         + '<div class="link-embed-video-facade">'
         + picture(data.image, 'link-embed-video-thumbnail')
         + '<span class="link-embed-video-play" aria-hidden="true"></span>'

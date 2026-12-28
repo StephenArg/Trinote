@@ -27,14 +27,25 @@ extension NoteDetailViewModel {
     /// `embedsHidden` leaves out the notes the collection's own image and include links embed, as the grid, list
     /// and dashboard do; the table shows every child branch.
     func loadCollectionChildren(for requestedNote: NoteItem, embedsHidden: Bool = true) async -> CollectionChildren {
-        guard let profileId = serverProfileId else { return CollectionChildren() }
+        await loadCollection(for: requestedNote, embedsHidden: embedsHidden)?.children ?? CollectionChildren()
+    }
+
+    /// The children with their notes and the labels that reach them, for the views that read more than a card shows.
+    struct LoadedCollection {
+        var children: CollectionChildren
+        var items: [String: NoteItem]
+        let resolver: TriliumLabelResolver
+    }
+
+    func loadCollection(for requestedNote: NoteItem, embedsHidden: Bool = true) async -> LoadedCollection? {
+        guard let profileId = serverProfileId else { return nil }
         let collection = note?.noteId == requestedNote.noteId ? (note ?? requestedNote) : requestedNote
         var ids = childNotes.map(\.noteId)
         if ids.isEmpty { ids = resolvedChildNoteIdsForDetail() }
         let summaries = Dictionary(childNotes.map { ($0.noteId, $0) }, uniquingKeysWith: { first, _ in first })
 
         let loaded = await collectionNoteItems(ids: ids, profileId: profileId)
-        if Task.isCancelled { return CollectionChildren() }
+        if Task.isCancelled { return nil }
         let resolver = collectionLabelResolver(fresh: loaded.fresh, known: [collection])
         let includeArchived = CollectionNoteModels.isTruthyLabel(resolver.value(of: "includeArchived", noteId: collection.noteId))
         let visible = CollectionNoteModels.filterTopLevel(
@@ -51,16 +62,17 @@ extension NoteDetailViewModel {
                 children.append(collectionChild(fromSummary: summary))
             }
         }
-        return CollectionChildren(
+        let result = CollectionChildren(
             children: children,
             includeArchived: includeArchived,
             expandedLabel: resolver.value(of: "expanded", noteId: collection.noteId),
             pageSizeLabel: resolver.value(of: "pageSize", noteId: collection.noteId),
             maxNestingDepthLabel: resolver.value(of: "maxNestingDepth", noteId: collection.noteId)
         )
+        return LoadedCollection(children: result, items: loaded.items, resolver: resolver)
     }
 
-    private struct LoadedCollectionNotes {
+    struct LoadedCollectionNotes {
         var items: [String: NoteItem] = [:]
         /// Children that came from the server just now (their attributes feed the label resolver).
         var fresh: [String: NoteResponse] = [:]
@@ -68,7 +80,7 @@ extension NoteDetailViewModel {
     }
 
     /// Notes by id from the cache, the rest from the server in batches (and into the cache).
-    private func collectionNoteItems(ids: [String], profileId: String) async -> LoadedCollectionNotes {
+    func collectionNoteItems(ids: [String], profileId: String) async -> LoadedCollectionNotes {
         var loaded = LoadedCollectionNotes()
         guard !ids.isEmpty else { return loaded }
         let cached = (try? persistence.fetchCachedNotes(ids: ids, serverProfileId: profileId)) ?? [:]
@@ -464,7 +476,8 @@ extension NoteDetailViewModel {
 
     /// A note's children for nested rows: its branches from the server when online (cached as they come), else
     /// from the cache; minus hidden system notes, ghosts and, unless included, archived notes.
-    private func collectionNestedChildIds(
+    @discardableResult
+    func collectionNestedChildIds(
         of parent: NoteItem, includeArchived: Bool, profileId: String
     ) async -> (parent: NoteItem, ids: [String]) {
         var parentItem = parent

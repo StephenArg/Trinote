@@ -38,6 +38,7 @@ private struct MermaidWebView: UIViewRepresentable {
         let uc = WKUserContentController()
         uc.add(context.coordinator, name: "heightUpdate")
         uc.add(context.coordinator, name: "mermaidReady")
+        uc.addUserScript(PageTexts.viewerScript)
         let config = WKWebViewConfiguration()
         config.userContentController = uc
         let webView = WKWebView(frame: .zero, configuration: config)

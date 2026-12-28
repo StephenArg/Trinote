@@ -244,6 +244,7 @@ struct NoteItem: Identifiable, Hashable, Sendable {
         if isTriliumCollectionNote {
             return String(localized: "Collection", comment: "Note type: Trilium collection container")
         }
+        if isPluginNote, let kind = PluginNotes.kind(mime: mime) { return kind.title }
         return type.displayName
     }
 }

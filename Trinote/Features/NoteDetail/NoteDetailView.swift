@@ -9,6 +9,8 @@ import WebKit
 /// Tracked ⋯ menu actions mirrored on the trailing toolbar (delete, edit, rename, and cancel editing are never tracked).
 private enum NoteDetailToolbarQuickAction: String, CaseIterable {
     case cancelEditing
+    /// From an editor the note opened in (Open Notes in the Editor) to its reading view.
+    case readingView
     case newChild
     case duplicate
     case noteDetails
@@ -35,6 +37,11 @@ private struct NoteDetailShareURLSheetItem: Identifiable {
     let url: URL
 }
 
+private enum AttributesSheetKind: String, Identifiable {
+    case attributes, reminders, export, map
+    var id: String { rawValue }
+}
+
 private struct MoveNoteDetailConfirm {
     let targetParentNoteId: String
     let targetTitle: String
@@ -44,6 +51,22 @@ private struct MoveNoteDetailConfirm {
 private struct NoteEditTarget: Hashable {
     let noteId: String
     let title: String
+}
+
+/// Where leaving the editor leads: the note's reading view, or away from the note, when its editor is what it opens in.
+private enum EditorExit {
+    case readingView
+    case note
+}
+
+/// A note that opens in its editor (Open Notes in the Editor), while it comes on screen.
+private enum EditorOpening {
+    /// Not opening by itself, or done.
+    case none
+    /// Opens as soon as the note is here.
+    case waiting
+    /// Opened with what the device had; the server's answer may still turn it into a note that opens for reading.
+    case opened
 }
 
 private struct EditorAttachmentRenameContext {
@@ -172,9 +195,7 @@ struct NoteDetailView: View {
     @State private var protectedDeleteRequest: ProtectedDeleteUnlockRequest?
     /// The document password typed in that alert while the protected session is closed.
     @State private var subtreeProtectionPassword = ""
-    @State private var showAttributesSheet = false
-    /// The Attributes sheet opens straight onto a new attribute of this kind (iPad menu bar).
-    @State private var attributesStartAdding: AttributeFormKind?
+    @State private var attributesSheet: AttributesSheetKind?
     @State private var showShareLocally = false
     @State private var showCopyToInstance = false
     @State private var duplicateNoteRequest: DuplicateNoteRequest?
@@ -291,8 +312,20 @@ struct NoteDetailView: View {
     @State private var autosaveTask: Task<Void, Never>?
     /// Back is saving before it leaves; blocks another tap.
     @State private var isLeavingEditor = false
-    /// Back was tapped while photos were uploading; leave once they're in.
-    @State private var leaveEditorAfterMediaUpload = false
+    /// Back (or Reading View) was tapped while photos were uploading; leave once they're in.
+    @State private var leaveEditorAfterMediaUpload: EditorExit?
+
+    // Open Notes in the Editor; see `OpenInEditor`.
+    @AppStorage(ImportExportMenus.enabledKey) private var showsImportExport = ImportExportMenus.enabledDefault
+    @AppStorage(OpenInEditor.enabledKey) private var opensNotesInEditor = OpenInEditor.enabledDefault
+    @AppStorage(OpenInEditor.allNotesKey) private var opensAllNotesInEditor = OpenInEditor.allNotesDefault
+    @State private var editorOpening = EditorOpening.none
+    /// The ‹ › buttons brought this note: it opens for reading, where they are.
+    @State private var steppedToSibling = false
+    /// The on-screen keyboard is up while a note is being edited; the open-tabs bar makes room for it.
+    @State private var editorKeyboardRaised = false
+    /// Rename in the ⋯ menu while editing asks in an alert, as the title's own field is in the reading view.
+    @State private var showRenameAlert = false
     /// Cancel Editing would put back the note from before editing (an autosave already saved part of it).
     @State private var showCancelEditingConfirm = false
     /// The same question over the iPhone spreadsheet editor, which is a full-screen cover.
@@ -311,6 +344,7 @@ struct NoteDetailView: View {
     @State private var showMediaURLPrompt = false
     @State private var mediaURLDraft = ""
     @State private var showInlineIconPicker = false
+    @State private var codeBlockSheet: CodeBlockSheetRequest?
 
     /// Bridge to communicate with the canvas editor WKWebView (call getSceneData on save).
     @StateObject private var canvasEditorBridge = CanvasEditorBridge()
@@ -782,6 +816,7 @@ struct NoteDetailView: View {
         viewModel = nil
         // The next note mustn't save through this one's editor.
         editorWebView = nil
+        steppedToSibling = true
         activeNoteId = noteId
     }
 
@@ -1190,7 +1225,8 @@ struct NoteDetailView: View {
                     if let frac {
                         queueReadOnlyScrollRestoreAfterRichTextSave(fraction: frac)
                     }
-                    if let html {
+                    // Until the page has reported how it writes the note, its HTML can't be told from an edit.
+                    if let html, vm.isEditorContentUp {
                         vm.saveContent(freshHTML: html)
                     } else {
                         vm.saveContent()
@@ -1232,20 +1268,21 @@ struct NoteDetailView: View {
         .accessibilityLabel(String(localized: "Save", comment: "Editor save chip"))
     }
 
-    /// With Autosave on, only while there are unsaved changes (see `NoteEditorSaving.showsSaveButton`).
+    /// With Autosave on, or in an editor that is its note's screen, only while there are unsaved changes (see
+    /// `NoteEditorSaving.showsSaveButton`).
     private func showsEditorSaveButton(_ vm: NoteDetailViewModel) -> Bool {
         NoteEditorSaving.showsSaveButton(
-            autosave: noteEditorAutosave,
-            hideSaveButton: noteEditorHideSaveButton,
+            autosave: saveKeepsEditorOpen(vm),
+            hideSaveButton: noteEditorAutosave && noteEditorHideSaveButton,
             status: vm.autosaveStatus
         )
     }
 
-    /// The editor's save button. With Autosave on it saves right away and the editor stays open (Save in the
-    /// ⋯ menu, or Back, closes it); otherwise it saves and closes the editor.
+    /// The editor's save button. Where saving keeps the editor open it saves right away (Back closes the editor);
+    /// otherwise it saves and closes the editor.
     private func saveFromSaveButton(vm: NoteDetailViewModel) {
         guard let note = vm.note else { return }
-        if noteEditorAutosave {
+        if saveKeepsEditorOpen(vm) {
             cancelScheduledAutosave()
             autosaveEditedContent(vm: vm, userRequested: true)
         } else {
@@ -1253,8 +1290,178 @@ struct NoteDetailView: View {
         }
     }
 
-    private var savesWhenLeavingEditor: Bool {
-        NoteEditorSaving.savesWhenLeaving(autosave: noteEditorAutosave, backButtonSaves: noteEditorBackButtonSaves)
+    /// With Autosave on, and in an editor that is its note's screen, saving is a stop along the way.
+    private func saveKeepsEditorOpen(_ vm: NoteDetailViewModel) -> Bool {
+        noteEditorAutosave || editorIsNoteScreen(vm)
+    }
+
+    private func savesWhenLeavingEditor(_ vm: NoteDetailViewModel) -> Bool {
+        editorIsNoteScreen(vm)
+            || NoteEditorSaving.savesWhenLeaving(autosave: noteEditorAutosave, backButtonSaves: noteEditorBackButtonSaves)
+    }
+
+    // MARK: - Open Notes in the Editor
+
+    /// The note has a reading view its editor can stand in for. Maps, boards, calendars and other collections are
+    /// edited where they are shown.
+    private func hasEditorAndReadingView(_ vm: NoteDetailViewModel, note: NoteItem) -> Bool {
+        note.isContentEditable && note.type != .noteMap && !note.isCalendarRoot
+            && !isPresentationNote(note) && !isKanbanNote(note) && !isEventCalendar(note, vm: vm)
+            && !isGeoMapNote(note, contentString: vm.contentString, vm: vm)
+    }
+
+    /// Whether this note opens in its editor: the setting, All Notes, and the note's own choice.
+    private func opensInEditor(_ vm: NoteDetailViewModel) -> Bool {
+        guard opensNotesInEditor, let note = vm.note, hasEditorAndReadingView(vm, note: note) else { return false }
+        return OpenInEditor.opensInEditor(
+            enabled: opensNotesInEditor,
+            allNotes: opensAllNotesInEditor,
+            choice: OpenInEditorChoices.shared.choice(noteId: note.noteId, profileId: appState.activeProfile?.id),
+            readsByDefault: OpenInEditor.readsByDefault(note)
+        )
+    }
+
+    /// The open editor is what this note opens in: Back leaves the note, everything is saved on the way, and Reading
+    /// View in the top bar shows the note with its images, attachments and sub-notes.
+    private func editorIsNoteScreen(_ vm: NoteDetailViewModel) -> Bool {
+        vm.isEditing && opensInEditor(vm)
+    }
+
+    /// Such an editor of text keeps what the reading view has around it: the tab bar, the open-tabs bar, and Back with
+    /// its swipe.
+    private func editorKeepsNoteChrome(_ vm: NoteDetailViewModel) -> Bool {
+        guard editorIsNoteScreen(vm), let type = vm.note?.type else { return false }
+        return OpenInEditor.keepsNoteChrome(type)
+    }
+
+    /// An open editor takes the tab bar's place, unless it stands in for the reading view.
+    private var editorHidesTabBar: Bool {
+        guard let vm = viewModel, vm.isEditing else { return false }
+        return !editorKeepsNoteChrome(vm)
+    }
+
+    /// The open-tabs bar shows under the reading view, and under an editor that stands in for it while nothing is being
+    /// typed. Not while photos upload: they go into the editor that a tab switch would close.
+    private var showsOpenTabsBar: Bool {
+        guard let vm = viewModel, vm.isEditing else { return true }
+        return editorKeepsNoteChrome(vm) && !editorKeyboardRaised && vm.mediaUploadStatus == nil
+    }
+
+    /// The same for the iPad's tab strip, which sits above the note.
+    private var editorKeepsTabsOnPad: Bool {
+        guard let vm = viewModel, vm.isEditing else { return false }
+        return editorKeepsNoteChrome(vm) && vm.mediaUploadStatus == nil
+    }
+
+    /// Typing hides the tab bar and the open-tabs bar, so an editor that stands in for the reading view offers Hide
+    /// Keyboard, as every editor does sideways. The iPad's keyboard has a key for it.
+    private func editorOffersHideKeyboard(_ vm: NoteDetailViewModel) -> Bool {
+        if isLandscapeTyping { return true }
+        return editorKeyboardRaised && editorKeepsNoteChrome(vm) && UIDevice.current.userInterfaceIdiom == .phone
+    }
+
+    /// The editor has a Back of its own, which saves (or keeps a draft) before anything closes. An editor that stands in
+    /// for the reading view has the ordinary one, and saves as the screen goes away (`onDisappear`), except while photos
+    /// are uploading into it.
+    private var usesEditorBackButton: Bool {
+        guard let vm = viewModel, vm.isEditing else { return false }
+        guard editorKeepsNoteChrome(vm) else { return true }
+        return !opensNotesOnNotesTab && (vm.mediaUploadStatus != nil || leaveEditorAfterMediaUpload != nil)
+    }
+
+    /// A note that opens in its editor waits for it from here, before anything of it is drawn.
+    private func beginOpeningInEditor(_ vm: NoteDetailViewModel) {
+        editorOpening = .none
+        let stepped = steppedToSibling
+        steppedToSibling = false
+        // A search match, a link into the note and the ‹ › buttons are for reading.
+        guard opensNotesInEditor, !stepped, !(startInEditMode && activeNoteId == noteId),
+              !(opensAtFindMatch && activeNoteId == noteId), appState.pendingNoteJump?.noteId != activeNoteId
+        else { return }
+        editorOpening = .waiting
+        vm.showCachedNoteForEditor()
+        openEditorIfWaiting(vm)
+    }
+
+    /// Opens the editor of a note that waits for it, once the note and its content are here.
+    private func openEditorIfWaiting(_ vm: NoteDetailViewModel) {
+        guard editorOpening == .waiting, viewModel == nil || viewModel === vm, !vm.isEditing,
+              let note = vm.note, !vm.needsProtectedSession,
+              !note.isProtected || appState.protectedSessionActive,
+              !vm.isLoadingContent, opensInEditor(vm), vm.isBodyKnown
+        else { return }
+        editorOpening = .none
+        // The reading view has more to say first: a draft the note has moved on from, or content its editor can't open.
+        guard vm.isBodyForEditor, !vm.hasDraft || vm.draftFollowsSavedNote else { return }
+        // The editor goes to the open tab's place itself.
+        readOnlyScrollFractionPendingRestore = nil
+        readOnlyScrollOffsetPendingRestore = nil
+        isReadOnlyScrollRevealPending = false
+        editorOpening = .opened
+        vm.startEditing()
+    }
+
+    /// The note has loaded. A locked note goes on waiting for its password.
+    private func finishOpeningInEditor(_ vm: NoteDetailViewModel) {
+        // Another tab's note may be on screen by now.
+        guard viewModel === vm else { return }
+        openEditorIfWaiting(vm)
+        if editorOpening == .opened, vm.isEditing, !opensInEditor(vm), vm.autosaveStatus == .idle, !vm.editSessionStartedFromDraft {
+            // The server's answer made it a note for reading (read-only through a parent, say), and nobody has typed yet.
+            vm.closeEditorKeepingDraft()
+        }
+        if editorOpening == .opened || !vm.needsProtectedSession { editorOpening = .none }
+    }
+
+    /// A protected note was locked under its open editor: the password prompt takes its place. What was typed stays as
+    /// a draft, and the note opens again once unlocked.
+    private func closeEditorOfLockedNote(_ vm: NoteDetailViewModel) {
+        guard vm.isEditing else { return }
+        let reopens = opensInEditor(vm)
+        vm.closeEditorKeepingDraft()
+        if reopens { editorOpening = .waiting }
+    }
+
+    /// The note changed outside its open editor (a sync brought another device's version, or a widget or Shortcut
+    /// changed it here): the editor shows that version, unless something was typed or the keyboard is up.
+    private func takeOutsideChange(_ vm: NoteDetailViewModel) {
+        guard viewModel === vm, vm.hasOutsideChangeForEditor, !editorKeyboardRaised, !isLeavingEditor else { return }
+        guard vm.note?.type == .text else {
+            Task { await vm.takeOutsideChangeIntoEditor() }
+            return
+        }
+        guard vm.isEditorContentUp, let wv = editorWebView else { return }
+        // The page may hold a keystroke it hasn't reported yet.
+        wv.evaluateJavaScript(Self.richTextEditorSavePayloadScript) { result, _ in
+            DispatchQueue.main.async {
+                guard viewModel === vm else { return }
+                if let html = Self.parseRichTextEditorSavePayload(result).html { vm.receiveEditorUpdate(html) }
+                Task { await vm.takeOutsideChangeIntoEditor() }
+            }
+        }
+    }
+
+    /// Where the open text editor is scrolled to becomes the reading view's place, and the open tab's.
+    private func rememberEditorScroll(_ fraction: CGFloat, vm: NoteDetailViewModel, tabId: String?) {
+        let place = min(max(fraction, 0), 1)
+        if viewModel === vm {
+            scrollTracking.fraction = place
+            scrollTracking.offset = nil
+        }
+        if let tabId {
+            OpenTabSessionStore.saveReadScrollFraction(place, for: tabId)
+            OpenTabSessionStore.saveReadScrollOffset(nil, for: tabId)
+        }
+    }
+
+    /// Always Open in Editor in the ⋯ menu. A choice that matches All Notes is dropped, so the note follows it again.
+    private func setOpensInEditor(_ opens: Bool, note: NoteItem) {
+        guard let profileId = appState.activeProfile?.id else { return }
+        let noteDefault = OpenInEditor.noteDefault(
+            allNotes: opensAllNotesInEditor,
+            readsByDefault: OpenInEditor.readsByDefault(note)
+        )
+        OpenInEditorChoices.shared.setChoice(opens == noteDefault ? nil : opens, noteId: note.noteId, profileId: profileId)
     }
 
     /// Typing sideways on an iPhone with the on-screen keyboard up, in the text, Code or Markdown editor: the note's
@@ -1314,6 +1521,9 @@ struct NoteDetailView: View {
     private var isReadyForLaunchCurtain: Bool {
         guard let vm = viewModel else { return false }
         guard vm.note != nil else { return vm.error != nil && !vm.isLoading }
+        if vm.isEditing { return vm.isEditorContentUp }
+        // About to open in its editor.
+        if editorOpening == .waiting, !vm.needsProtectedSession { return false }
         return !vm.isLoadingContent && !isReadOnlyScrollRevealPending
     }
 
@@ -1321,10 +1531,13 @@ struct NoteDetailView: View {
         bodyCore
             // Full-size clear host — zero-frame backgrounds often never attach under NavigationStack.
             .background {
-                NavigationPopGestureBlocker(blocked: shouldBlockNavigationPopGesture)
+                NavigationPopGestureBlocker(
+                    blocked: shouldBlockNavigationPopGesture,
+                    keepsEdgeSwipe: viewModel?.isEditing == true && !usesEditorBackButton && !isTabBarReordering
+                )
             }
             .background {
-                TabBarHiddenEnforcer(hidden: viewModel?.isEditing == true)
+                TabBarHiddenEnforcer(hidden: editorHidesTabBar)
             }
             .background {
                 // At cold start: tells the launch cover once this note is drawn, so it lifts onto the note itself.
@@ -1344,7 +1557,7 @@ struct NoteDetailView: View {
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 // Not on a tab that keeps one note (Pinned Note, Calendar, Today): open tabs belong to Notes there.
-                if noteWorkspace == nil, !opensNotesOnNotesTab, showNoteTabsBar, openNoteTabListNonEmpty, viewModel?.isEditing != true {
+                if noteWorkspace == nil, !opensNotesOnNotesTab, showNoteTabsBar, openNoteTabListNonEmpty, showsOpenTabsBar {
                     NoteTabsBar(
                         currentOpenTabId: activeOpenTabId,
                         onSelect: { selectOpenNoteTab($0) },
@@ -1357,7 +1570,7 @@ struct NoteDetailView: View {
                     .transition(.move(edge: .bottom))
                 }
             }
-            .toolbar(viewModel?.isEditing == true ? .hidden : .visible, for: .tabBar)
+            .toolbar(editorHidesTabBar ? .hidden : .visible, for: .tabBar)
             .onChange(of: viewModel?.isEditing == true, initial: true) { _, editing in
                 noteWorkspace?.isEditingNote = editing
                 if editing {
@@ -1365,7 +1578,7 @@ struct NoteDetailView: View {
                     if let vm = viewModel, vm.editSessionStartedFromDraft { scheduleAutosave(vm: vm) }
                 } else {
                     cancelScheduledAutosave()
-                    leaveEditorAfterMediaUpload = false
+                    leaveEditorAfterMediaUpload = nil
                     // The editor is gone; a later save mustn't read its web view.
                     editorWebView = nil
                 }
@@ -1375,15 +1588,16 @@ struct NoteDetailView: View {
             }
             .onChange(of: viewModel?.mediaUploadStatus == nil) { _, uploadsDone in
                 guard uploadsDone, let vm = viewModel, vm.isEditing else { return }
-                if leaveEditorAfterMediaUpload {
-                    leaveEditorAfterMediaUpload = false
-                    leaveEditor(vm: vm)
+                if let exit = leaveEditorAfterMediaUpload {
+                    leaveEditorAfterMediaUpload = nil
+                    leaveEditor(vm: vm, to: exit)
                 } else if vm.autosaveStatus == .edited {
                     // Autosave waits while photos upload.
                     scheduleAutosave(vm: vm)
                 }
             }
             .animation(.easeInOut(duration: 0.2), value: viewModel?.isEditing == true)
+            .onChange(of: editorKeepsTabsOnPad, initial: true) { _, keeps in noteWorkspace?.editorKeepsTabs = keeps }
             .onChange(of: viewModel?.note?.noteId) { _, _ in refreshOpenNoteTabListNonEmpty() }
             .onChange(of: viewModel?.shouldDismissAfterServerDeletion) { _, shouldDismiss in
                 if shouldDismiss == true { closeNote() }
@@ -1405,6 +1619,7 @@ struct NoteDetailView: View {
                 noteWorkspace?.visibleNoteInstanceId = paneInstanceId
                 // Leaving a linked note that was mid-edit doesn't change this note's own value.
                 noteWorkspace?.isEditingNote = viewModel?.isEditing == true
+                noteWorkspace?.editorKeepsTabs = editorKeepsTabsOnPad
                 refreshOpenNoteTabListNonEmpty()
                 if showNoteTabsBar, let t = activeOpenTabId { LastActiveOpenTabStore.set(t, profileId: appState.activeProfile?.id) }
                 if showNoteTabsBar, retargetActiveOpenTab { restoreActiveOpenTabToCurrentNoteIfDrifted() }
@@ -1419,6 +1634,9 @@ struct NoteDetailView: View {
                     persistReadScrollFractionForActiveOpenTab()
                     viewModel?.persistEditingDraftIfNeeded()
                     if let vm = viewModel { autosaveNow(vm: vm) }
+                } else if phase == .active, let vm = viewModel {
+                    // A widget or Shortcut may have changed the note meanwhile.
+                    takeOutsideChange(vm)
                 }
             }
             .onChange(of: appState.activeProfile?.id) { _, _ in
@@ -1475,9 +1693,16 @@ struct NoteDetailView: View {
                 vm.autosaveRichText(freshHTML: nil, userRequested: userRequested)
                 return
             }
+            let tabId = editorIsNoteScreen(vm) ? openTabShowingThisNote : nil
             wv.evaluateJavaScript(Self.richTextEditorSavePayloadScript) { result, _ in
                 DispatchQueue.main.async {
-                    vm.autosaveRichText(freshHTML: Self.parseRichTextEditorSavePayload(result).html, userRequested: userRequested)
+                    // The editor may be gone by now (Back, another tab): its page has to last until it answered.
+                    withExtendedLifetime(wv) {
+                        let (html, fraction) = Self.parseRichTextEditorSavePayload(result)
+                        // Until the page has reported how it writes the note, its HTML can't be told from an edit.
+                        vm.autosaveRichText(freshHTML: vm.isEditorContentUp ? html : nil, userRequested: userRequested)
+                        if html != nil, let fraction { rememberEditorScroll(fraction, vm: vm, tabId: tabId) }
+                    }
                 }
             }
         case .canvas:
@@ -1500,34 +1725,48 @@ struct NoteDetailView: View {
 
     /// The editor may be going away (or the app leaving the foreground): save now instead of waiting.
     private func autosaveNow(vm: NoteDetailViewModel) {
-        guard noteEditorAutosave, vm.isEditing else { return }
+        guard vm.isEditing, saveKeepsEditorOpen(vm) else { return }
         cancelScheduledAutosave()
-        vm.autosaveLatestKnownContent()
-        autosaveEditedContent(vm: vm)
+        // Reading an untouched drawing back would upload it for nothing (see `isDrawingEditor`).
+        guard !vm.isDrawingEditor || vm.autosaveStatus == .edited else { return }
+        // A draft the note opened with by itself goes up too; the reading view's banner never asked about it.
+        let savesDraft = editorIsNoteScreen(vm)
+        vm.autosaveLatestKnownContent(userRequested: savesDraft)
+        autosaveEditedContent(vm: vm, userRequested: savesDraft)
     }
 
-    /// Back (or ⌘[) while editing: closes the editor and shows the note. With Autosave or Back Button Saves on it
-    /// saves first, so the note shows the edit straight away; otherwise what was typed stays as a draft.
-    private func leaveEditor(vm: NoteDetailViewModel) {
+    /// Leaves the editor. Back (or ⌘[) shows the note, or leaves it when the editor is what it opens in. With Autosave
+    /// or Back Button Saves on, and always in such an editor, it saves first, so the note shows the edit straight away;
+    /// otherwise what was typed stays as a draft.
+    /// - Parameter exit: Where to; `nil` for where Back leads.
+    private func leaveEditor(vm: NoteDetailViewModel, to exit: EditorExit? = nil) {
         guard vm.isEditing else {
             dismiss()
             return
         }
-        guard savesWhenLeavingEditor, !vm.resumedDraftIsUnchanged, let note = vm.note else {
+        // A tab's own note and the iPad pane have nothing to go back to.
+        let exit = exit ?? (editorIsNoteScreen(vm) && !opensNotesOnNotesTab && onClose == nil ? .note : .readingView)
+        if editorIsNoteScreen(vm), vm.isDrawingEditor, vm.autosaveStatus == .idle, !vm.editSessionStartedFromDraft {
+            // Nothing was drawn (see `isDrawingEditor`).
+            if exit == .note { dismiss() } else { vm.closeEditorKeepingDraft() }
+            return
+        }
+        guard savesWhenLeavingEditor(vm), !vm.resumedDraftIsUnchanged || editorIsNoteScreen(vm), let note = vm.note else {
             closeEditorKeepingDraft(vm: vm)
             return
         }
         guard !isLeavingEditor else { return }
         if vm.mediaUploadStatus != nil {
             // Saving now would miss the photos still uploading.
-            leaveEditorAfterMediaUpload = true
+            leaveEditorAfterMediaUpload = exit
             return
         }
         cancelScheduledAutosave()
         isLeavingEditor = true
         // A failed save leaves the editor open, with the error showing.
-        saveEditedContent(vm: vm, note: note) { _ in
+        saveEditedContent(vm: vm, note: note) { left in
             isLeavingEditor = false
+            if left, exit == .note { dismiss() }
         }
     }
 
@@ -1552,7 +1791,9 @@ struct NoteDetailView: View {
     /// (`WorkspaceCommand.saveBeforeLeaving`). Saves first when Autosave or Back Button Saves is on.
     private func saveBeforeLeavingPane() {
         guard let noteWorkspace else { return }
-        guard savesWhenLeavingEditor, let vm = viewModel, vm.isEditing, !vm.resumedDraftIsUnchanged, let note = vm.note,
+        guard let vm = viewModel, vm.isEditing, savesWhenLeavingEditor(vm),
+              !vm.resumedDraftIsUnchanged || editorIsNoteScreen(vm), let note = vm.note,
+              !(editorIsNoteScreen(vm) && hasNothingToSaveYet(vm)),
               vm.mediaUploadStatus == nil, !isLeavingEditor
         else {
             // Nothing to save here, or photos still uploading: leave as before, keeping a draft.
@@ -1571,9 +1812,15 @@ struct NoteDetailView: View {
         }
     }
 
-    /// Under the title while editing with Autosave on.
+    /// The open editor can't hold an edit: a drawing nobody touched (see `isDrawingEditor`), or a page still loading.
+    private func hasNothingToSaveYet(_ vm: NoteDetailViewModel) -> Bool {
+        guard vm.autosaveStatus == .idle, !vm.editSessionStartedFromDraft else { return false }
+        return vm.isDrawingEditor || !vm.isEditorContentUp
+    }
+
+    /// Under the title while editing with Autosave on, or in an editor that is its note's screen.
     private func autosaveStatusText(_ vm: NoteDetailViewModel) -> String? {
-        guard noteEditorAutosave, vm.isEditing else { return nil }
+        guard vm.isEditing, saveKeepsEditorOpen(vm) else { return nil }
         switch vm.autosaveStatus {
         case .idle:
             return nil
@@ -1596,14 +1843,18 @@ struct NoteDetailView: View {
         guard let vm = viewModel, let note = vm.note else { return }
         switch command {
         case .newNote:
-            guard !vm.isEditing else { return }
+            guard !vm.isEditing || editorIsNoteScreen(vm) else { return }
             vm.showCreateChild = true
         case .editNote:
             guard !vm.isEditing, note.isContentEditable, !vm.needsProtectedSession else { return }
             vm.startEditing()
         case .saveNote:
             guard vm.isEditing, !vm.isSaving else { return }
-            saveEditedContent(vm: vm, note: note)
+            if editorIsNoteScreen(vm) {
+                saveFromSaveButton(vm: vm)
+            } else {
+                saveEditedContent(vm: vm, note: note)
+            }
         case .findInNote:
             guard !vm.isEditing, note.type.supportsReadOnlyOnPageFind else { return }
             findControl.isPresented = true
@@ -1612,8 +1863,7 @@ struct NoteDetailView: View {
             showNoteTypePicker = true
         case .editAttributes:
             guard !vm.isEditing, !vm.needsProtectedSession else { return }
-            attributesStartAdding = nil
-            showAttributesSheet = true
+            attributesSheet = .attributes
         case .back:
             // Only a linked note pushed inside the pane has somewhere to go back to.
             guard onClose == nil else { return }
@@ -1672,11 +1922,11 @@ struct NoteDetailView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .navigationBarBackButtonHidden(viewModel?.isEditing == true)
+        .navigationBarBackButtonHidden(usesEditorBackButton)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(isLandscapeTyping ? .hidden : .automatic, for: .navigationBar)
         .toolbar {
-            if viewModel?.isEditing == true, onClose == nil {
+            if usesEditorBackButton, onClose == nil {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
                         if let vm = viewModel {
@@ -1685,7 +1935,7 @@ struct NoteDetailView: View {
                             dismiss()
                         }
                     } label: {
-                        if isLeavingEditor || leaveEditorAfterMediaUpload {
+                        if isLeavingEditor || leaveEditorAfterMediaUpload != nil {
                             ProgressView()
                                 .controlSize(.small)
                         } else {
@@ -1693,7 +1943,7 @@ struct NoteDetailView: View {
                                 .labelStyle(.iconOnly)
                         }
                     }
-                    .disabled(isLeavingEditor || leaveEditorAfterMediaUpload)
+                    .disabled(isLeavingEditor || leaveEditorAfterMediaUpload != nil)
                     .accessibilityLabel(String(localized: "Back", comment: "Back button on note detail"))
                 }
             }
@@ -1776,6 +2026,7 @@ struct NoteDetailView: View {
             // restore is coming — otherwise cached HTML flashes, then the spinner covers it.
             seedReadScrollRevealBeforeContentPaint(for: activeNoteId)
             let vm = NoteDetailViewModel(noteId: activeNoteId, appState: appState, seedChildSummaries: seedChildSummaries)
+            beginOpeningInEditor(vm)
             viewModel = vm
             if showNoteTabsBar, retargetActiveOpenTab { eagerRetargetActiveOpenTabFromCache() }
             async let loadTask: () = vm.load()
@@ -1786,11 +2037,15 @@ struct NoteDetailView: View {
             // Flip into edit mode as soon as `note` is available so SwiftUI never renders the read
             // layout for a frame before the editor takes over. Only the new-note flow sets
             // `startInEditMode` (TreeView.noteEditDestination), so `editableContent` being empty at
-            // this point is correct — there's no existing content to wait on.
-            if startInEditMode, vm.note != nil {
+            // this point is correct — there's no existing content to wait on. A tab switch in this view shows another note.
+            if startInEditMode, activeNoteId == noteId, vm.note != nil {
                 vm.startEditing()
             }
-            _ = await (contentTask, attachTask, childTask)
+            openEditorIfWaiting(vm)
+            await contentTask
+            finishOpeningInEditor(vm)
+            takeOutsideChange(vm)
+            _ = await (attachTask, childTask)
             await vm.prefetchChildNotesForGeoMapBookIfNeeded()
         }
         if showNoteTabsBar { reconcileOpenTabsAfterLoad() }
@@ -1980,6 +2235,10 @@ struct NoteDetailView: View {
 
     /// Lands on the place a link was pointing at once this note can show it.
     private func consumePendingNoteJumpIfNeeded() {
+        if let vm = viewModel, vm.note != nil, !vm.isLoading, !vm.needsProtectedSession, let attachmentId = vm.consumePendingAttachmentLink() {
+            Task { await presentLinkedAttachment(attachmentId, vm: vm) }
+            return
+        }
         // A Markdown note's preview carries the ids of Trilium's block markers, so a link lands there too.
         guard let vm = viewModel, let note = vm.note, note.type == .text || note.isMarkdown,
               !vm.isEditing, !vm.needsProtectedSession, !vm.isLoadingContent, vm.contentString != nil,
@@ -1992,6 +2251,16 @@ struct NoteDetailView: View {
             finishFloatingEditScrollSettling(vm: vm, note: note)
         }
         findControl.jump(to: target)
+    }
+
+    /// The attachment a `trilium://` link names, over its note.
+    private func presentLinkedAttachment(_ attachmentId: String, vm: NoteDetailViewModel) async {
+        guard let item = await vm.prepareAttachmentPreview(attachmentId: attachmentId),
+              let presenter = NavigationControllerFinder.topViewController() else { return }
+        let host = UIHostingController(rootView: AnyView(EmptyView()))
+        host.rootView = AnyView(AttachmentPreviewView(item: item) { [weak host] in host?.dismiss(animated: true) }.environment(appState))
+        host.modalPresentationStyle = .fullScreen
+        presenter.present(host, animated: true)
     }
 
     private func openLinkedNote(_ noteId: String) {
@@ -2069,12 +2338,23 @@ struct NoteDetailView: View {
 
     /// Writes the current read-only scroll fraction for the active open tab (same store as tab switches).
     private func persistReadScrollFractionForActiveOpenTab() {
-        guard let tabId = activeOpenTabId ?? openTabId, openTab(tabId, shows: activeNoteId) else { return }
+        guard let tabId = openTabShowingThisNote else { return }
         persistReadScrollPosition(for: tabId)
+    }
+
+    /// The open tab this note is shown in, if any.
+    private var openTabShowingThisNote: String? {
+        guard let tabId = activeOpenTabId ?? openTabId, openTab(tabId, shows: activeNoteId) else { return nil }
+        return tabId
     }
 
     private func selectOpenNoteTab(_ tab: OpenNoteTabItem) {
         guard appState.activeProfile?.id == tab.serverProfileId else { return }
+        if tab.noteId != activeNoteId, let vm = viewModel, vm.isEditing {
+            // The editor goes with its note.
+            vm.persistEditingDraftIfNeeded()
+            autosaveNow(vm: vm)
+        }
         // A tab's fixed root keeps its note: the open tab shows on the Notes tab instead of swapping in here.
         if opensNotesOnNotesTab, tab.noteId != activeNoteId {
             appState.pendingExternalOpen = .note(NoteNavItem(noteId: tab.noteId, title: tab.title, openTabId: tab.id))
@@ -2162,6 +2442,9 @@ struct NoteDetailView: View {
             }
             .onChange(of: needsProtected) { _, needs in
                 if needs == false { protectedDocumentPassword = "" }
+                if let vm = viewModel {
+                    if needs == true { closeEditorOfLockedNote(vm) } else { openEditorIfWaiting(vm) }
+                }
                 if needs == false, pendingFindQuery != nil {
                     findDeepLinkConsumed = false
                     consumeFindDeepLinkIfNeeded()
@@ -2179,11 +2462,13 @@ struct NoteDetailView: View {
                 }
             }
             .onChange(of: content) { _, _ in
+                if let vm = viewModel { openEditorIfWaiting(vm) }
                 consumeFindDeepLinkIfNeeded()
                 consumePendingNoteJumpIfNeeded()
             }
             .onChange(of: loading) { _, isLoading in
                 if isLoading == false {
+                    if let vm = viewModel { openEditorIfWaiting(vm) }
                     consumeFindDeepLinkIfNeeded()
                     consumePendingNoteJumpIfNeeded()
                 }
@@ -2196,6 +2481,7 @@ struct NoteDetailView: View {
             .onChange(of: appState.syncManager.phase) { _, phase in
                 guard phase == .done else { return }
                 guard let vm = viewModel else { return }
+                takeOutsideChange(vm)
                 Task {
                     await vm.loadChildNotes()
                     guard let n = vm.note,
@@ -2215,6 +2501,16 @@ struct NoteDetailView: View {
                     loadGeoMapPins(vm: vm, note: n)
                 }
             }
+
+        if let vm = viewModel {
+            OpenEditorListeners(
+                viewModel: vm,
+                keyboardRaised: $editorKeyboardRaised,
+                asksForTitle: $showRenameAlert,
+                onOutsideChange: { takeOutsideChange(vm) },
+                onLeavingServer: { autosaveNow(vm: vm) }
+            )
+        }
     }
 
     /// Opens the find bar and jumps to a match after the note body is available (search → note deep link).
@@ -2294,8 +2590,13 @@ struct NoteDetailView: View {
 
                     if readingClearanceShown(vm, note: note) {
                         // Under a code body that fills the screen, the clearance carries on its background.
-                        (codeBodyFillReserve(vm, note: note) == nil ? Color.clear : Color(.secondarySystemGroupedBackground))
+                        Color.clear
                             .frame(height: readingClearance)
+                            .background {
+                                if codeBodyFillReserve(vm, note: note) != nil {
+                                    CodeBodyClearance(mime: note.mime, isIconPack: note.isIconPackNote)
+                                }
+                            }
                     }
                 }
                 .background(
@@ -2463,12 +2764,17 @@ struct NoteDetailView: View {
                     AnyView(kanbanDetailView(vm, note: note))
                 } else if isGeoMapNote(note, contentString: vm.contentString, vm: vm) {
                     AnyView(geoMapDetailView(vm, note: note))
+                } else if isEventCalendar(note, vm: vm) {
+                    AnyView(eventCalendarDetailView(vm, note: note))
+                } else if note.type == .noteMap {
+                    AnyView(noteMapDetailView(vm, note: note))
                 } else if vm.isEditing && note.type == .text {
                     AnyView(
                         VStack(spacing: 0) {
                             editorStatusBanner(vm)
                             notesEditedOnDaySection(vm, compact: true)
                             richTextEditingView(vm)
+                                .id(vm.editorIdentity.opening)
                                 .frame(maxWidth: contentWidthLimit)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                         }
@@ -2480,6 +2786,7 @@ struct NoteDetailView: View {
                             editorStatusBanner(vm)
                             notesEditedOnDaySection(vm, compact: true)
                             codeEditingView(vm)
+                                .id(vm.editorIdentity.opening)
                                 .frame(maxWidth: contentWidthLimit)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                         }
@@ -2487,13 +2794,13 @@ struct NoteDetailView: View {
                         .background(Color(uiColor: .systemBackground).ignoresSafeArea(edges: [.bottom, .horizontal]))
                     )
                 } else if vm.isEditing && note.type == .mermaid {
-                    AnyView(mermaidEditingView(vm))
+                    AnyView(mermaidEditingView(vm).id(vm.editorIdentity.opening))
                 } else if vm.isEditing && note.type == .mindMap {
                     AnyView(mindMapEditingView(vm))
                 } else if vm.isEditing && note.type == .canvas {
-                    AnyView(canvasEditingView(vm))
+                    AnyView(canvasEditingView(vm).lightPaper(note.isAlwaysLight))
                 } else if vm.isEditing && note.type == .spreadsheet && horizontalSizeClass == .regular {
-                    AnyView(spreadsheetEditingView(vm))
+                    AnyView(spreadsheetEditingView(vm).lightPaper(note.isAlwaysLight))
                 } else if note.type == .llmChat {
                     AnyView(chatDetailView(vm, note: note))
                 } else if note.type == .mindMap {
@@ -2648,9 +2955,24 @@ struct NoteDetailView: View {
                     .environment(appState)
                 }
             }
-            .sheet(isPresented: $showAttributesSheet) {
-                NoteAttributesSheet(viewModel: vm, startAdding: attributesStartAdding)
-                    .environment(appState)
+            .sheet(item: $attributesSheet) { kind in
+                Group {
+                    switch kind {
+                    case .attributes: NoteAttributesSheet(viewModel: vm)
+                    case .reminders: NoteRemindersSheet(noteId: vm.noteId, title: vm.note?.title ?? "", openNote: vm)
+                    case .export:
+                        if let note = vm.note { NoteExportSheet(request: NoteExportRequest(note: note)) }
+                    case .map:
+                        NoteMapSheet(viewModel: vm) { noteId in
+                            Task { @MainActor in
+                                // After the sheet has gone, so the push isn't swallowed by its dismissal.
+                                try? await Task.sleep(for: .milliseconds(350))
+                                openLinkedNote(noteId)
+                            }
+                        }
+                    }
+                }
+                .environment(appState)
             }
             .sheet(isPresented: $showTaskStatesSettings) {
                 NavigationStack {
@@ -3213,7 +3535,8 @@ struct NoteDetailView: View {
                     attachmentsLoaded: vm.attachmentsLoaded,
                     client: vm.client,
                     viewModel: vm
-                ))
+                )
+                .lightPaper(note.isAlwaysLight))
             }
             guard let code = vm.contentString else { return AnyView(EmptyView()) }
             return AnyView(CodeNoteView(
@@ -3274,15 +3597,19 @@ struct NoteDetailView: View {
                 attachmentsLoaded: vm.attachmentsLoaded,
                 client: vm.client,
                 excalidrawJSON: vm.contentString,
-                savedPreview: vm.savedCanvasPreview
-            ))
+                savedPreview: vm.savedCanvasPreview,
+                loadPictures: { await vm.loadCanvasPictures($0) },
+                notes: canvasNotes(vm) { openLinkedNote($0) }
+            )
+            .lightPaper(note.isAlwaysLight))
         case .mindMap:
             guard let json = vm.contentString else { return AnyView(EmptyView()) }
             return AnyView(MindMapNoteView(
                 json: json,
                 imageBytes: { routeType, entityId in
                     await vm.loadImageBytes(routeType: routeType, entityId: entityId)
-                }
+                },
+                openNote: { openLinkedNote($0) }
             ))
         case .spreadsheet:
             return AnyView(SpreadsheetNoteView(
@@ -3290,7 +3617,8 @@ struct NoteDetailView: View {
                 imageBytes: { routeType, entityId in
                     await vm.loadImageBytes(routeType: routeType, entityId: entityId)
                 }
-            ))
+            )
+            .lightPaper(note.isAlwaysLight))
         case .llmChat:
             return AnyView(LlmChatNoteView(viewModel: vm, note: note, onOpenNote: { openLinkedNote($0) }))
         case .geoMap:
@@ -3310,19 +3638,29 @@ struct NoteDetailView: View {
             } else if isKanbanNote(note) {
                 return AnyView(KanbanBoardView(viewModel: vm, note: note) { openLinkedNote($0) }
                     .frame(minHeight: 420))
+            } else if collectionViewToRender(note, vm: vm) == .tasks {
+                return AnyView(TaskListView(viewModel: vm, note: note, appState: appState) { openLinkedNote($0) })
             } else if let view = collectionViewToRender(note, vm: vm) {
                 return AnyView(CollectionNoteView(viewModel: vm, note: note, view: view, findControl: findControl) {
                     openLinkedNote($0)
                 })
             } else {
                 // Calendar collections (journal calendars are routed above).
-                return AnyView(CollectionNoteLimitedSupportBanner(
-                    noteId: note.noteId,
-                    serverURL: appState.activeProfile?.normalizedBaseURL
-                ))
+                return AnyView(EventCalendarView(viewModel: vm, note: note, appState: appState) { openLinkedNote($0) }
+                    .frame(minHeight: 420))
             }
+        case .noteMap:
+            return AnyView(NoteMapView(viewModel: vm, appState: appState) { openLinkedNote($0) }.frame(minHeight: 420))
         case .search:
             return AnyView(SavedSearchNoteView(viewModel: vm, note: note) { openLinkedNote($0) })
+        case .unsupported where note.isPluginNote:
+            return AnyView(PluginNoteView(
+                note: note,
+                attachments: vm.attachments,
+                attachmentsLoaded: vm.attachmentsLoaded,
+                serverURL: appState.activeProfile?.normalizedBaseURL,
+                loadPicture: { await vm.loadImageBytes(routeType: "attachments", entityId: $0) }
+            ))
         default:
             return AnyView(UnsupportedNoteView(note: note, serverURL: appState.activeProfile?.normalizedBaseURL))
         }
@@ -3669,6 +4007,7 @@ struct NoteDetailView: View {
         ZStack(alignment: .bottomTrailing) {
             RichTextEditorView(
                 initialHTML: displayHTML,
+                contentIdentity: vm.editorIdentity,
                 onContentChanged: { html in
                     if vm.receiveEditorUpdate(html) { scheduleAutosave(vm: vm) }
                 },
@@ -3690,7 +4029,7 @@ struct NoteDetailView: View {
                     }
                 },
                 onRequestSave: { html, scrollFraction in
-                    if noteEditorAutosave {
+                    if saveKeepsEditorOpen(vm) {
                         // Like the floating save button: saves now and keeps the editor open.
                         cancelScheduledAutosave()
                         vm.autosaveRichText(freshHTML: html, userRequested: true)
@@ -3718,6 +4057,13 @@ struct NoteDetailView: View {
                         showMediaURLPrompt = true
                     case .pickInlineIcon:
                         showInlineIconPicker = true
+                    case .codeBlockMenu(let pos, let language, let text, let settings):
+                        codeBlockSheet = CodeBlockSheetRequest(pos: pos, language: language, text: text, settings: settings)
+                    case .pasteNoteLink(let nid, let target):
+                        Task { @MainActor in
+                            let title = await vm.resolveDisplayTitle(forReferencedNoteId: nid)
+                            Self.callEditorBridge(webView: editorWebView, "pasteNoteLink", arguments: [TriliumAppLink.noteHref(noteId: nid, target: target), title])
+                        }
                     case .resolveNoteTitle(let nid):
                         Task { @MainActor in
                             let t = await vm.resolveDisplayTitle(forReferencedNoteId: nid)
@@ -3763,7 +4109,13 @@ struct NoteDetailView: View {
                             )
                         }
                     case .openExternalURL(let url):
-                        UIApplication.shared.open(url)
+                        // A `trilium://` link to a note opens as the editor's own note links do.
+                        if case .note(let noteId, let target) = TriliumAppLink(url) {
+                            if let target { appState.pendingNoteJump = PendingNoteJump(noteId: noteId, target: target) }
+                            openLinkedNote(noteId)
+                        } else {
+                            ExternalLink.open(url)
+                        }
                     case .editTaskStates:
                         showTaskStatesSettings = true
                     case .renameAttachment(let attachmentId, _, let title, let pos):
@@ -3795,6 +4147,7 @@ struct NoteDetailView: View {
                 asides: TriliumServerCompatibility.supportsAsides(appState.serverAppInfo),
                 taskStates: TaskStateWebConfig.forNote(store: appState.taskStates, isMarkdown: false),
                 landscapeTyping: isLandscapeTyping,
+                offersHideKeyboard: editorOffersHideKeyboard(vm),
                 onHoldsKeyboardChanged: { holds in
                     withAnimation(.easeInOut(duration: 0.25)) { richTextEditorHoldsKeyboard = holds }
                 }
@@ -3802,6 +4155,14 @@ struct NoteDetailView: View {
             // Fill remaining height so the WKWebView isn’t vertically compressed in a way that clips
             // the HTML toolbar when the keyboard steals space (minHeight: 400 overflowed the layout).
             .frame(maxWidth: .infinity, minHeight: 200, maxHeight: .infinity)
+            .sheet(item: $codeBlockSheet) { request in
+                CodeBlockSettingsSheet(
+                    request: request,
+                    supportsDisplaySettings: appState.serverIsV0109,
+                    onLanguage: { Self.callEditorBridge(webView: editorWebView, "setCodeBlockLanguage", arguments: [request.pos, $0]) },
+                    onSettings: { Self.callEditorBridge(webView: editorWebView, "setCodeBlockSettings", arguments: [request.pos, $0.editorValues]) }
+                )
+            }
 
             if showEditorSaveCancelChip && !editorTableToolsVisible && showsEditorSaveButton(vm) {
                 editorSaveChip(vm: vm)
@@ -3948,7 +4309,8 @@ struct NoteDetailView: View {
                 editableContent: $vm.editableContent,
                 onSave: { saveFromSaveButton(vm: vm) },
                 isSaving: vm.isSaving,
-                showsSaveButton: showsEditorSaveButton(vm)
+                showsSaveButton: showsEditorSaveButton(vm),
+                offersHideKeyboard: editorOffersHideKeyboard(vm)
             )
         }
         .animation(Self.editorSaveButtonAnimation, value: showsEditorSaveButton(vm))
@@ -3970,10 +4332,20 @@ struct NoteDetailView: View {
                     vm.noteEditorChanged()
                     scheduleAutosave(vm: vm)
                 },
-                currentJSON: { vm.editableContent }
+                currentJSON: { vm.editableContent },
+                loadPictures: { await vm.loadCanvasPictures($0) },
+                notes: canvasNotes(vm) { openNoteFromCanvasEditor($0, vm: vm) }
             )
+            .id(vm.editorIdentity)
+            .modifier(CanvasEditorSheets(
+                bridge: canvasEditorBridge,
+                library: canvasEditorBridge.library,
+                noteId: vm.noteId,
+                picture: { await vm.canvasPicture(ofNote: $0) }
+            ))
             .onAppear {
                 canvasHasUnsavedChanges = false
+                canvasEditorBridge.library.connect(noteId: vm.noteId) { [weak vm] in vm?.isOnline == true ? vm?.client : nil }
             }
 
             if showsEditorSaveButton(vm) {
@@ -3987,6 +4359,25 @@ struct NoteDetailView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(uiColor: .trinoteCanvasBackground).ignoresSafeArea(edges: [.bottom, .horizontal]))
         .animation(Self.editorSaveButtonAnimation, value: showsEditorSaveButton(vm))
+    }
+
+    private func canvasNotes(_ vm: NoteDetailViewModel, openNote: @escaping (String) -> Void) -> CanvasNotes {
+        CanvasNotes(
+            cards: { await vm.canvasNoteCards($0) },
+            imageBytes: { await vm.loadImageBytes(routeType: $0, entityId: $1) },
+            openNote: openNote
+        )
+    }
+
+    /// The editor stays open under the note. What is drawn so far is taken over first, as only its page has it.
+    private func openNoteFromCanvasEditor(_ noteId: String, vm: NoteDetailViewModel) {
+        guard noteId != vm.noteId else { return }
+        canvasEditorBridge.getSceneData { json, _ in
+            DispatchQueue.main.async {
+                if canvasHasUnsavedChanges, NoteEditorSaving.isUsableCanvasJSON(json) { vm.editableContent = json }
+                openLinkedNote(noteId)
+            }
+        }
     }
 
     @ViewBuilder
@@ -4041,7 +4432,7 @@ struct NoteDetailView: View {
             SpreadsheetEditorWithCellBar(
                 initialJSON: vm.editableContent,
                 bridge: spreadsheetEditorBridge,
-                colorScheme: colorScheme,
+                colorScheme: vm.note?.isAlwaysLight == true ? .light : colorScheme,
                 imageBytes: { routeType, entityId in
                     await vm.loadImageBytes(routeType: routeType, entityId: entityId)
                 },
@@ -4052,6 +4443,7 @@ struct NoteDetailView: View {
                 },
                 currentJSON: { vm.editableContent }
             )
+            .id(vm.editorIdentity)
             .onAppear {
                 spreadsheetHasUnsavedChanges = false
             }
@@ -4144,7 +4536,7 @@ struct NoteDetailView: View {
             SpreadsheetEditorWithCellBar(
                 initialJSON: vm.editableContent,
                 bridge: spreadsheetEditorBridge,
-                colorScheme: colorScheme,
+                colorScheme: vm.note?.isAlwaysLight == true ? .light : colorScheme,
                 imageBytes: { routeType, entityId in
                     await vm.loadImageBytes(routeType: routeType, entityId: entityId)
                 },
@@ -4155,6 +4547,8 @@ struct NoteDetailView: View {
                 },
                 currentJSON: { vm.editableContent }
             )
+            .id(vm.editorIdentity)
+            .lightPaper(vm.note?.isAlwaysLight == true)
             .navigationTitle(vm.note?.uiTitle(forProtectedSessionActive: appState.protectedSessionActive) ?? "")
             .navigationBarTitleDisplayMode(.inline)
             .cancelEditingConfirmation(isPresented: $showSpreadsheetCancelEditingConfirm) {
@@ -4223,7 +4617,8 @@ struct NoteDetailView: View {
                         json: json,
                         imageBytes: { routeType, entityId in
                             await vm.loadImageBytes(routeType: routeType, entityId: entityId)
-                        }
+                        },
+                        openNote: { openLinkedNote($0) }
                     )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let json = vm.contentString {
@@ -4286,6 +4681,7 @@ struct NoteDetailView: View {
     private func mindMapEditingView(_ vm: NoteDetailViewModel) -> some View {
         ZStack(alignment: .bottomTrailing) {
             MindMapEditorView(
+                noteId: vm.noteId,
                 initialJSON: vm.editableContent,
                 bridge: mindMapEditorBridge,
                 onMapChanged: {
@@ -4296,8 +4692,11 @@ struct NoteDetailView: View {
                 imageBytes: { routeType, entityId in
                     await vm.loadImageBytes(routeType: routeType, entityId: entityId)
                 },
-                currentJSON: { vm.editableContent }
+                currentJSON: { vm.editableContent },
+                openNote: { openNoteFromMindMapEditor($0, vm: vm) },
+                noteTitle: { await vm.noteTitle($0) }
             )
+            .id(vm.editorIdentity)
             .onAppear {
                 mindMapHasUnsavedChanges = false
             }
@@ -4312,6 +4711,17 @@ struct NoteDetailView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .animation(Self.editorSaveButtonAnimation, value: showsEditorSaveButton(vm))
+    }
+
+    /// As `openNoteFromCanvasEditor`: the editor stays open under the note.
+    private func openNoteFromMindMapEditor(_ noteId: String, vm: NoteDetailViewModel) {
+        guard noteId != vm.noteId else { return }
+        mindMapEditorBridge.getMapData { json in
+            DispatchQueue.main.async {
+                if mindMapHasUnsavedChanges, NoteEditorSaving.isUsableMindMapJSON(json) { vm.editableContent = json }
+                openLinkedNote(noteId)
+            }
+        }
     }
 
     @ViewBuilder
@@ -4389,7 +4799,7 @@ struct NoteDetailView: View {
         }
         let view = NoteTypeChange.currentView(for: note)
         switch view {
-        case .grid, .list, .table, .dashboard: return view
+        case .grid, .list, .table, .dashboard, .tasks: return view
         case .calendar, .geoMap, .board, .presentation: return nil
         }
     }
@@ -4423,6 +4833,40 @@ struct NoteDetailView: View {
             titleSection(vm, note: note)
             Divider()
             KanbanBoardView(viewModel: vm, note: note) { openLinkedNote($0) }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - Event calendar
+
+    /// A collection shown as a calendar. The journal has a calendar of its own.
+    private func isEventCalendar(_ note: NoteItem, vm: NoteDetailViewModel) -> Bool {
+        (note.type == .book || note.type == .collection) && !note.isCalendarRoot
+            && collectionViewToRender(note, vm: vm) == nil && NoteTypeChange.currentView(for: note) == .calendar
+    }
+
+    private func eventCalendarDetailView(_ vm: NoteDetailViewModel, note: NoteItem) -> some View {
+        VStack(spacing: 0) {
+            editorStatusBanner(vm)
+            breadcrumbsBar(vm)
+            titleSection(vm, note: note)
+            Divider()
+            EventCalendarView(viewModel: vm, note: note, appState: appState) { openLinkedNote($0) }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - Note map
+
+    private func noteMapDetailView(_ vm: NoteDetailViewModel, note: NoteItem) -> some View {
+        VStack(spacing: 0) {
+            editorStatusBanner(vm)
+            breadcrumbsBar(vm)
+            titleSection(vm, note: note)
+            Divider()
+            NoteMapView(viewModel: vm, appState: appState) { openLinkedNote($0) }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -4788,6 +5232,10 @@ struct NoteDetailView: View {
                                     handleGeoMapRemoveTrack(vm: vm, noteId: selection.noteId, mapParentNote: mapParentNote)
                                 }
                             },
+                            isArchived: vm.isCachedNoteArchived(selection.noteId),
+                            onSetArchived: vm.client != nil && vm.isOnline
+                                ? { handleGeoMapSetArchived($0, vm: vm, noteId: selection.noteId) }
+                                : nil,
                             onNoteLinkTapped: { openLinkedNote($0) },
                             onFocusMark: { focus in
                                 geoMapFocusedMarkId = focus.markId
@@ -5184,6 +5632,22 @@ struct NoteDetailView: View {
         }
     }
 
+    /// Archives a place or takes it back; a map without `#includeArchived` then leaves it out.
+    private func handleGeoMapSetArchived(_ isArchived: Bool, vm: NoteDetailViewModel, noteId: String) {
+        Task {
+            let ok = isArchived
+                ? await vm.setNoteLabel(noteId: noteId, name: NoteArchiving.labelName, value: "")
+                : await vm.removeNoteLabel(noteId: noteId, name: NoteArchiving.labelName)
+            guard ok, let mapNote = vm.note else { return }
+            if isArchived, !mapNote.isLabelTruthy("includeArchived") {
+                if geoMapSelection?.noteId == noteId { clearGeoMapSelection() }
+                geoMapPins.removeAll { $0.noteId == noteId }
+                geoMapEditorBridge.removePin(noteId: noteId)
+            }
+            loadGeoMapData(vm: vm, note: mapNote, force: true)
+        }
+    }
+
     private func handleGeoMapRemovePin(vm: NoteDetailViewModel, noteId: String) {
         // Issue #44: a protected pin or track may need protected notes unlocked first.
         ProtectedDeleteGuard.requestDelete(noteIds: [noteId], appState: appState, request: $protectedDeleteRequest) {
@@ -5388,9 +5852,9 @@ struct NoteDetailView: View {
                     .zIndex(2)
             }
 
-            // The top bar (Back, ⋯) is hidden while typing sideways; lowering the keyboard brings it back. Code notes
-            // have Hide Keyboard on their keyboard bar.
-            if isLandscapeTyping && isMarkdown {
+            // What typing hides (the top bar sideways, the tab bar) is back once the keyboard is down. Code notes have
+            // Hide Keyboard on their keyboard bar.
+            if isMarkdown && editorOffersHideKeyboard(vm) {
                 HideKeyboardButton { codeEditorFocused = false }
                     .padding(.trailing, 16)
                     .padding(.bottom, 10)
@@ -5444,7 +5908,8 @@ struct NoteDetailView: View {
                     NoteDetailFloatingChipLayout.scrollClearance(findBarPresented: false, editing: true),
                     for: .scrollContent
                 )
-                .background(Color(.secondarySystemGroupedBackground).ignoresSafeArea(edges: .bottom))
+                .modifier(CodeThemeForeground())
+                .background(CodeThemeBackground().ignoresSafeArea(edges: .bottom))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if vm.editableContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -5599,8 +6064,7 @@ struct NoteDetailView: View {
                 Spacer()
                 if !vm.needsProtectedSession {
                     Button(String(localized: "Edit", comment: "Note details: open the Attributes sheet")) {
-                        attributesStartAdding = nil
-                        showAttributesSheet = true
+                        attributesSheet = .attributes
                     }
                     .font(.caption)
                     .buttonStyle(.borderless)
@@ -5643,6 +6107,7 @@ struct NoteDetailView: View {
     /// The type as shown elsewhere, or the server's own name for a type this app doesn't know (such as `llmChat`).
     private func metadataTypeName(_ note: NoteItem) -> String {
         if let raw = note.serverTypeName, NoteType(rawValue: raw) == nil {
+            if note.isPluginNote, let kind = PluginNotes.kind(mime: note.mime) { return kind.title }
             return raw
         }
         return note.uiNoteTypeDisplayName
@@ -5671,6 +6136,8 @@ struct NoteDetailView: View {
                 }
                 .disabled(!appState.aiAvailability.canSend)
                 .accessibilityLabel(String(localized: "Chat with AI…", comment: "Note overflow menu: open an AI chat about this note that can edit it"))
+            } else if vm.isEditing, note.type == .canvas {
+                CanvasInsertMenu(bridge: canvasEditorBridge)
             }
 
             Button {
@@ -5807,7 +6274,9 @@ struct NoteDetailView: View {
             ContentUnavailableView(
                 String(localized: "Contents Show While Reading", comment: "iPad table of contents while editing"),
                 systemImage: "list.bullet.indent",
-                description: Text(String(localized: "Save or cancel your edit to see this note's headings.", comment: "iPad table of contents while editing"))
+                description: Text(editorIsNoteScreen(vm)
+                    ? String(localized: "Tap Reading View at the top to see this note's headings.", comment: "iPad table of contents while a note is open in the editor it opens in")
+                    : String(localized: "Save or cancel your edit to see this note's headings.", comment: "iPad table of contents while editing"))
             )
         } else if tocHeadings.isEmpty {
             ContentUnavailableView(
@@ -5858,10 +6327,23 @@ struct NoteDetailView: View {
 
     @ViewBuilder
     private func noteOverflowActionButtons(vm: NoteDetailViewModel, note: NoteItem) -> some View {
+        if editorIsNoteScreen(vm) {
+            Button {
+                dismissNoteOverflow()
+                leaveEditor(vm: vm, to: .readingView)
+            } label: {
+                noteOverflowLabel(OpenInEditor.readingViewTitle, systemImage: OpenInEditor.readingViewSystemImage)
+            }
+            .buttonStyle(.plain)
+            .disabled(isLeavingEditor || leaveEditorAfterMediaUpload != nil)
+        }
+
         if note.isContentEditable {
             Button {
                 dismissNoteOverflow()
-                if vm.isEditing {
+                if editorIsNoteScreen(vm) {
+                    saveFromSaveButton(vm: vm)
+                } else if vm.isEditing {
                     saveEditedContent(vm: vm, note: note)
                 } else {
                     vm.startEditing()
@@ -5886,10 +6368,14 @@ struct NoteDetailView: View {
                 }
             }
             .buttonStyle(.plain)
-            .disabled(vm.needsProtectedSession || (vm.isEditing && vm.isSaving))
+            .disabled(
+                vm.needsProtectedSession || (vm.isEditing && vm.isSaving)
+                    || (editorIsNoteScreen(vm) && vm.autosaveStatus != .edited)
+            )
         }
 
-        if vm.isEditing {
+        // In an editor that is the note's screen there's only something to cancel once the note was changed.
+        if vm.isEditing, !editorIsNoteScreen(vm) || vm.autosaveStatus == .edited || vm.cancelEditingNeedsConfirmation {
             Button {
                 // After the menu closes: Cancel may ask first (Autosave already saved part of the edit).
                 dismissNoteOverflowThen { cancelNoteEditing(vm: vm, note: note) }
@@ -5900,7 +6386,9 @@ struct NoteDetailView: View {
                 )
             }
             .buttonStyle(.plain)
-        } else {
+        }
+
+        if !vm.isEditing || editorIsNoteScreen(vm) {
             Button {
                 recordToolbarQuickAction(.newChild)
                 dismissNoteOverflowThen { vm.showCreateChild = true }
@@ -5941,9 +6429,14 @@ struct NoteDetailView: View {
         }
 
         Button {
-            dismissNoteOverflow()
             vm.editedTitle = note.title
-            vm.editingTitle = true
+            if vm.isEditing {
+                // The title's field is in the reading view.
+                dismissNoteOverflowThen { showRenameAlert = true }
+            } else {
+                dismissNoteOverflow()
+                vm.editingTitle = true
+            }
         } label: {
             noteOverflowLabel(String(localized: "Rename", comment: "Note overflow menu"), systemImage: "pencil")
         }
@@ -6086,12 +6579,58 @@ struct NoteDetailView: View {
             }
         }
 
+        if appState.supportsNotifications, !vm.needsProtectedSession, SubtreeProtection.canChange(noteId: vm.noteId) {
+            Button {
+                dismissNoteOverflowThen { attributesSheet = .reminders }
+            } label: {
+                noteOverflowLabel(
+                    String(localized: "Set Reminder…", comment: "Note menu: add or change the note's reminders (Trilium's wording)"),
+                    systemImage: "alarm"
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(vm.isEditing || !canEditOnServer(vm))
+        }
+
+        if appState.serverIsV0109, AlwaysLight.applies(to: note), !vm.needsProtectedSession {
+            Button {
+                dismissNoteOverflow()
+                Task { await vm.setBooleanLabel(AlwaysLight.labelName, !note.isAlwaysLight) }
+            } label: {
+                HStack {
+                    noteOverflowLabel(AlwaysLight.title, systemImage: "sun.max")
+                    if note.isAlwaysLight {
+                        Image(systemName: "checkmark").foregroundStyle(.secondary).padding(.trailing, 20)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(!canEditOnServer(vm))
+            .accessibilityAddTraits(note.isAlwaysLight ? .isSelected : [])
+        }
+
+        if opensNotesInEditor, hasEditorAndReadingView(vm, note: note), !vm.needsProtectedSession {
+            let opens = opensInEditor(vm)
+            Button {
+                dismissNoteOverflow()
+                setOpensInEditor(!opens, note: note)
+            } label: {
+                HStack {
+                    noteOverflowLabel(OpenInEditor.alwaysOpenTitle, systemImage: "square.and.pencil")
+                    if opens {
+                        Image(systemName: "checkmark").foregroundStyle(.secondary).padding(.trailing, 20)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(opens ? .isSelected : [])
+        }
+
         // Shown offline too: the sheet lists the attributes read-only until there's a connection.
         if !vm.needsProtectedSession {
             Button {
                 dismissNoteOverflowThen {
-                    attributesStartAdding = nil
-                    showAttributesSheet = true
+                    attributesSheet = .attributes
                 }
             } label: {
                 noteOverflowLabel(
@@ -6139,7 +6678,7 @@ struct NoteDetailView: View {
         }
 
         // iPad keeps this in the inspector.
-        if !usesNoteInspector, !vm.isEditing, note.type == .text || note.type == .markdown {
+        if !usesNoteInspector, !vm.isEditing, note.type == .text || note.type == .markdown, findControl.hasHeadings {
             Button {
                 dismissNoteOverflowThen { showTableOfContents = true }
             } label: {
@@ -6153,7 +6692,31 @@ struct NoteDetailView: View {
             Divider().padding(.leading, 20)
         }
 
-        if note.type == .spreadsheet, TriliumServerCompatibility.supportsSpreadsheetXlsxExport(appState.serverAppInfo) {
+        // A note map is the map already.
+        if !vm.isEditing, !vm.needsProtectedSession, note.type != .noteMap, !note.noteId.isOfflineLocalNoteId {
+            Button {
+                dismissNoteOverflowThen { attributesSheet = .map }
+            } label: {
+                noteOverflowLabel(
+                    String(localized: "Note Map", comment: "Note menu item and screen title: a picture of the notes around a note"),
+                    systemImage: "point.3.connected.trianglepath.dotted"
+                )
+            }
+            .buttonStyle(.plain)
+        }
+
+        if showsImportExport, !vm.isEditing, !vm.needsProtectedSession,
+           !NoteExportFormat.formats(for: note, serverInfo: appState.serverAppInfo).isEmpty {
+            Button {
+                dismissNoteOverflowThen { attributesSheet = .export }
+            } label: {
+                noteOverflowLabel(NoteExportFormat.menuTitle, systemImage: NoteExportFormat.menuSystemImage)
+            }
+            .buttonStyle(.plain)
+        }
+
+        // The Export sheet has Excel too, but it can be off; this one also saves the open sheet first.
+        if note.type == .spreadsheet, vm.isEditing || !showsImportExport, TriliumServerCompatibility.supportsSpreadsheetXlsxExport(appState.serverAppInfo) {
             Button {
                 dismissNoteOverflowThen { exportSpreadsheetToXlsx(vm: vm) }
             } label: {
@@ -6277,6 +6840,16 @@ struct NoteDetailView: View {
             }
         }
 
+        if let link = TriliumAppLink.link(toNote: note.noteId) {
+            Button {
+                UIPasteboard.general.string = link
+                dismissNoteOverflow()
+            } label: {
+                noteOverflowLabel(TriliumAppLink.copyTitle, systemImage: "link")
+            }
+            .buttonStyle(.plain)
+        }
+
         if appState.activeProfile != nil {
             Button {
                 recordToolbarQuickAction(.favorite)
@@ -6326,7 +6899,9 @@ struct NoteDetailView: View {
                 }
             }
         } label: {
+            // The plain style leaves the destructive role's red out.
             noteOverflowLabel(String(localized: "Delete Note", comment: "Note overflow"), systemImage: "trash")
+                .foregroundStyle(.red)
         }
         .buttonStyle(.plain)
     }
@@ -6415,7 +6990,9 @@ struct NoteDetailView: View {
         // Legacy "edit" / "rename" raw values no longer match a case → falls back to .noteDetails.
         let preferred = NoteDetailToolbarQuickAction(rawValue: lastToolbarQuickActionRaw) ?? .noteDetails
         let candidates: [NoteDetailToolbarQuickAction]
-        if vm.isEditing {
+        if editorIsNoteScreen(vm) {
+            candidates = [.readingView]
+        } else if vm.isEditing {
             // Same slot as “New Child” in the menu: prefer cancel while editing.
             candidates = [.cancelEditing] + toolbarQuickActionCandidates(preferred: preferred).filter { $0 != .cancelEditing }
         } else {
@@ -6430,6 +7007,7 @@ struct NoteDetailView: View {
     private func isToolbarQuickActionAvailable(_ action: NoteDetailToolbarQuickAction, vm: NoteDetailViewModel, note: NoteItem) -> Bool {
         switch action {
         case .cancelEditing: return vm.isEditing
+        case .readingView: return editorIsNoteScreen(vm)
         case .newChild: return !vm.isEditing
         case .noteDetails: return true
         case .duplicate: return !note.isProtected || appState.protectedSessionActive
@@ -6442,6 +7020,7 @@ struct NoteDetailView: View {
     private func isToolbarQuickActionDisabled(_ action: NoteDetailToolbarQuickAction, vm: NoteDetailViewModel) -> Bool {
         switch action {
         case .duplicate: return vm.isSaving
+        case .readingView: return isLeavingEditor || leaveEditorAfterMediaUpload != nil
         default: return false
         }
     }
@@ -6450,6 +7029,8 @@ struct NoteDetailView: View {
         switch action {
         case .cancelEditing:
             cancelNoteEditing(vm: vm, note: note)
+        case .readingView:
+            leaveEditor(vm: vm, to: .readingView)
         case .newChild:
             vm.showCreateChild = true
         case .noteDetails:
@@ -6475,6 +7056,8 @@ struct NoteDetailView: View {
         case .cancelEditing:
             Image(systemName: "xmark")
                 .font(.system(size: 16, weight: .semibold))
+        case .readingView:
+            Image(systemName: OpenInEditor.readingViewSystemImage)
         case .newChild:
             Image(systemName: "plus")
         case .noteDetails:
@@ -6494,6 +7077,8 @@ struct NoteDetailView: View {
         switch action {
         case .cancelEditing:
             return String(localized: "Cancel editing", comment: "Toolbar quick action while editing note")
+        case .readingView:
+            return OpenInEditor.readingViewTitle
         case .newChild:
             return String(localized: "New child note", comment: "Toolbar repeat last action")
         case .noteDetails:
@@ -6567,6 +7152,8 @@ struct NewNoteTypePicker: View {
     var supportsAIChat: Bool = false
     /// Trilium 0.106+: the Dashboard collection view.
     var supportsDashboard: Bool = false
+    /// Trilium 0.109+: the Task List collection view.
+    var supportsTasks: Bool = false
     /// Trilium 0.108+: handwriting notes.
     var supportsHandwriting: Bool = false
     /// When `false`, the picker stays on Text and cannot be changed (share-import flow).
@@ -6585,6 +7172,7 @@ struct NewNoteTypePicker: View {
                     }
                     typeRow(.mermaid)
                     typeRow(.mindMap)
+                    typeRow(.noteMap)
                     if supportsSpreadsheet {
                         typeRow(.spreadsheet)
                     }
@@ -6603,7 +7191,7 @@ struct NewNoteTypePicker: View {
                 .pickerStyle(.inline)
                 Menu {
                     Picker(String(localized: "Collection", comment: "Note type"), selection: $selection) {
-                        ForEach(NewNoteKind.collectionViews(supportsDashboard: supportsDashboard)) { view in
+                        ForEach(NewNoteKind.collectionViews(supportsDashboard: supportsDashboard, supportsTasks: supportsTasks)) { view in
                             Text(view.title).tag(NewNoteKind.collection(view))
                         }
                     }
@@ -6645,6 +7233,11 @@ struct NewNoteTypePicker: View {
         }
         .onChange(of: supportsDashboard) { _, supported in
             if !supported, selection == .collection(.dashboard) {
+                selection = .text
+            }
+        }
+        .onChange(of: supportsTasks) { _, supported in
+            if !supported, selection == .collection(.tasks) {
                 selection = .text
             }
         }
@@ -6701,6 +7294,7 @@ struct CreateChildNoteSheet: View {
                         supportsPresentation: supportsPresentationNoteType,
                         supportsAIChat: appState.showsAIEntryPoints,
                         supportsDashboard: TriliumServerCompatibility.supportsDashboardView(appState.serverAppInfo),
+                        supportsTasks: TriliumServerCompatibility.usesV0109(appState.serverAppInfo),
                         supportsHandwriting: TriliumServerCompatibility.supportsHandwriting(appState.serverAppInfo)
                     )
                     if viewModel.newNoteKind == .type(.code) {

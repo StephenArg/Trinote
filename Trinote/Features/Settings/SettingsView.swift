@@ -34,6 +34,7 @@ struct SettingsView: View {
     /// When true, Image–Code insert tools sit in a top bar below the nav header instead of the bottom formatting toolbar.
     @AppStorage("noteEditorInsertToolsAtTop") private var noteEditorInsertToolsAtTop: Bool = true
     @AppStorage(NoteEditorSaving.autosaveKey) private var noteEditorAutosave = false
+    @AppStorage(OpenInEditor.enabledKey) private var opensNotesInEditor = OpenInEditor.enabledDefault
     @AppStorage(NoteEditorSaving.autosaveDelayKey) private var noteEditorAutosaveDelay = NoteEditorSaving.defaultAutosaveDelay
     @AppStorage(NoteEditorSaving.hideSaveButtonKey) private var noteEditorHideSaveButton = false
     @AppStorage(NoteEditorSaving.backButtonSavesKey) private var noteEditorBackButtonSaves = false
@@ -91,6 +92,8 @@ struct SettingsView: View {
                 appearanceSection
                 treeViewSection
                 noteEditorSection
+                OpenInEditorSettingsSection()
+                ImportExportSettingsSection()
                 detectedDataSection
             case .account:
                 securitySection
@@ -105,6 +108,8 @@ struct SettingsView: View {
                 cacheSection
                 aboutSection
             }
+            // At the end of every category, so it's found from whichever one is open.
+            SupportSettingsSections()
         }
         .listStyle(.insetGrouped)
         .contentMargins(.top, 0, for: .scrollContent)
@@ -229,6 +234,12 @@ struct SettingsView: View {
                     ColorPicker("", selection: darkTextColorBinding)
                         .labelsHidden()
                 }
+            }
+
+            NavigationLink {
+                CodeThemeSettingsView()
+            } label: {
+                Text(String(localized: "Code Theme", comment: "Settings: colours of code notes and code blocks"))
             }
 
             Button(String(localized: "Reset Colors to Default…", comment: "Settings button")) {
@@ -549,6 +560,12 @@ struct SettingsView: View {
                     localized: "Autosave saves your changes a few seconds after you stop typing, and when you leave the note, without closing the editor.",
                     comment: "Settings footer: Autosave"
                 ))
+                if opensNotesInEditor, !noteEditorAutosave {
+                    Text(String(
+                        localized: "Open Notes in the Editor is on: notes that open in the editor are saved when you leave them, even while Autosave is off.",
+                        comment: "Settings footer: Autosave, while Open Notes in the Editor is on"
+                    ))
+                }
                 if noteEditorAutosave {
                     Text(String(
                         localized: "Hide Save Button removes the floating save button. To close the editor, use Save in the ⋯ menu or tap Back.",
@@ -906,16 +923,10 @@ struct SettingsView: View {
             Text(String(localized: "Instances", comment: "Settings section: multiple servers"))
         } footer: {
             if serverProfiles.count >= PersistenceManager.maxServerProfiles {
-                Text(
-                    String(
-                        format: String(
-                            localized: "You can sign in to at most %lld instances. Sign out from one to add another.",
-                            comment: "Settings footer when instance limit reached; %lld is max count"
-                        ),
-                        locale: .current,
-                        Int64(PersistenceManager.maxServerProfiles)
-                    )
-                )
+                Text(String(
+                    localized: "You can sign in to at most \(PersistenceManager.maxServerProfiles) instances. Sign out from one to add another.",
+                    comment: "Settings footer when instance limit reached; %lld is max count"
+                ))
             }
         }
         .alert(
@@ -978,7 +989,9 @@ struct SettingsView: View {
                 Spacer()
                 Text(
                     appState.hasNetwork
-                        ? String(localized: "Online (\(appState.networkMonitor.connectionType.rawValue))", comment: "Network status with type")
+                        ? appState.networkMonitor.connectionType.title.map {
+                            String(localized: "Online (\($0))", comment: "Network status with type")
+                        } ?? String(localized: "Online", comment: "Network status")
                         : String(localized: "Offline", comment: "Network status")
                 )
                     .foregroundStyle(appState.hasNetwork ? .green : .red)
@@ -1487,6 +1500,8 @@ struct SettingsView: View {
         useCustomTextColor = false
         customLightTextColor = "#1c1c1e"
         customDarkTextColor = "#aaaaaa"
+        UserDefaults.standard.removeObject(forKey: CodeDisplaySettings.lightThemeKey)
+        UserDefaults.standard.removeObject(forKey: CodeDisplaySettings.darkThemeKey)
         useCustomTreeColors = false
         useTriliumNoteColors = true
         resetCustomTreeColorsToDefaults()

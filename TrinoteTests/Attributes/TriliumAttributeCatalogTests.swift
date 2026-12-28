@@ -41,6 +41,27 @@ final class TriliumAttributeCatalogTests: XCTestCase {
         XCTAssertEqual(other.help(.label, "a"), "A in English")
     }
 
+    /// The two Chinese scripts have explanations of their own.
+    func testChineseExplanationsFollowTheScript() throws {
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "TriliumAttributeCatalog", withExtension: "json"))
+        let data = try Data(contentsOf: url)
+        let help = try ["zh-Hans", "zh-Hant", "en"].map {
+            try XCTUnwrap(TriliumAttributeCatalog(data: data, languages: [$0]).help(.label, "archived"))
+        }
+        XCTAssertEqual(Set(help).count, 3)
+    }
+
+    /// Names that came with Trilium v0.109.
+    func testTaskAndReminderLabelsAreBuiltIn() {
+        let catalog = TriliumAttributeCatalog.shared
+        XCTAssertEqual(catalog.builtin(.label, "dueDate")?.valueType, .date)
+        XCTAssertEqual(catalog.builtin(.label, "taskCompletedDate")?.valueType, .datetime)
+        XCTAssertEqual(catalog.builtin(.label, "alwaysLight")?.valueType, .boolean)
+        XCTAssertEqual(catalog.builtin(.label, "viewType")?.selectOptions.contains("tasks"), true)
+        XCTAssertNotNil(catalog.builtin(.label, "due"))
+        XCTAssertNotNil(catalog.builtin(.label, "reminder"))
+    }
+
     func testSuggestionsPutPrefixMatchesFirstAndSkipAutoLinks() {
         let catalog = TriliumAttributeCatalog.shared
         let sorted = catalog.suggestions(.label, matching: "sort").map(\.name)

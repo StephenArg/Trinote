@@ -26,6 +26,10 @@ enum RichTextEditorBridgeRequest: Equatable {
     /// An aside's ⋯ button. `position` is its `data-position` ('' for centred), `color` its background colour
     /// ('' for none), `rect` the button in the web view.
     case asideMenu(pos: Int, position: String, color: String, rect: CGRect)
+    /// A code block's button. `language` is its code block language ('' when it has none), `text` its code.
+    case codeBlockMenu(pos: Int, language: String, text: String, settings: CodeBlockSettings)
+    /// A `trilium://notes/…` link was pasted: answered with `pasteNoteLink`, once the note's title is known.
+    case pasteNoteLink(noteId: String, target: NoteJumpTarget?)
     /// Its blocks couldn't be opened, after the user turned on Editable.
     case excerptLoadFailed
     /// A link to a note (or to blocks of it) is to become an embed again; answered with `convertNoteLinkToEmbed`.
@@ -61,6 +65,8 @@ struct EditorAttachmentInsert: Equatable, Sendable {
 
 struct RichTextEditorView: UIViewRepresentable {
     let initialHTML: String
+    /// A new value makes the open editor start again from `initialHTML` (another version of the note).
+    var contentIdentity: NoteDetailViewModel.EditorIdentity?
     var onContentChanged: ((String) -> Void)?
     var onPickImage: (() -> Void)?
     /// `#editor-container` scroll metrics: `scrollTop` increases when scrolling down; `verticallyScrollable` is false when the body fits without scrolling.
@@ -105,13 +111,25 @@ struct RichTextEditorView: UIViewRepresentable {
     var taskStates: TaskStateWebConfig = .plain
     /// iPhone sideways with the on-screen keyboard up: one toolbar row with a Hide Keyboard button at its end.
     var landscapeTyping: Bool = false
+    /// The same button upright, where the tab bar comes back once the keyboard is down.
+    var offersHideKeyboard: Bool = false
     /// The on-screen keyboard came up for this editor (`true`) or went down or moved elsewhere (`false`). A hardware
     /// keyboard's shortcut bar doesn't count.
     var onHoldsKeyboardChanged: ((Bool) -> Void)?
 
+    @AppStorage(CodeDisplaySettings.optionsKey) private var codeBlockOptions = ""
+    @AppStorage(CodeDisplaySettings.lightThemeKey) private var codeThemeLight = CodeTheme.defaultLightID
+    @AppStorage(CodeDisplaySettings.darkThemeKey) private var codeThemeDark = CodeTheme.defaultDarkID
+
+    /// How code blocks are drawn: Trilium's options and this device's themes.
+    private var codeDisplay: CodeDisplayConfig {
+        CodeDisplaySettings.config(optionsText: codeBlockOptions, lightTheme: codeThemeLight, darkTheme: codeThemeDark)
+    }
+
     func makeCoordinator() -> Coordinator {
         Coordinator(
             initialHTML: initialHTML,
+            contentIdentity: contentIdentity,
             onContentChanged: onContentChanged,
             onPickImage: onPickImage,
             onEditorScroll: onEditorScroll,
@@ -125,7 +143,8 @@ struct RichTextEditorView: UIViewRepresentable {
             onContentLoaded: onContentLoaded,
             hidesSaveButton: hidesSaveButton,
             linkPreviews: linkPreviews,
-            taskStates: taskStates
+            taskStates: taskStates,
+            codeDisplay: codeDisplay
         )
     }
 
@@ -143,6 +162,7 @@ struct RichTextEditorView: UIViewRepresentable {
         contentController.add(coordinator, name: "debugLog")
         contentController.add(coordinator, name: "pasteImageRequest")
         contentController.add(coordinator, name: "insertToolsAtTopChanged")
+        contentController.addUserScript(PageTexts.editorScript)
 
         let config = WKWebViewConfiguration()
         config.userContentController = contentController
@@ -217,8 +237,11 @@ struct RichTextEditorView: UIViewRepresentable {
         coordinator.syncContentBlocks(contentBlocks)
         coordinator.syncAsides(asides)
         coordinator.syncTaskStates(taskStates)
+        coordinator.syncCodeDisplay(codeDisplay)
         coordinator.onHoldsKeyboardChanged = onHoldsKeyboardChanged
         coordinator.syncLandscapeTyping(landscapeTyping)
+        coordinator.syncOffersHideKeyboard(offersHideKeyboard)
+        coordinator.syncContent(initialHTML, identity: contentIdentity)
         Self.applyEditorSurfaceColors(to: webView)
 
         let sv = webView.scrollView
@@ -314,7 +337,8 @@ struct RichTextEditorView: UIViewRepresentable {
         var onPasteFile: ((Data, String, String) -> Void)?
         var onInsertToolsAtTopChanged: ((Bool) -> Void)?
         var onContentLoaded: ((String) -> Void)?
-        private let initialHTML: String
+        private var initialHTML: String
+        private var contentIdentity: NoteDetailViewModel.EditorIdentity?
         private var editorReady = false
         private var pendingContent: String?
         private var pendingAttachmentInsert: EditorAttachmentInsert?
@@ -343,10 +367,14 @@ struct RichTextEditorView: UIViewRepresentable {
         private var appliedLinkPreviews: LinkPreviewSupport?
         private var taskStates = TaskStateWebConfig.plain
         private var appliedTaskStates: TaskStateWebConfig?
+        private var codeDisplay = CodeDisplayConfig()
+        private var appliedCodeDisplay: CodeDisplayConfig?
         var onHoldsKeyboardChanged: ((Bool) -> Void)?
         private var holdsKeyboard = false
         private var landscapeTyping = false
         private var appliedLandscapeTyping: Bool?
+        private var offersHideKeyboard = false
+        private var appliedOffersHideKeyboard: Bool?
 
         /// Visual gap between HTML formatting toolbar and keyboard (CSS px ≈ points in WKWebView).
         private static let keyboardToolbarGapPoints: CGFloat = 10
@@ -355,6 +383,7 @@ struct RichTextEditorView: UIViewRepresentable {
 
         init(
             initialHTML: String,
+            contentIdentity: NoteDetailViewModel.EditorIdentity? = nil,
             onContentChanged: ((String) -> Void)?,
             onPickImage: (() -> Void)?,
             onEditorScroll: ((CGFloat, Bool) -> Void)?,
@@ -368,9 +397,11 @@ struct RichTextEditorView: UIViewRepresentable {
             onContentLoaded: ((String) -> Void)? = nil,
             hidesSaveButton: Bool = false,
             linkPreviews: LinkPreviewSupport = .none,
-            taskStates: TaskStateWebConfig = .plain
+            taskStates: TaskStateWebConfig = .plain,
+            codeDisplay: CodeDisplayConfig = CodeDisplayConfig()
         ) {
             self.initialHTML = initialHTML
+            self.contentIdentity = contentIdentity
             self.onContentChanged = onContentChanged
             self.onPickImage = onPickImage
             self.onEditorScroll = onEditorScroll
@@ -385,6 +416,24 @@ struct RichTextEditorView: UIViewRepresentable {
             self.hidesSaveButton = hidesSaveButton
             self.linkPreviews = linkPreviews
             self.taskStates = taskStates
+            self.codeDisplay = codeDisplay
+        }
+
+        /// Another version of the note replaces the one the editor opened with, at the same scroll position. What this
+        /// page sent before belongs to the old version, so a page that has to reload starts from the new one.
+        func syncContent(_ html: String, identity: NoteDetailViewModel.EditorIdentity?) {
+            guard identity != contentIdentity else { return }
+            contentIdentity = identity
+            initialHTML = html
+            latestHTML = nil
+            hasReportedLoadedContent = false
+            guard editorReady, let webView else { return }
+            webView.evaluateJavaScript("window.editorBridge.getScrollFraction()") { [weak self] result, _ in
+                guard let self, self.contentIdentity == identity else { return }
+                self.setContent(html)
+                self.scrollToFraction(CGFloat((result as? NSNumber)?.doubleValue ?? 0))
+                self.reportLoadedContent()
+            }
         }
 
         func syncInsertToolsAtTop(_ atTop: Bool) {
@@ -439,6 +488,20 @@ struct RichTextEditorView: UIViewRepresentable {
             setTaskStates(config)
         }
 
+        func syncCodeDisplay(_ config: CodeDisplayConfig) {
+            codeDisplay = config
+            guard appliedCodeDisplay != config else { return }
+            setCodeDisplay(config)
+        }
+
+        private func setCodeDisplay(_ config: CodeDisplayConfig) {
+            guard editorReady, let webView else { return }
+            appliedCodeDisplay = config
+            webView.evaluateJavaScript("window.editorBridge.setCodeDisplay(\(config.editorJSON))") { _, error in
+                if let error { Log.api.error("setCodeDisplay failed: \(error)") }
+            }
+        }
+
         func syncLandscapeTyping(_ on: Bool) {
             landscapeTyping = on
             guard appliedLandscapeTyping != on else { return }
@@ -450,6 +513,20 @@ struct RichTextEditorView: UIViewRepresentable {
             appliedLandscapeTyping = on
             webView.evaluateJavaScript("window.editorBridge.setLandscapeTyping(\(on))") { _, error in
                 if let error { Log.api.error("setLandscapeTyping failed: \(error)") }
+            }
+        }
+
+        func syncOffersHideKeyboard(_ on: Bool) {
+            offersHideKeyboard = on
+            guard appliedOffersHideKeyboard != on else { return }
+            setOffersHideKeyboard(on)
+        }
+
+        private func setOffersHideKeyboard(_ on: Bool) {
+            guard editorReady, let webView else { return }
+            appliedOffersHideKeyboard = on
+            webView.evaluateJavaScript("window.editorBridge.setHideKeyboardButton(\(on))") { _, error in
+                if let error { Log.api.error("setHideKeyboardButton failed: \(error)") }
             }
         }
 
@@ -497,11 +574,13 @@ struct RichTextEditorView: UIViewRepresentable {
                 }
                 setInsertToolsAtTop(insertToolsAtTop)
                 setLandscapeTyping(landscapeTyping)
+                setOffersHideKeyboard(offersHideKeyboard)
                 setSaveButtonHidden(hidesSaveButton)
                 setLinkPreviews(linkPreviews)
                 setContentBlocks(contentBlocks)
                 setAsides(asides)
                 setTaskStates(taskStates)
+                setCodeDisplay(codeDisplay)
                 // A share-import attachment or photo inserted on load is an edit, so it mustn't end up in the
                 // baseline; nor may edits restored into a reloaded page.
                 let reportsBaseline = recovering
@@ -675,6 +754,15 @@ struct RichTextEditorView: UIViewRepresentable {
                             callback?(.asideMenu(pos: pos, position: position, color: color, rect: rect))
                         }
                     }
+                case "codeBlockMenu":
+                    if let pos = (dict["pos"] as? NSNumber)?.intValue {
+                        let settings = CodeBlockSettings(editorValues: dict["settings"] as? [String: Any] ?? [:])
+                        let language = dict["language"] as? String ?? ""
+                        let text = dict["text"] as? String ?? ""
+                        DispatchQueue.main.async {
+                            callback?(.codeBlockMenu(pos: pos, language: language, text: text, settings: settings))
+                        }
+                    }
                 case "excerptLoadFailed":
                     DispatchQueue.main.async { callback?(.excerptLoadFailed) }
                 case "noteLinkToEmbed":
@@ -747,7 +835,7 @@ struct RichTextEditorView: UIViewRepresentable {
                         }
                     }
                 case "openURL":
-                    if let raw = dict["url"] as? String, Self.isHTTPURLString(raw), let url = URL(string: raw) {
+                    if let raw = dict["url"] as? String, let url = URL(string: raw) {
                         DispatchQueue.main.async { callback?(.openExternalURL(url)) }
                     }
                 default:
@@ -865,6 +953,10 @@ struct RichTextEditorView: UIViewRepresentable {
         func pastePlainFallbackFromPasteboard() {
             guard editorReady, let webView else { return }
             let plain = EditorPasteboardImage.pasteboardPlainText() ?? ""
+            if case .note(let noteId, let target) = TriliumAppLink(plain.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                onEditorBridgeRequest?(.pasteNoteLink(noteId: noteId, target: target))
+                return
+            }
             let html = EditorPasteboardImage.pasteboardHTML() ?? ""
             let script = "window.editorBridge.pastePlainFallback(\(Self.jsJSONString(plain)), \(Self.jsJSONString(html)));"
             webView.evaluateJavaScript(script) { _, error in
@@ -1081,11 +1173,9 @@ struct RichTextEditorView: UIViewRepresentable {
                 }
             }
 
-            if url.scheme == "http" || url.scheme == "https" {
-                await UIApplication.shared.open(url)
-                return .cancel
-            }
-            return .allow
+            let callback = onEditorBridgeRequest
+            DispatchQueue.main.async { callback?(.openExternalURL(url)) }
+            return .cancel
         }
     }
 }

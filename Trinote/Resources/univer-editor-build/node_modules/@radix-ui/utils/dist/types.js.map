@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": ["../src/types.ts"],
+  "sourcesContent": ["/**\n * This type is included in the DOM lib but is deprecated. It's still quite\n * useful, so we want to include it here and reference it when possible to avoid\n * any issues when updating TS.\n */\nexport type ElementTagNameMap = HTMLElementTagNameMap &\n  Pick<SVGElementTagNameMap, Exclude<keyof SVGElementTagNameMap, keyof HTMLElementTagNameMap>>;\n\nexport type Merge<P1 = {}, P2 = {}> = Omit<P1, keyof P2> & P2;\n"],
+  "mappings": ";;;;;;;;;;;;;;AAAA;AAAA;",
+  "names": []
+}

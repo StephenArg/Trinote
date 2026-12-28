@@ -1,4 +1,4 @@
-import Foundation
+import UIKit
 
 /// A note to open that was asked for from outside the app's screens (the Open Today's Journal Shortcut), or text a
 /// Shortcut saved for a protected note, to add once protected notes are unlocked here.
@@ -8,6 +8,8 @@ enum ExternalOpenRequest: Sendable, Equatable {
     /// A note a widget, the Control Center control or the Open Note action asked for (issue #49), on the server
     /// `profileId` (empty: the one in use).
     case note(profileId: String, noteId: String, title: String)
+    /// A `trilium://` link.
+    case appLink(TriliumAppLink)
 }
 
 /// What the notes tree opens for a Shortcut: a note to read, a note to edit (one Create Note just made), or why it
@@ -15,6 +17,8 @@ enum ExternalOpenRequest: Sendable, Equatable {
 enum ExternalOpenResult: Equatable {
     case note(NoteNavItem)
     case edit(NoteNavItem)
+    /// The search screen with this query.
+    case search(String)
     case failed(String)
 }
 
@@ -52,7 +56,14 @@ extension AppState {
             return
         case .note(let noteProfileId, let noteId, let title):
             await openRequestedNote(profileId: noteProfileId.isEmpty ? profileId : noteProfileId, noteId: noteId, title: title)
-        case .todaysJournal:
+        case .appLink(.note(let noteId, let target)):
+            if let target { pendingNoteJump = PendingNoteJump(noteId: noteId, target: target) }
+            await openRequestedNote(profileId: profileId, noteId: noteId, title: "")
+        case .appLink(.search(let query)):
+            pendingExternalOpen = .search(query)
+        case .appLink(.day(let day)):
+            await openLinkedDayNote(day, profileId: profileId)
+        case .appLink(.today), .todaysJournal:
             // Already synced: open it at once, even while a cold launch is still restoring the session.
             let day = TodaysJournalNote.localISODay(Date())
             let persistence = PersistenceManager.shared
@@ -69,6 +80,52 @@ extension AppState {
                 pendingExternalOpen = .failed(error.localizedDescription)
             }
         }
+    }
+
+    /// Follows a `trilium://` link, from another app or from a note.
+    func openAppLink(_ link: TriliumAppLink) {
+        ExternalOpenInbox.post(.appLink(link))
+        Task { await handleExternalOpenRequests() }
+    }
+
+    /// The journal note of a linked day, when there is one. Any page can hold such a link, so a missing note is
+    /// offered, never just made (as in Trilium).
+    private func openLinkedDayNote(_ day: String, profileId: String) async {
+        let scopedRootId = JournalScope.cachedScopedRootId(hoistedNoteId: hoistedNoteId, profileId: profileId)
+        if let noteId = JournalScope.cachedDayNoteId(day: day, scopedRootId: scopedRootId, profileId: profileId) {
+            let title = (try? PersistenceManager.shared.fetchCachedNote(id: noteId, serverProfileId: profileId))?.readableTitle ?? ""
+            pendingExternalOpen = .note(NoteNavItem(noteId: noteId, title: title))
+            return
+        }
+        await waitForSessionRestore()
+        let missing = String(localized: "The journal has no note for \(day).", comment: "A trilium:// link to a day without a journal note; the date as YYYY-MM-DD")
+        guard isOnline, let client else {
+            pendingExternalOpen = .failed(missing)
+            return
+        }
+        let found = try? await client.searchNotes(
+            query: "#dateNote=\"\(day)\"", fastSearch: true, includeArchived: true, ancestorNoteId: scopedRootId,
+            orderBy: nil, orderDirection: nil, limit: 1
+        )
+        if let note = found?.results.first {
+            pendingExternalOpen = .note(NoteNavItem(noteId: note.noteId, title: note.title))
+            return
+        }
+        let alert = UIAlertController(title: missing, message: nil, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: String(localized: "Create"), style: .default) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                do {
+                    let note = try await client.getOrCreateDayNote(onISODay: day, calendarRootId: scopedRootId)
+                    Task { await self.runIncrementalSync(maxWaitSeconds: 0, downloadChangedBodies: false) }
+                    self.pendingExternalOpen = .note(NoteNavItem(noteId: note.noteId, title: note.title))
+                } catch {
+                    self.pendingExternalOpen = .failed(APIError.from(error).localizedDescription)
+                }
+            }
+        })
+        NavigationControllerFinder.topViewController()?.present(alert, animated: true)
     }
 
     /// Opens a note a widget or Open Note asked for: on its own server (switching to it first, as Settings does), from

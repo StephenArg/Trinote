@@ -19,6 +19,8 @@ struct ScriptRunEnvironment {
     var serverNoteId: @MainActor () -> String
     /// Makes sure the server has the note as shown here before it runs it; a reason when it can't yet.
     var prepareServerCopy: @MainActor () async -> String?
+    /// Trilium runs frontend scripts in strict mode since v0.109.
+    var isServerV0109: @MainActor () -> Bool = { false }
     /// Trilium's note path (`root/…/noteId`), for `api.getActiveContextNotePath`.
     var notePath: @MainActor () -> String?
     /// A pull, so what a script changed on the server shows here.
@@ -256,7 +258,7 @@ final class ScriptRunSession: Identifiable {
                 endWithoutRunning(Self.notAFrontendScriptMessage)
                 return
             }
-            let bridge = ScriptAPIBridge(client: client, startNoteId: noteId, sync: environment.sync)
+            let bridge = ScriptAPIBridge(client: client, startNoteId: noteId, isStrict: environment.isServerV0109(), sync: environment.sync)
             let context = await bridge.context(for: bundle, startNote: note, options: options, notePath: environment.notePath())
             guard !Task.isCancelled else { return }
             let bundleText = String(decoding: try JSONEncoder().encode(bundle), as: UTF8.self)

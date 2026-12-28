@@ -68,7 +68,7 @@ actor GeoMapPlaceSearch {
 
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw APIError.serverError(statusCode: (response as? HTTPURLResponse)?.statusCode ?? 0, message: "Place search failed")
+            throw APIError.serverError(statusCode: (response as? HTTPURLResponse)?.statusCode ?? 0, message: String(localized: "Place search failed", comment: "Geo map: searching for a place"))
         }
         return Self.places(from: data)
     }

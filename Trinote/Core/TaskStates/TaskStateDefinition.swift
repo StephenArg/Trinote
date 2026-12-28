@@ -32,6 +32,11 @@ struct TaskStateDefinition: Codable, Hashable, Sendable, Identifiable {
 
     /// The title, or the identifier when the title is empty (as Trilium's toolbar labels it).
     var displayTitle: String { title.isEmpty ? name : title }
+
+    /// Stands in for a state the definitions lack, as its name.
+    static func unknown(_ name: String) -> TaskStateDefinition {
+        TaskStateDefinition(name: name, title: name, markdownSymbol: "", isCompleted: false, color: "", iconClass: "bx bx-question-mark", isHidden: false)
+    }
 }
 
 /// Trilium's built-in task states, how its `_taskStates` notes become definitions, and its validation.
@@ -56,27 +61,27 @@ enum TaskStateCatalog {
     }
 
     static let none = TaskStateDefinition(
-        noteId: noneNoteId, name: noneName, title: "None", markdownSymbol: " ",
+        noteId: noneNoteId, name: noneName, title: String(localized: "None", comment: "Task state: not started"), markdownSymbol: " ",
         isCompleted: false, color: "", iconClass: "bx bx-checkbox", isHidden: false
     )
 
     static let done = TaskStateDefinition(
-        noteId: doneNoteId, name: doneName, title: "Done", markdownSymbol: "x",
+        noteId: doneNoteId, name: doneName, title: String(localized: "Done", comment: "Task state"), markdownSymbol: "x",
         isCompleted: true, color: "#4de64d", iconClass: "bx bx-check", isHidden: false
     )
 
     /// The customizable states Trilium seeds on a new database.
     static let defaultCustom: [TaskStateDefinition] = [
         TaskStateDefinition(
-            noteId: "_taskStateDoing", name: "doing", title: "Doing", markdownSymbol: "/",
+            noteId: "_taskStateDoing", name: "doing", title: String(localized: "Doing", comment: "Task state"), markdownSymbol: "/",
             isCompleted: false, color: "#e6a23c", iconClass: "bx bx-loader", isHidden: false
         ),
         TaskStateDefinition(
-            noteId: "_taskStateMaybe", name: "maybe", title: "Maybe", markdownSymbol: "?",
+            noteId: "_taskStateMaybe", name: "maybe", title: String(localized: "Maybe", comment: "Task state"), markdownSymbol: "?",
             isCompleted: false, color: "", iconClass: "bx bx-question-mark", isHidden: false
         ),
         TaskStateDefinition(
-            noteId: "_taskStateCancelled", name: "cancelled", title: "Cancelled", markdownSymbol: "-",
+            noteId: "_taskStateCancelled", name: "cancelled", title: String(localized: "Cancelled", comment: "Task state"), markdownSymbol: "-",
             isCompleted: false, color: "#e64d4d", iconClass: "bx bx-block", isHidden: false
         ),
     ]
@@ -120,11 +125,13 @@ enum TaskStateCatalog {
                 return anchor
             }
             if value(Label.archived) != nil { return nil }
+            let name = value(Label.stateId) ?? ""
             return TaskStateDefinition(
                 noteId: branch.noteId,
                 branchId: branch.branchId,
-                name: value(Label.stateId) ?? "",
-                title: note.title,
+                name: name,
+                // A state without a title shows its identifier (Trilium v0.109).
+                title: note.title.nilIfEmpty ?? name,
                 markdownSymbol: value(Label.markdownSymbol) ?? "",
                 isCompleted: value(Label.isCompleted) == "true",
                 color: value(Label.color) ?? "",
@@ -140,7 +147,6 @@ enum TaskStateCatalog {
         case undefinedName = "undefined-name"
         case invalidName = "invalid-name"
         case duplicateName = "duplicate-name"
-        case missingTitle = "missing-title"
         case missingIcon = "missing-icon"
         case invalidSymbol = "invalid-symbol"
         case duplicateSymbol = "duplicate-symbol"
@@ -154,8 +160,6 @@ enum TaskStateCatalog {
                 return String(localized: "The identifier may only contain letters, digits, “-” and “_”.", comment: "Task state validation: bad identifier characters")
             case .duplicateName:
                 return String(localized: "Another task state already uses this identifier.", comment: "Task state validation: identifier taken")
-            case .missingTitle:
-                return String(localized: "The title is missing.", comment: "Task state validation: no title")
             case .missingIcon:
                 return String(localized: "The icon is missing.", comment: "Task state validation: no icon")
             case .invalidSymbol:
@@ -189,7 +193,6 @@ enum TaskStateCatalog {
         if state.name.isEmpty { return .undefinedName }
         if !isValidName(state.name) { return .invalidName }
         if seenNames.contains(state.name) { return .duplicateName }
-        if state.title.isEmpty { return .missingTitle }
         if state.iconClass.isEmpty { return .missingIcon }
         if !state.markdownSymbol.isEmpty {
             if state.markdownSymbol.count != 1 || forbiddenMarkdownSymbols.contains(state.markdownSymbol) {

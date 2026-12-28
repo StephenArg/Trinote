@@ -7,6 +7,8 @@ struct MermaidEditorView: View {
     var isSaving: Bool
     /// Off with Settings → Autosave → Hide Save Button, and while Autosave has nothing left to save.
     var showsSaveButton: Bool = true
+    /// Hide Keyboard at the end of the Source bar, where the tab bar comes back once the keyboard is down.
+    var offersHideKeyboard: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var renderSource: String = ""
@@ -92,6 +94,11 @@ struct MermaidEditorView: View {
                 sourceEditor.toggleComment()
             }
             insertMenu
+            if offersHideKeyboard {
+                toolButton("keyboard.chevron.compact.down", String(localized: "Hide Keyboard", comment: "Button that lowers the on-screen keyboard while typing sideways")) {
+                    sourceEditor.hideKeyboard()
+                }
+            }
         }
         .font(.system(size: 15))
     }
@@ -350,6 +357,10 @@ final class MermaidSourceEditorController {
         DispatchQueue.main.async { [weak self] in self?.refreshUndoState() }
     }
 
+    func hideKeyboard() {
+        textView?.resignFirstResponder()
+    }
+
     func undo() {
         textView?.undoManager?.undo()
         textDidChange()
@@ -458,6 +469,7 @@ private struct MermaidPreviewWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let uc = WKUserContentController()
         uc.add(context.coordinator, name: "mermaidEditorReady")
+        uc.addUserScript(PageTexts.viewerScript)
         let config = WKWebViewConfiguration()
         config.userContentController = uc
         let webView = WKWebView(frame: .zero, configuration: config)

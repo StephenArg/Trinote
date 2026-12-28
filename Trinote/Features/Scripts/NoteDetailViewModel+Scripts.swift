@@ -33,6 +33,7 @@ extension NoteDetailViewModel {
             prepareServerCopy: { [weak self] in
                 await self?.prepareScriptForServerRun()
             },
+            isServerV0109: { [weak self] in self?.appState.serverIsV0109 ?? false },
             notePath: { [weak self] in
                 guard let self else { return nil }
                 let ids = self.breadcrumbs.map(\.noteId) + [self.noteId]

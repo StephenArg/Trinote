@@ -27,6 +27,9 @@ final class NotificationCenterStore {
     private(set) var isSilent = false
     /// Bumped whenever the list changes, so banners can look for new generations.
     private(set) var revision = 0
+    /// Bumped when the server's reminders changed, so a screen that lists them reads them again.
+    private(set) var remindersRevision = 0
+    @ObservationIgnored let treeIcons = TreeReminderIcons()
 
     @ObservationIgnored private(set) var profileId: String?
     @ObservationIgnored private var transientSeq: Int?
@@ -92,6 +95,10 @@ final class NotificationCenterStore {
         debouncedRefresh?.cancel()
         seenBatch = []
         self.profileId = profileId
+        treeIcons.reset { [weak self] in
+            guard let self, self.isOnlineProvider() else { return nil }
+            return self.clientProvider()
+        }
         transientSeq = nil
         transients = []
         lastError = nil
@@ -121,6 +128,7 @@ final class NotificationCenterStore {
     /// Forgets a server's list, its answers waiting to go and its Silent choice.
     static func forget(profileId: String, directory: URL = defaultDirectory, defaults: UserDefaults = .standard) {
         try? FileManager.default.removeItem(at: savedFileURL(profileId: profileId, directory: directory))
+        try? FileManager.default.removeItem(at: RemindersListModel.fileURL(profileId: profileId, directory: directory))
         defaults.removeObject(forKey: silentKey(profileId: profileId))
         Task { await NotificationActionQueue.shared.removeAll(profileId: profileId) }
     }
@@ -174,6 +182,7 @@ final class NotificationCenterStore {
             transientSeq = shown.transientSeq
             isShowingSavedList = false
             lastRefreshed = .now
+            treeIcons.retryIfNeeded()
             lastError = nil
             revision += 1
             save(profileId: profileId)
@@ -247,6 +256,9 @@ final class NotificationCenterStore {
             scheduleRefresh()
         case let .transients(seq, changed, removed):
             applyTransientMessage(seq: seq, changed: changed, removed: removed)
+        case .remindersChanged, .reminderStatusChanged:
+            remindersRevision += 1
+            treeIcons.refresh()
         }
     }
 
@@ -304,7 +316,11 @@ final class NotificationCenterStore {
 
     /// What Snooze offers first and whether Dismiss will ask for a new date.
     func reminderPrompt(for item: TriliumNotificationItem) async throws -> ReminderPromptInfo {
-        try await onlineClient().getReminderPrompt(cardId: item.id)
+        try await reminderPrompt(for: item.ref)
+    }
+
+    func reminderPrompt(for ref: TriliumNotificationRef) async throws -> ReminderPromptInfo {
+        try await onlineClient().getReminderPrompt(cardId: ref.id)
     }
 
     func snoozeReminder(_ item: TriliumNotificationItem, duration: String) async throws {
@@ -312,24 +328,56 @@ final class NotificationCenterStore {
     }
 
     func snoozeReminder(_ ref: TriliumNotificationRef, duration: String) async throws {
-        try await onlineClient().snoozeReminder(ref, duration: duration)
-        scheduleRefresh(after: 0)
+        try await answer { try await $0.snoozeReminder(ref, duration: duration) }
     }
 
-    /// Dismisses the card; the answer names a new date to ask for when the reminder wants one.
-    func dismissReminder(_ item: TriliumNotificationItem) async throws -> ReminderDismissResponse.Reschedule? {
-        try await dismissReminder(item.ref)
+    /// Dismisses the card, unless its reminder wants a new date first: then nothing is sent, and the request to show
+    /// comes back. Its Move sends the Dismiss with the date; closing it leaves the card waiting, as in Trilium.
+    func dismissReminder(_ ref: TriliumNotificationRef) async throws -> ReminderRescheduleRequest? {
+        let prompt = try await onlineClient().getReminderPrompt(cardId: ref.id)
+        if let request = ReminderRescheduleRequest(ref: ref, prompt: prompt) { return request }
+        try await answer { try await $0.dismissReminder(ref, start: nil) }
+        return nil
     }
 
-    func dismissReminder(_ ref: TriliumNotificationRef) async throws -> ReminderDismissResponse.Reschedule? {
-        let answer = try await onlineClient().dismissReminder(ref)
-        scheduleRefresh(after: 0)
-        return answer.reschedule
+    func dismissReminder(_ request: ReminderRescheduleRequest, movingTo start: String) async throws {
+        try await answer { try await $0.dismissReminder(request.ref, start: start) }
     }
 
-    func rescheduleReminder(_ reschedule: ReminderDismissResponse.Reschedule, start: String) async throws {
-        try await onlineClient().rescheduleReminder(reference: reschedule.reference, start: start)
-        scheduleRefresh(after: 0)
+    // MARK: Mark as… (Trilium v0.109+)
+
+    /// What the card of a task's due date offers now, from the server's own copy of the task; nil once it takes no
+    /// state any more.
+    func markOffer(for card: ReminderMarkOffer.Card, states: [TaskStateDefinition]) async throws -> ReminderMarkOffer? {
+        let client = try onlineClient()
+        guard let mark = try await client.getReminderPrompt(cardId: card.ref.id, raisedAt: card.ref.raisedAt).mark else { return nil }
+        let task = try await client.getNote(card.noteId)
+        let labels = TaskListModel.planLabels(
+            own: task.attributes.map(AttributeItem.init), inherited: task.inheritedAttributes.map(AttributeItem.init)
+        )
+        return ReminderMarkOffer(card: card, mark: mark, title: task.title, labels: labels, states: states)
+    }
+
+    /// Returns what `undoMark` takes.
+    func mark(_ request: ReminderMarkRequest) async throws -> Data {
+        var undo = Data()
+        try await answer { undo = try await $0.markReminder(request) }
+        return undo
+    }
+
+    func undoMark(_ undo: Data) async throws {
+        try await answer { try await $0.undoReminderMark(undo) }
+    }
+
+    /// Sends an answer and reads the list again, also after a refusal of a card that changed since it was read.
+    private func answer(_ send: (any TriliumClientProtocol) async throws -> Void) async throws {
+        do {
+            try await send(onlineClient())
+            scheduleRefresh(after: 0)
+        } catch let refusal as TriliumNotificationAPIError {
+            if refusal.isStale { scheduleRefresh(after: 0) }
+            throw refusal
+        }
     }
 
     private func onlineClient() throws -> any TriliumClientProtocol {

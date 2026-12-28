@@ -20,6 +20,16 @@ final class NetworkMonitor {
         case cellular
         case wiredEthernet
         case unknown
+
+        /// The network's name in Settings; nil when the system doesn't say which it is.
+        var title: String? {
+            switch self {
+            case .wifi: String(localized: "Wi-Fi", comment: "Kind of network")
+            case .cellular: String(localized: "Cellular", comment: "Kind of network")
+            case .wiredEthernet: String(localized: "Ethernet", comment: "Kind of network")
+            case .unknown: nil
+            }
+        }
     }
 
     private let monitor = NWPathMonitor()

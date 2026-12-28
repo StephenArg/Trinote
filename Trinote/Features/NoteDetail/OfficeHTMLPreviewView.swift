@@ -359,7 +359,7 @@ private struct OfficeHTMLWebView: UIViewRepresentable {
                    HTMLNoteAnchorRouting.urlIsFragmentOnly(url, against: webView.url) {
                     return .cancel
                 }
-                await UIApplication.shared.open(url)
+                ExternalLink.open(url)
                 return .cancel
             }
             return .allow

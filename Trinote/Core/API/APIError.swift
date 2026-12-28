@@ -30,37 +30,37 @@ enum APIError: LocalizedError, Sendable {
     var errorDescription: String? {
         switch self {
         case .invalidURL:
-            return "Invalid server URL. Check the address and try again."
+            return String(localized: "Invalid server URL. Check the address and try again.", comment: "Server error message")
         case .invalidResponse:
-            return "Received an invalid response from the server."
+            return String(localized: "Received an invalid response from the server.", comment: "Server error message")
         case .unauthorized:
-            return "Authentication failed. Check your password, sign in with SSO again, or complete login in the browser if your server requires it."
+            return String(localized: "Authentication failed. Check your password, sign in with SSO again, or complete login in the browser if your server requires it.", comment: "Server error message")
         case .notFound(let resource):
-            return "Not found: \(resource)"
+            return String(localized: "Not found: \(resource)", comment: "Server error message with what was not found")
         case .serverError(let code, let message):
-            let base = "Server error (\(code))"
+            let base = String(localized: "Server error (\(code))", comment: "Server error message with the HTTP status code")
             return message.map { "\(base): \($0)" } ?? base
         case .networkUnavailable:
-            return "Network is unavailable. Check your connection."
+            return String(localized: "Network is unavailable. Check your connection.", comment: "Server error message")
         case .timeout:
-            return "Request timed out. The server may be unreachable."
+            return String(localized: "Request timed out. The server may be unreachable.", comment: "Server error message")
         case .certificateError:
-            return "SSL certificate error. If using a self-signed certificate, check your server configuration."
+            return String(localized: "SSL certificate error. If using a self-signed certificate, check your server configuration.", comment: "Server error message")
         case .decodingFailed(let detail):
-            return "Failed to parse server response: \(detail)"
+            return String(localized: "Failed to parse server response: \(detail)", comment: "Server error message with a technical detail")
         case .encodingFailed(let detail):
-            return "Failed to encode request: \(detail)"
+            return String(localized: "Failed to encode request: \(detail)", comment: "Server error message with a technical detail")
         case .totpRequired:
-            return "This server requires a TOTP code. Please enter your authenticator code."
+            return String(localized: "This server requires a TOTP code. Please enter your authenticator code.", comment: "Server error message")
         case .totpInvalid:
             // Trilium v0.106+ accepts each code once (RFC 6238), so a code that just worked is refused on a retry.
-            return "TOTP code is incorrect or was already used. Wait for the next code and try again."
+            return String(localized: "TOTP code is incorrect or was already used. Wait for the next code and try again.", comment: "Server error message")
         case .noToken:
-            return "Not signed in. Please log in with your Trilium password or SSO."
+            return String(localized: "Not signed in. Please log in with your Trilium password or SSO.", comment: "Server error message")
         case .connectionRefused:
-            return "Connection refused. Check the server address and ensure Trilium is running."
+            return String(localized: "Connection refused. Check the server address and ensure Trilium is running.", comment: "Server error message")
         case .cancelled:
-            return "Request was cancelled."
+            return String(localized: "Request was cancelled.", comment: "Server error message")
         case .rejected(let message):
             return message
         case .syncLoginRefused(let refusal):
@@ -68,7 +68,7 @@ enum APIError: LocalizedError, Sendable {
         case .secondFactorRefused(let refusal):
             return refusal.message
         case .unknown(let detail):
-            return "Unexpected error: \(detail)"
+            return String(localized: "Unexpected error: \(detail)", comment: "Server error message with a technical detail")
         }
     }
 

@@ -177,23 +177,14 @@ struct CopyToInstanceSheet: View {
 
     private func successMessage(_ payload: SuccessPayload) -> String {
         var text = String(
-            format: String(
-                localized: "Copied %lld note(s) to “%@”. Open that instance to see them at the top of the tree.",
-                comment: "Copy to instance success; count then instance name"
-            ),
-            locale: .current,
-            payload.copiedCount,
-            payload.destName
+            localized: "Copied \(payload.copiedCount) note(s) to “\(payload.destName)”. Open that instance to see them at the top of the tree.",
+            comment: "Copy to instance success; count then instance name"
         )
         if payload.skippedProtectedCount > 0 {
             text += " "
             text += String(
-                format: String(
-                    localized: "Skipped %lld protected note(s).",
-                    comment: "Copy to instance skipped protected count"
-                ),
-                locale: .current,
-                payload.skippedProtectedCount
+                localized: "Skipped \(payload.skippedProtectedCount) protected note(s).",
+                comment: "Copy to instance skipped protected count"
             )
         }
         return text

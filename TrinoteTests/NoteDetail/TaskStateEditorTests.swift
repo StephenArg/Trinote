@@ -91,9 +91,9 @@ final class TaskStateEditorTests: XCTestCase {
         let result = try await call("editorBridge.setContent(html); return editorBridge.getContent();", ["html": html])
         let out = try XCTUnwrap(result as? String)
 
-        XCTAssertTrue(out.contains("<li data-trilium-task-state=\"doing\" title=\"Doing\"><label class=\"todo-list__label\"><input type=\"checkbox\" disabled=\"\">"), out)
-        XCTAssertTrue(out.contains("<li data-trilium-task-state=\"_review\" title=\"Review\"><label class=\"todo-list__label\"><input type=\"checkbox\" disabled=\"\" checked=\"checked\">"), "the server's current title wins: \(out)")
-        XCTAssertTrue(out.contains("<li data-trilium-task-state=\"_gone\" title=\"Gone\"><label class=\"todo-list__label\"><input type=\"checkbox\" disabled=\"\" checked=\"checked\">"), "an unknown state is kept as stored: \(out)")
+        XCTAssertTrue(out.contains("<li data-trilium-task-state=\"doing\" title=\"Doing\"><label class=\"todo-list__label\"><input type=\"checkbox\" disabled=\"disabled\">"), out)
+        XCTAssertTrue(out.contains("<li data-trilium-task-state=\"_review\" title=\"Review\"><label class=\"todo-list__label\"><input type=\"checkbox\" checked=\"checked\" disabled=\"disabled\">"), "the server's current title wins: \(out)")
+        XCTAssertTrue(out.contains("<li data-trilium-task-state=\"_gone\" title=\"Gone\"><label class=\"todo-list__label\"><input type=\"checkbox\" checked=\"checked\" disabled=\"disabled\">"), "an unknown state is kept as stored: \(out)")
         XCTAssertEqual(out.components(separatedBy: "data-trilium-task-state").count - 1, 3, out)
     }
 
@@ -110,8 +110,8 @@ final class TaskStateEditorTests: XCTestCase {
         let content = try await call("return editorBridge.getContent();")
         let out = try XCTUnwrap(content as? String)
 
-        XCTAssertTrue(out.contains("<li data-trilium-task-state=\"doing\" title=\"Doing\"><label class=\"todo-list__label\"><input type=\"checkbox\" disabled=\"\"><span class=\"todo-list__label__description\">a</span>"), "None → the tap state: \(out)")
-        XCTAssertTrue(out.contains("<li><label class=\"todo-list__label\"><input type=\"checkbox\" disabled=\"\"><span class=\"todo-list__label__description\">b</span>"), "the tap state → None: \(out)")
+        XCTAssertTrue(out.contains("<li data-trilium-task-state=\"doing\" title=\"Doing\"><label class=\"todo-list__label\"><input type=\"checkbox\" disabled=\"disabled\"><span class=\"todo-list__label__description\">a</span>"), "None → the tap state: \(out)")
+        XCTAssertTrue(out.contains("<li><label class=\"todo-list__label\"><input type=\"checkbox\" disabled=\"disabled\"><span class=\"todo-list__label__description\">b</span>"), "the tap state → None: \(out)")
     }
 
     /// The box is drawn from the input's `checked`. The tap handler cancels the click, and WebKit then puts `checked`

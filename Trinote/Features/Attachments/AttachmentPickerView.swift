@@ -59,7 +59,7 @@ struct AttachmentUploadButton: View {
         .alert("Upload Error", isPresented: showUploadError) {
             Button("OK") { uploadError = nil }
         } message: {
-            Text(uploadError ?? "An error occurred during upload.")
+            Text(uploadError ?? String(localized: "An error occurred during upload.", comment: "Attachment upload"))
         }
     }
 
@@ -99,7 +99,7 @@ struct AttachmentUploadButton: View {
             guard let url = urls.first else { return }
 
             guard url.startAccessingSecurityScopedResource() else {
-                uploadError = "Cannot access the selected file."
+                uploadError = String(localized: "Cannot access the selected file.", comment: "Attachment upload")
                 return
             }
             defer { url.stopAccessingSecurityScopedResource() }

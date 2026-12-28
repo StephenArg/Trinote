@@ -64,6 +64,8 @@ final class NotificationAlertCenter: NSObject, UNUserNotificationCenterDelegate 
         static let keys = "trinote.keys"
         static let occurrenceTag = "trinote.occurrenceTag"
         static let boundCardId = "trinote.boundCardId"
+        /// The ids the server gave its cards of the reminder (comma-separated), from its list of reminders.
+        static let cardIds = "trinote.cardIds"
         /// `low` or `high`; absent for `medium`.
         static let priority = "trinote.priority"
         /// Filled in when a banner is answered, not stored in it.
@@ -252,29 +254,39 @@ final class NotificationAlertCenter: NSObject, UNUserNotificationCenterDelegate 
         let keys: Set<String>
         let occurrenceTag: String
         let date: Date
+        /// The ids of its cards, where the server told them.
+        var cardIds: Set<String>?
 
-        init(noteId: String, keys: Set<String>, occurrenceTag: String, date: Date) {
+        init(noteId: String, keys: Set<String>, occurrenceTag: String, date: Date, cardIds: Set<String>? = nil) {
             self.noteId = noteId
             self.keys = keys
             self.occurrenceTag = occurrenceTag
             self.date = date
+            self.cardIds = cardIds
         }
 
         init?(info: [AnyHashable: Any], date: Date) {
+            let keys = Self.list(info[InfoKey.keys])
+            let cardIds = Self.list(info[InfoKey.boundCardId]).union(Self.list(info[InfoKey.cardIds]))
             guard let noteId = info[InfoKey.noteId] as? String,
-                  let keys = (info[InfoKey.keys] as? String)?.nilIfEmpty,
-                  let occurrenceTag = info[InfoKey.occurrenceTag] as? String
+                  let occurrenceTag = info[InfoKey.occurrenceTag] as? String,
+                  !keys.isEmpty || !cardIds.isEmpty
             else { return nil }
-            self.init(noteId: noteId, keys: Set(keys.split(separator: ",").map(String.init)), occurrenceTag: occurrenceTag, date: date)
+            self.init(noteId: noteId, keys: keys, occurrenceTag: occurrenceTag, date: date, cardIds: cardIds.isEmpty ? nil : cardIds)
+        }
+
+        private static func list(_ value: Any?) -> Set<String> {
+            Set((value as? String ?? "").split(separator: ",").map(String.init))
         }
     }
 
-    /// A reminder card the device already rang (`ReminderScheduler`): same note, its key among the alarm's, the same
+    /// A reminder card the device already rang (`ReminderScheduler`): same note, its id or its key among the alarm's, the same
     /// occurrence, at about the same time (a card back from a snooze made elsewhere still gets its banner).
     nonisolated static func reminderAlreadyRang(_ item: TriliumNotificationItem, rung: [LocalReminder]) -> Bool {
         guard let noteId = item.noteId, let raised = item.raisedDate, let tag = ReminderIdentity.parseTag(item.tag) else { return false }
         return rung.contains {
-            $0.noteId == noteId && $0.keys.contains(tag.key) && $0.occurrenceTag == tag.occurrence
+            $0.noteId == noteId && ($0.cardIds?.contains(item.id) == true || $0.keys.contains(tag.key))
+                && $0.occurrenceTag == tag.occurrence
                 && abs($0.date.timeIntervalSince(raised)) <= reminderMatchTolerance
         }
     }

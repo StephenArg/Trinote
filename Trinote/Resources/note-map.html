@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  #map { position: fixed; inset: 0; touch-action: none; }
+  #icons { position: absolute; visibility: hidden; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="icons" aria-hidden="true"></div>
+<script src="vendor/force-graph.min.js"></script>
+<script>
+'use strict';
+// A note map: notes as dots with their icons, and lines for the relations or branches between them.
+// Swift (NoteMapWebView) calls `noteMap.*`; the page answers through `webkit.messageHandlers.noteMap`.
+const noteMap = (() => {
+  const container = document.getElementById('map');
+  const post = (message) => { try { webkit.messageHandlers.noteMap.postMessage(message); } catch (e) { /* in a browser */ } };
+
+  /// From this many notes on, the layout is worked out before the map is drawn: animating it would crawl.
+  const LARGE = 500;
+  const DOT = 0.8;          // A dot's radius, as a part of the note's size.
+  const TAP_SLOP = 8;       // Pixels a finger may move and still tap.
+  const FINGER = 22;        // Pixels around a finger where a note counts as touched.
+  const HOLD_MS = 350;
+
+  const PALETTES = {
+    light: { text: '#1c1c1e', line: '#8e8e93', dot: '#d1d1d6', icon: '#3a3a3c', root: '#007aff', halo: 'rgba(255,255,255,0.9)' },
+    dark: { text: '#f2f2f7', line: '#8e8e93', dot: '#48484a', icon: '#e5e5ea', root: '#0a84ff', halo: 'rgba(0,0,0,0.85)' },
+  };
+  const darkQuery = matchMedia('(prefers-color-scheme: dark)');
+  let palette = darkQuery.matches ? PALETTES.dark : PALETTES.light;
+
+  let graph = null, data = null, glyphs = new Map(), labels = new Map();
+  let scale = 1, view = null, framing = true, linkDistance = 40, keepsPlaces = false;
+  /// The note held under a finger or the pointer, and the notes with a line to it.
+  let focus = null, near = new Set();
+  let ticks = 0, isArranging = false;
+
+  // MARK: Drawing
+
+  const textSize = (px) => px * Math.pow(scale, 0.25) / scale;
+  const isFar = (node) => focus !== null && node !== focus && !near.has(node);
+  const touchesFocus = (link) => focus !== null && (link.source === focus || link.target === focus);
+
+  function luminance(hex) {
+    const value = parseInt(hex.slice(1), 16);
+    return (0.299 * (value >> 16) + 0.587 * ((value >> 8) & 255) + 0.114 * (value & 255)) / 255;
+  }
+
+  function showsLabel(node) {
+    if (node === focus || near.has(node)) return true;
+    if (data.nodes.length <= 30) return scale > 0.6;
+    return scale > 2 || (scale > 1 && node.size > 6) || (scale > 0.3 && node.size > 10);
+  }
+
+  /// Moves the canvas to a text's middle, in pixels of the screen: letters of the few units they measure in the map's
+  /// own scale are spaced as tiny print is. Returns the text's size.
+  function scaleForText(ctx, x, y, size) {
+    ctx.translate(x, y);
+    ctx.scale(1 / scale, 1 / scale);
+    ctx.shadowColor = palette.halo;
+    ctx.shadowBlur = 4 * devicePixelRatio;
+    return size * scale;
+  }
+
+  function label(node, ctx, size) {
+    let text = labels.get(node.id);
+    if (text === undefined) {
+      const limit = 12 * size;
+      const letters = Array.from(node.name);
+      text = node.name;
+      while (letters.length > 1 && ctx.measureText(text).width > limit) {
+        letters.pop();
+        text = letters.join('').trimEnd() + '…';
+      }
+      labels.set(node.id, text);
+    }
+    return text;
+  }
+
+  function paintNode(node, ctx) {
+    if (node.x === undefined) return;
+    const radius = node.size * DOT, size = textSize(11), margin = Math.max(6 * size, radius + 2 * size);
+    if (view && (node.x < view.left - margin || node.x > view.right + margin || node.y < view.top - margin || node.y > view.bottom + margin)) return;
+    const isRoot = node.id === data.rootId;
+    const fill = node.color || (isRoot ? palette.root : palette.dot);
+    ctx.globalAlpha = isFar(node) ? 0.15 : 1;
+    ctx.fillStyle = fill;
+    if (radius * scale < 3) {
+      // Squares are much quicker to fill, and look the same this small.
+      ctx.fillRect(node.x - radius * 0.89, node.y - radius * 0.89, radius * 1.78, radius * 1.78);
+    } else {
+      ctx.beginPath();
+      ctx.arc(node.x, node.y, radius, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+    if (isRoot && node.color) {
+      ctx.strokeStyle = palette.root;
+      ctx.lineWidth = 2 / scale;
+      ctx.beginPath();
+      ctx.arc(node.x, node.y, radius + 2 / scale, 0, 2 * Math.PI);
+      ctx.stroke();
+    }
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const glyph = glyphs.get(node.icon);
+    if (glyph && radius * scale >= 7) {
+      ctx.fillStyle = node.color ? (luminance(node.color) > 0.65 ? '#1c1c1e' : '#ffffff') : (isRoot ? '#ffffff' : palette.icon);
+      ctx.font = `${node.size}px ${glyph.font}`;
+      ctx.fillText(glyph.text, node.x, node.y);
+    }
+    if (showsLabel(node)) {
+      ctx.save();
+      const pixels = scaleForText(ctx, node.x, node.y + radius + size, size);
+      ctx.font = `${isRoot || node === focus ? '600 ' : ''}${pixels}px -apple-system, sans-serif`;
+      ctx.fillStyle = palette.text;
+      ctx.fillText(label(node, ctx, pixels), 0, 0);
+      ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function paintLinkName(link, ctx) {
+    const { source, target } = link;
+    if (!link.name || (scale < 4 && !touchesFocus(link)) || scale < 1.2 || (focus && !touchesFocus(link))) return;
+    const size = textSize(8);
+    let angle = Math.atan2(target.y - source.y, target.x - source.x);
+    // Never upside down.
+    if (angle > Math.PI / 2 || angle < -Math.PI / 2) angle += Math.PI;
+    ctx.save();
+    const pixels = scaleForText(ctx, (source.x + target.x) / 2, (source.y + target.y) / 2, size);
+    ctx.rotate(angle);
+    ctx.font = `${pixels}px -apple-system, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = palette.line;
+    ctx.fillText(link.name, 0, -pixels * 0.7);
+    ctx.restore();
+  }
+
+  function lineColor(link) {
+    if (touchesFocus(link)) return focus.color || palette.root;
+    return palette.line + (focus ? '26' : data.links.length > 1000 ? '66' : 'cc');
+  }
+
+  /// The characters the icon classes stand for, read from the stylesheet Swift sent along.
+  async function readGlyphs() {
+    const holder = document.getElementById('icons');
+    const fonts = new Set();
+    for (const icon of new Set(data.nodes.map((node) => node.icon))) {
+      if (glyphs.has(icon)) continue;
+      const element = document.createElement('span');
+      element.className = icon.includes('tn-icon') ? icon : 'tn-icon ' + icon;
+      holder.replaceChildren(element);
+      const content = getComputedStyle(element, '::before').content;
+      const text = /^"(.*)"$/s.exec(content);
+      if (!text || !text[1]) continue;
+      const font = getComputedStyle(element).fontFamily;
+      glyphs.set(icon, { text: text[1], font });
+      fonts.add(font + '\u0000' + text[1]);
+    }
+    holder.replaceChildren();
+    // A canvas doesn't wait for a font.
+    await Promise.all([...fonts].map((entry) => {
+      const [font, text] = entry.split('\u0000');
+      return document.fonts.load(`16px ${font}`, text).catch(() => {});
+    }));
+  }
+
+  /// The map is only drawn again when something changes; this has it drawn for a moment.
+  let redrawTimer = null;
+  function redraw(ms = 200) {
+    if (!graph) return;
+    graph.autoPauseRedraw(false);
+    clearTimeout(redrawTimer);
+    redrawTimer = setTimeout(() => { if (!dragged) graph.autoPauseRedraw(true); }, ms);
+  }
+
+  // MARK: Where the view is
+
+  function framedNodes() {
+    if (data.kind === 'rootLinks') return null;
+    const linked = new Set();
+    for (const link of data.links) {
+      linked.add(link.source.id ?? link.source);
+      linked.add(link.target.id ?? link.target);
+    }
+    return linked.size > 1 ? linked : null;
+  }
+
+  function frame(duration) {
+    if (!graph || !data.nodes.length) return;
+    if (data.nodes.length === 1) {
+      graph.centerAt(data.nodes[0].x ?? 0, data.nodes[0].y ?? 0, duration);
+      graph.zoom(4, duration);
+      return;
+    }
+    const framed = framedNodes();
+    // Room for the names of the outermost notes, which the fit knows nothing about.
+    graph.zoomToFit(duration, data.nodes.length <= 30 ? Math.min(76, container.clientWidth / 5) : 44, framed ? (node) => framed.has(node.id) : undefined);
+    // Two or three notes would fill the screen.
+    if (duration === 0 && graph.zoom() > 5) graph.zoom(5, 0);
+  }
+
+  function setFocus(node) {
+    if (node === focus) return;
+    focus = node;
+    near = new Set();
+    if (node) {
+      for (const link of data.links) {
+        if (link.source === node) near.add(link.target);
+        else if (link.target === node) near.add(link.source);
+      }
+    }
+    redraw();
+  }
+
+  // MARK: Fingers and the pointer
+
+  const place = (event) => { const box = container.getBoundingClientRect(); return { x: event.clientX - box.left, y: event.clientY - box.top }; };
+
+  /// The note nearest to a point of the screen, no further from its edge than `reach` pixels.
+  function nodeAt(point, reach) {
+    const at = graph.screen2GraphCoords(point.x, point.y);
+    let best = null, distance = Infinity;
+    for (const node of data.nodes) {
+      if (node.x === undefined) continue;
+      const away = Math.hypot(node.x - at.x, node.y - at.y) - node.size * DOT;
+      if (away * scale <= reach && away < distance) { best = node; distance = away; }
+    }
+    return best;
+  }
+
+  let press = null, dragged = null, holdTimer = null;
+
+  function endPress() {
+    clearTimeout(holdTimer);
+    press = null;
+  }
+
+  container.addEventListener('pointerdown', (event) => {
+    if (!graph || !data) return;
+    framing = false;
+    if (press) { endPress(); press = { isPinch: true }; return; }
+    const point = place(event);
+    press = { point, id: event.pointerId, isHeld: false };
+    holdTimer = setTimeout(() => {
+      if (!press || press.isPinch || dragged) return;
+      const node = nodeAt(press.point, FINGER);
+      if (node) { press.isHeld = true; setFocus(node); post({ type: 'held' }); }
+    }, HOLD_MS);
+  }, { capture: true, passive: true });
+
+  container.addEventListener('pointermove', (event) => {
+    if (!graph || !data) return;
+    if (event.pointerType === 'mouse' && !press) { setFocus(nodeAt(place(event), 2)); return; }
+    if (press && press.point) {
+      const point = place(event);
+      if (Math.hypot(point.x - press.point.x, point.y - press.point.y) > TAP_SLOP) { clearTimeout(holdTimer); press.hasMoved = true; }
+    }
+  }, { capture: true, passive: true });
+
+  container.addEventListener('pointerup', (event) => {
+    const last = press;
+    endPress();
+    if (!last || !last.point || last.hasMoved || last.isHeld || last.id !== event.pointerId) return;
+    const node = nodeAt(last.point, FINGER);
+    if (node) post({ type: 'open', noteId: node.id });
+    else setFocus(null);
+  }, { capture: true, passive: true });
+  container.addEventListener('pointercancel', endPress, { capture: true, passive: true });
+  container.addEventListener('wheel', () => { framing = false; }, { capture: true, passive: true });
+
+  // Dragging a note. The library's own drag looks for the note only after the finger is down, which is too late.
+  function startDrag(event, touch) {
+    if (!graph || !data || isArranging) return;
+    const node = nodeAt(place(touch), 6);
+    // Small dots are too easily taken for the background.
+    if (!node || node.size * DOT * scale < 8) return;
+    event.stopPropagation();
+    if (event.cancelable) event.preventDefault();
+    dragged = { node, from: place(touch), hasMoved: false };
+  }
+
+  function drag(touch) {
+    if (!dragged) return;
+    const point = place(touch);
+    if (!dragged.hasMoved) {
+      if (Math.hypot(point.x - dragged.from.x, point.y - dragged.from.y) <= TAP_SLOP) return;
+      dragged.hasMoved = true;
+      graph.autoPauseRedraw(false);
+      if (data.nodes.length < LARGE) graph.d3AlphaTarget(0.3).d3ReheatSimulation();
+    }
+    const at = graph.screen2GraphCoords(point.x, point.y);
+    Object.assign(dragged.node, { x: at.x, y: at.y, fx: at.x, fy: at.y });
+  }
+
+  function endDrag() {
+    if (!dragged) return;
+    const { node, hasMoved } = dragged;
+    dragged = null;
+    if (!hasMoved) return;
+    if (!keepsPlaces) { node.fx = undefined; node.fy = undefined; }
+    if (data.nodes.length < LARGE) graph.d3AlphaTarget(0);
+    redraw();
+  }
+
+  container.addEventListener('touchstart', (event) => {
+    if (event.touches.length === 1) startDrag(event, event.touches[0]);
+    else endDrag();
+  }, { capture: true, passive: false });
+  container.addEventListener('touchmove', (event) => {
+    if (!dragged) return;
+    event.stopPropagation();
+    event.preventDefault();
+    drag(event.touches[0]);
+  }, { capture: true, passive: false });
+  container.addEventListener('touchend', endDrag, { capture: true, passive: true });
+  container.addEventListener('touchcancel', endDrag, { capture: true, passive: true });
+  container.addEventListener('mousedown', (event) => { if (event.button === 0) startDrag(event, event); }, { capture: true });
+  addEventListener('mousemove', (event) => { if (dragged) drag(event); });
+  addEventListener('mouseup', endDrag);
+
+  // MARK: The graph
+
+  function build() {
+    graph = new ForceGraph(container)
+      .width(container.clientWidth).height(container.clientHeight)
+      .minZoom(0.02).maxZoom(16)
+      .enableNodeDrag(false).enablePointerInteraction(false)
+      .nodeRelSize(1).nodeVal((node) => Math.pow(node.size * DOT, 2))
+      .nodeCanvasObjectMode(() => 'replace').nodeCanvasObject(paintNode)
+      .linkColor(lineColor)
+      .linkWidth((link) => (touchesFocus(link) ? 2 : 0.5))
+      .linkDirectionalArrowLength(() => (scale < 0.6 ? 0 : textSize(9))).linkDirectionalArrowRelPos(1)
+      .linkCanvasObjectMode(() => 'after').linkCanvasObject(paintLinkName)
+      .onZoom(({ k }) => { scale = k; })
+      .onRenderFramePre(() => {
+        const from = graph.screen2GraphCoords(0, 0), to = graph.screen2GraphCoords(graph.width(), graph.height());
+        view = { left: from.x, top: from.y, right: to.x, bottom: to.y };
+      })
+      .onEngineTick(() => {
+        if (framing) frame(0);
+        // Once spread out, a small map comes to rest rather than drifting on.
+        if (++ticks === 60 && data.nodes.length < 30) graph.d3VelocityDecay(0.4);
+      })
+      .onEngineStop(() => {
+        if (!isArranging) return;
+        isArranging = false;
+        if (framing) frame(0);
+        redraw();
+        post({ type: 'arranged' });
+      });
+    new ResizeObserver(() => {
+      if (!graph || !container.clientWidth) return;
+      graph.width(container.clientWidth).height(container.clientHeight);
+      if (framing) frame(0);
+      redraw();
+    }).observe(container);
+  }
+
+  function arrange() {
+    const count = data.nodes.length, isLarge = count >= LARGE;
+    const ratio = Math.pow(count / Math.max(1, data.links.length), 1.5);
+    graph.d3Force('charge').strength(Math.min(-3, -20 / ratio)).distanceMax(1000).theta(isLarge ? 1.4 : 0.9);
+    graph.d3Force('center').strength(0.2);
+    graph.d3Force('link').distance(linkDistance);
+    ticks = 0;
+    graph.d3VelocityDecay(isLarge ? 0.4 : 0.3).d3AlphaDecay(isLarge ? 0.05 : 0.0228)
+      .warmupTicks(isLarge ? 135 : 0).cooldownTicks(isLarge ? 0 : Infinity);
+    const show = () => graph.graphData({ nodes: data.nodes, links: data.links });
+    if (!isLarge) { show(); return; }
+    isArranging = true;
+    post({ type: 'arranging' });
+    // Lets the message out before the page is busy.
+    setTimeout(show, 50);
+  }
+
+  darkQuery.addEventListener('change', () => {
+    palette = darkQuery.matches ? PALETTES.dark : PALETTES.light;
+    redraw();
+  });
+
+  return {
+    async load(next, css) {
+      const style = document.getElementById('icon-styles') || document.head.appendChild(Object.assign(document.createElement('style'), { id: 'icon-styles' }));
+      if (style.textContent !== css) { style.textContent = css; glyphs = new Map(); }
+      // Notes that stay keep their places.
+      const old = new Map((data ? data.nodes : []).map((node) => [node.id, node]));
+      const isSameMap = data && data.rootId === next.rootId && data.kind === next.kind;
+      if (isSameMap) {
+        for (const node of next.nodes) {
+          const known = old.get(node.id);
+          if (known && known.x !== undefined) Object.assign(node, { x: known.x, y: known.y, fx: known.fx, fy: known.fy });
+        }
+      }
+      data = next;
+      labels = new Map();
+      focus = null;
+      near = new Set();
+      framing = true;
+      await readGlyphs();
+      if (data !== next) return;
+      if (!graph) build();
+      arrange();
+    },
+    fit() { frame(300); },
+    setLinkDistance(value) {
+      if (value === linkDistance) return;
+      linkDistance = value;
+      if (!graph || !data) return;
+      if (data.nodes.length >= LARGE) { arrange(); return; }
+      graph.d3Force('link').distance(value);
+      graph.d3ReheatSimulation();
+    },
+    setKeepsPlaces(value) {
+      keepsPlaces = value;
+      if (value || !data) return;
+      for (const node of data.nodes) { node.fx = undefined; node.fy = undefined; }
+      if (graph && data.nodes.length < LARGE) graph.d3ReheatSimulation();
+    },
+    /// For tests: where the notes are on the screen.
+    places() { return data ? data.nodes.map((node) => ({ id: node.id, ...graph.graph2ScreenCoords(node.x, node.y), icon: glyphs.has(node.icon) })) : []; },
+  };
+})();
+try { webkit.messageHandlers.noteMap.postMessage({ type: 'ready' }); } catch (e) { /* in a browser */ }
+</script>
+</body>
+</html>

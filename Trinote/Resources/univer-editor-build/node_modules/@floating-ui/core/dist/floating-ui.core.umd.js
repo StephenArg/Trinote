@@ -10,8 +10,7 @@
    */
 
   const sides = ['top', 'right', 'bottom', 'left'];
-  const alignments = ['start', 'end'];
-  const placements = /*#__PURE__*/sides.reduce((acc, side) => acc.concat(side, side + "-" + alignments[0], side + "-" + alignments[1]), []);
+  const placements = /*#__PURE__*/sides.reduce((acc, side) => acc.concat(side, side + "-start", side + "-end"), []);
   const min = Math.min;
   const max = Math.max;
   const oppositeSideMap = {
@@ -65,26 +64,15 @@
   function getOppositeAlignmentPlacement(placement) {
     return placement.includes('start') ? placement.replace('start', 'end') : placement.replace('end', 'start');
   }
-  const lrPlacement = ['left', 'right'];
-  const rlPlacement = ['right', 'left'];
-  const tbPlacement = ['top', 'bottom'];
-  const btPlacement = ['bottom', 'top'];
-  function getSideList(side, isStart, rtl) {
-    switch (side) {
-      case 'top':
-      case 'bottom':
-        if (rtl) return isStart ? rlPlacement : lrPlacement;
-        return isStart ? lrPlacement : rlPlacement;
-      case 'left':
-      case 'right':
-        return isStart ? tbPlacement : btPlacement;
-      default:
-        return [];
+  function getSideList(placement, isStart, rtl) {
+    if (getSideAxis(placement) === 'y') {
+      return isStart !== !!rtl ? ['left', 'right'] : ['right', 'left'];
     }
+    return isStart ? ['top', 'bottom'] : ['bottom', 'top'];
   }
   function getOppositeAxisPlacements(placement, flipAlignment, direction, rtl) {
     const alignment = getAlignment(placement);
-    let list = getSideList(getSide(placement), direction === 'start', rtl);
+    let list = getSideList(placement, direction === 'start', rtl);
     if (alignment) {
       list = list.map(side => side + "-" + alignment);
       if (flipAlignment) {
@@ -140,49 +128,15 @@
     } = _ref;
     const sideAxis = getSideAxis(placement);
     const alignmentAxis = getAlignmentAxis(placement);
+    const sideLength = getAxisLength(sideAxis);
     const alignLength = getAxisLength(alignmentAxis);
     const side = getSide(placement);
-    const isVertical = sideAxis === 'y';
-    const commonX = reference.x + reference.width / 2 - floating.width / 2;
-    const commonY = reference.y + reference.height / 2 - floating.height / 2;
-    const commonAlign = reference[alignLength] / 2 - floating[alignLength] / 2;
-    let coords;
-    switch (side) {
-      case 'top':
-        coords = {
-          x: commonX,
-          y: reference.y - floating.height
-        };
-        break;
-      case 'bottom':
-        coords = {
-          x: commonX,
-          y: reference.y + reference.height
-        };
-        break;
-      case 'right':
-        coords = {
-          x: reference.x + reference.width,
-          y: commonY
-        };
-        break;
-      case 'left':
-        coords = {
-          x: reference.x - floating.width,
-          y: commonY
-        };
-        break;
-      default:
-        coords = {
-          x: reference.x,
-          y: reference.y
-        };
-    }
     const alignment = getAlignment(placement);
-    if (alignment) {
-      coords[alignmentAxis] += commonAlign * (alignment === 'end' ? 1 : -1) * (rtl && isVertical ? -1 : 1);
-    }
-    return coords;
+    const commonAlign = reference[alignLength] / 2 - floating[alignLength] / 2;
+    return {
+      [sideAxis]: side === 'top' || side === 'left' ? reference[sideAxis] - floating[sideLength] : reference[sideAxis] + reference[sideLength],
+      [alignmentAxis]: reference[alignmentAxis] + reference[alignLength] / 2 - floating[alignLength] / 2 + (alignment ? commonAlign * (alignment === 'end' ? 1 : -1) * (rtl && sideAxis === 'y' ? -1 : 1) : 0)
+    };
   }
 
   /**
@@ -229,16 +183,21 @@
       height: rects.floating.height
     } : rects.reference;
     const offsetParent = await (platform.getOffsetParent == null ? void 0 : platform.getOffsetParent(elements.floating));
-    const offsetScale = (await (platform.isElement == null ? void 0 : platform.isElement(offsetParent))) && (await (platform.getScale == null ? void 0 : platform.getScale(offsetParent))) || {
-      x: 1,
-      y: 1
-    };
     const elementClientRect = rectToClientRect(platform.convertOffsetParentRelativeRectToViewportRelativeRect ? await platform.convertOffsetParentRelativeRectToViewportRelativeRect({
       elements,
       rect,
       offsetParent,
       strategy
     }) : rect);
+
+    // A zero-length axis carries no scale, so fall back to the other one: CSS
+    // zoom is uniform, and that is the only scaling a Window offsetParent has.
+    const scaleX = rect.width ? elementClientRect.width / rect.width : 0;
+    const scaleY = rect.height ? elementClientRect.height / rect.height : 0;
+    const offsetScale = (await (platform.isElement == null ? void 0 : platform.isElement(offsetParent))) && (await (platform.getScale == null ? void 0 : platform.getScale(offsetParent))) || {
+      x: scaleX || scaleY || 1,
+      y: scaleY || scaleX || 1
+    };
     return {
       top: (clippingClientRect.top - elementClientRect.top + paddingObject.top) / offsetScale.y,
       bottom: (elementClientRect.bottom - clippingClientRect.bottom + paddingObject.bottom) / offsetScale.y,
@@ -355,8 +314,6 @@
     options,
     async fn(state) {
       const {
-        x,
-        y,
         placement,
         rects,
         platform,
@@ -372,10 +329,6 @@
         return {};
       }
       const paddingObject = getPaddingObject(padding);
-      const coords = {
-        x,
-        y
-      };
       const axis = getAlignmentAxis(placement);
       const length = getAxisLength(axis);
       const arrowDimensions = await platform.getDimensions(element);
@@ -383,8 +336,8 @@
       const minProp = isYAxis ? 'top' : 'left';
       const maxProp = isYAxis ? 'bottom' : 'right';
       const clientProp = isYAxis ? 'clientHeight' : 'clientWidth';
-      const endDiff = rects.reference[length] + rects.reference[axis] - coords[axis] - rects.floating[length];
-      const startDiff = coords[axis] - rects.reference[axis];
+      const endDiff = rects.reference[length] + rects.reference[axis] - state[axis] - rects.floating[length];
+      const startDiff = state[axis] - rects.reference[axis];
       const arrowOffsetParent = await (platform.getOffsetParent == null ? void 0 : platform.getOffsetParent(element));
       let clientSize = arrowOffsetParent ? arrowOffsetParent[clientProp] : 0;
 
@@ -413,7 +366,7 @@
       const shouldAddOffset = !middlewareData.arrow && getAlignment(placement) != null && center !== offset && rects.reference[length] / 2 - (center < minPadding ? minPadding : maxPadding) - arrowDimensions[length] / 2 < 0;
       const alignmentOffset = shouldAddOffset ? center < minPadding ? center - minPadding : center - max : 0;
       return {
-        [axis]: coords[axis] + alignmentOffset,
+        [axis]: state[axis] + alignmentOffset,
         data: {
           [axis]: offset,
           centerOffset: center - offset - alignmentOffset,
@@ -427,13 +380,7 @@
   });
 
   function getPlacementList(alignment, autoAlignment, allowedPlacements) {
-    const allowedPlacementsSortedByAlignment = alignment ? [...allowedPlacements.filter(placement => getAlignment(placement) === alignment), ...allowedPlacements.filter(placement => getAlignment(placement) !== alignment)] : allowedPlacements.filter(placement => getSide(placement) === placement);
-    return allowedPlacementsSortedByAlignment.filter(placement => {
-      if (alignment) {
-        return getAlignment(placement) === alignment || (autoAlignment ? getOppositeAlignmentPlacement(placement) !== placement : false);
-      }
-      return true;
-    });
+    return alignment ? [...allowedPlacements.filter(placement => getAlignment(placement) === alignment), ...(autoAlignment ? allowedPlacements.filter(placement => getAlignment(placement) === getOppositeAlignmentPlacement(alignment)) : [])] : allowedPlacements.filter(placement => getSide(placement) === placement);
   }
   /**
    * Optimizes the visibility of the floating element by choosing the placement
@@ -449,7 +396,7 @@
       name: 'autoPlacement',
       options,
       async fn(state) {
-        var _middlewareData$autoP, _middlewareData$autoP2, _placementsThatFitOnE;
+        var _middlewareData$autoP, _middlewareData$autoP2;
         const {
           rects,
           middlewareData,
@@ -487,33 +434,23 @@
           overflows: currentOverflows
         }];
         const nextPlacement = placements$1[currentIndex + 1];
-
-        // There are more placements to check.
-        if (nextPlacement) {
-          return {
-            data: {
-              index: currentIndex + 1,
-              overflows: allOverflows
-            },
-            reset: {
-              placement: nextPlacement
-            }
+        let resetPlacement = nextPlacement;
+        if (!nextPlacement) {
+          // Check along the mainAxis and main crossAxis side, or only the mainAxis.
+          const getSpace = _ref => {
+            let {
+              placement,
+              overflows
+            } = _ref;
+            return getAlignment(placement) && crossAxis ? overflows[0] + overflows[1] : overflows[0];
           };
+          const placementsSortedByMostSpace = [...allOverflows].sort((a, b) => getSpace(a) - getSpace(b));
+          resetPlacement = (placementsSortedByMostSpace.find(d => d.overflows
+          // Aligned placements should not check their opposite crossAxis
+          // side.
+          .slice(0, getAlignment(d.placement) ? 2 : 3).every(v => v <= 0)) || placementsSortedByMostSpace[0]).placement;
         }
-        const placementsSortedByMostSpace = allOverflows.map(d => {
-          const alignment = getAlignment(d.placement);
-          return [d.placement, alignment && crossAxis ?
-          // Check along the mainAxis and main crossAxis side.
-          d.overflows.slice(0, 2).reduce((acc, v) => acc + v, 0) :
-          // Check only the mainAxis.
-          d.overflows[0], d.overflows];
-        }).sort((a, b) => a[1] - b[1]);
-        const placementsThatFitOnEachSide = placementsSortedByMostSpace.filter(d => d[2].slice(0,
-        // Aligned placements should not check their opposite crossAxis
-        // side.
-        getAlignment(d[0]) ? 2 : 3).every(v => v <= 0));
-        const resetPlacement = ((_placementsThatFitOnE = placementsThatFitOnEachSide[0]) == null ? void 0 : _placementsThatFitOnE[0]) || placementsSortedByMostSpace[0][0];
-        if (resetPlacement !== placement) {
+        if (nextPlacement || resetPlacement !== placement) {
           return {
             data: {
               index: currentIndex + 1,
@@ -624,28 +561,17 @@
 
           // Otherwise fallback.
           if (!resetPlacement) {
-            switch (fallbackStrategy) {
-              case 'bestFit':
-                {
-                  var _overflowsData$filter2;
-                  const placement = (_overflowsData$filter2 = overflowsData.filter(d => {
-                    if (hasFallbackAxisSideDirection) {
-                      const currentSideAxis = getSideAxis(d.placement);
-                      return currentSideAxis === initialSideAxis ||
-                      // Create a bias to the `y` side axis due to horizontal
-                      // reading directions favoring greater width.
-                      currentSideAxis === 'y';
-                    }
-                    return true;
-                  }).map(d => [d.placement, d.overflows.filter(overflow => overflow > 0).reduce((acc, overflow) => acc + overflow, 0)]).sort((a, b) => a[1] - b[1])[0]) == null ? void 0 : _overflowsData$filter2[0];
-                  if (placement) {
-                    resetPlacement = placement;
-                  }
-                  break;
-                }
-              case 'initialPlacement':
-                resetPlacement = initialPlacement;
-                break;
+            if (fallbackStrategy === 'bestFit') {
+              var _overflowsData$filter2;
+              resetPlacement = (_overflowsData$filter2 = overflowsData.filter(d => {
+                const currentSideAxis = getSideAxis(d.placement);
+                return !hasFallbackAxisSideDirection || currentSideAxis === initialSideAxis ||
+                // Create a bias to the `y` side axis due to horizontal
+                // reading directions favoring greater width.
+                currentSideAxis === 'y';
+              }).map(d => [d.placement, d.overflows.reduce((acc, overflow) => acc + (overflow > 0 ? overflow : 0), 0)]).sort((a, b) => a[1] - b[1])[0]) == null ? void 0 : _overflowsData$filter2[0];
+            } else if (fallbackStrategy === 'initialPlacement') {
+              resetPlacement = initialPlacement;
             }
           }
           if (placement !== resetPlacement) {
@@ -693,55 +619,36 @@
           strategy = 'referenceHidden',
           ...detectOverflowOptions
         } = evaluate(options, state);
-        switch (strategy) {
-          case 'referenceHidden':
-            {
-              const overflow = await platform.detectOverflow(state, {
-                ...detectOverflowOptions,
-                elementContext: 'reference'
-              });
-              const offsets = getSideOffsets(overflow, rects.reference);
-              return {
-                data: {
-                  referenceHiddenOffsets: offsets,
-                  referenceHidden: isAnySideFullyClipped(offsets)
-                }
-              };
-            }
-          case 'escaped':
-            {
-              const overflow = await platform.detectOverflow(state, {
-                ...detectOverflowOptions,
-                altBoundary: true
-              });
-              const offsets = getSideOffsets(overflow, rects.floating);
-              return {
-                data: {
-                  escapedOffsets: offsets,
-                  escaped: isAnySideFullyClipped(offsets)
-                }
-              };
-            }
-          default:
-            {
-              return {};
-            }
-        }
+        const escaped = strategy === 'escaped';
+        const overflow = await platform.detectOverflow(state, {
+          ...detectOverflowOptions,
+          ...(escaped ? {
+            altBoundary: true
+          } : {
+            elementContext: 'reference'
+          })
+        });
+        const offsets = getSideOffsets(overflow, escaped ? rects.floating : rects.reference);
+        return {
+          data: {
+            [strategy + "Offsets"]: offsets,
+            [strategy]: isAnySideFullyClipped(offsets)
+          }
+        };
       }
     };
   };
 
+  function getClientRect(left, top, right, bottom) {
+    return rectToClientRect({
+      x: left,
+      y: top,
+      width: right - left,
+      height: bottom - top
+    });
+  }
   function getBoundingRect(rects) {
-    const minX = min(...rects.map(rect => rect.left));
-    const minY = min(...rects.map(rect => rect.top));
-    const maxX = max(...rects.map(rect => rect.right));
-    const maxY = max(...rects.map(rect => rect.bottom));
-    return {
-      x: minX,
-      y: minY,
-      width: maxX - minX,
-      height: maxY - minY
-    };
+    return getClientRect(min(...rects.map(rect => rect.left)), min(...rects.map(rect => rect.top)), max(...rects.map(rect => rect.right)), max(...rects.map(rect => rect.bottom)));
   }
   function getRectsByLine(rects) {
     const sortedRects = rects.slice().sort((a, b) => a.y - b.y);
@@ -756,7 +663,7 @@
       }
       prevRect = rect;
     }
-    return groups.map(rect => rectToClientRect(getBoundingRect(rect)));
+    return groups.map(getBoundingRect);
   }
   /**
    * Provides improved positioning for inline reference elements that can span
@@ -795,7 +702,7 @@
           return {};
         }
         const clientRects = getRectsByLine(nativeClientRects);
-        const fallback = rectToClientRect(getBoundingRect(nativeClientRects));
+        const fallback = getBoundingRect(nativeClientRects);
         const paddingObject = getPaddingObject(padding);
         function getBoundingClientRect() {
           // There are two rects and they are disjoined.
@@ -809,30 +716,17 @@
             if (getSideAxis(placement) === 'y') {
               const firstRect = clientRects[0];
               const lastRect = clientRects[clientRects.length - 1];
-              const isTop = getSide(placement) === 'top';
-              const top = firstRect.top;
-              const bottom = lastRect.bottom;
-              const left = isTop ? firstRect.left : lastRect.left;
-              const right = isTop ? firstRect.right : lastRect.right;
-              return rectToClientRect({
-                x: left,
-                y: top,
-                width: right - left,
-                height: bottom - top
-              });
+              const {
+                left,
+                right
+              } = getSide(placement) === 'top' ? firstRect : lastRect;
+              return getClientRect(left, firstRect.top, right, lastRect.bottom);
             }
             const isLeftSide = getSide(placement) === 'left';
             const maxRight = max(...clientRects.map(rect => rect.right));
             const minLeft = min(...clientRects.map(rect => rect.left));
             const measureRects = clientRects.filter(rect => isLeftSide ? rect.left === minLeft : rect.right === maxRight);
-            const top = measureRects[0].top;
-            const bottom = measureRects[measureRects.length - 1].bottom;
-            return rectToClientRect({
-              x: minLeft,
-              y: top,
-              width: maxRight - minLeft,
-              height: bottom - top
-            });
+            return getClientRect(minLeft, measureRects[0].top, maxRight, measureRects[measureRects.length - 1].bottom);
           }
           return fallback;
         }
@@ -873,21 +767,16 @@
     const mainAxisMulti = originSides.has(side) ? -1 : 1;
     const crossAxisMulti = rtl && isVertical ? -1 : 1;
     const rawValue = evaluate(options, state);
-
-    // eslint-disable-next-line prefer-const
-    let {
-      mainAxis,
-      crossAxis,
-      alignmentAxis
-    } = typeof rawValue === 'number' ? {
-      mainAxis: rawValue,
-      crossAxis: 0,
-      alignmentAxis: null
-    } : {
-      mainAxis: rawValue.mainAxis || 0,
-      crossAxis: rawValue.crossAxis || 0,
-      alignmentAxis: rawValue.alignmentAxis
-    };
+    let mainAxis;
+    let crossAxis = 0;
+    let alignmentAxis;
+    if (typeof rawValue === 'number') {
+      mainAxis = rawValue;
+    } else {
+      mainAxis = rawValue.mainAxis || 0;
+      crossAxis = rawValue.crossAxis || 0;
+      alignmentAxis = rawValue.alignmentAxis;
+    }
     if (alignment && typeof alignmentAxis === 'number') {
       crossAxis = alignment === 'end' ? alignmentAxis * -1 : alignmentAxis;
     }
@@ -977,15 +866,11 @@
           },
           ...detectOverflowOptions
         } = evaluate(options, state);
-        const coords = {
-          x,
-          y
-        };
         const overflow = await platform.detectOverflow(state, detectOverflowOptions);
         const crossAxis = getSideAxis(placement);
         const mainAxis = getOppositeAxis(crossAxis);
-        let mainAxisCoord = coords[mainAxis];
-        let crossAxisCoord = coords[crossAxis];
+        let mainAxisCoord = state[mainAxis];
+        let crossAxisCoord = state[crossAxis];
         const clampCoord = (axis, coord) => clamp(coord + overflow[axis === 'y' ? 'top' : 'left'], coord, coord - overflow[axis === 'y' ? 'bottom' : 'right']);
         if (checkMainAxis) {
           mainAxisCoord = clampCoord(mainAxis, mainAxisCoord);
@@ -1022,10 +907,7 @@
     return {
       options,
       fn(state) {
-        var _rawOffset$mainAxis, _rawOffset$crossAxis;
         const {
-          x,
-          y,
           placement,
           rects,
           middlewareData
@@ -1035,26 +917,21 @@
           mainAxis: checkMainAxis = true,
           crossAxis: checkCrossAxis = true
         } = evaluate(options, state);
-        const coords = {
-          x,
-          y
-        };
         const crossAxis = getSideAxis(placement);
         const mainAxis = getOppositeAxis(crossAxis);
-        let mainAxisCoord = coords[mainAxis];
-        let crossAxisCoord = coords[crossAxis];
+        let mainAxisCoord = state[mainAxis];
+        let crossAxisCoord = state[crossAxis];
         const rawOffset = evaluate(offset, state);
-        const computedOffset = typeof rawOffset === 'number' ? {
-          mainAxis: rawOffset,
-          crossAxis: 0
-        } : {
-          mainAxis: (_rawOffset$mainAxis = rawOffset.mainAxis) != null ? _rawOffset$mainAxis : 0,
-          crossAxis: (_rawOffset$crossAxis = rawOffset.crossAxis) != null ? _rawOffset$crossAxis : 0
-        };
+        const {
+          mainAxis: mainAxisOffset = 0,
+          crossAxis: crossAxisOffset = 0
+        } = typeof rawOffset === 'number' ? {
+          mainAxis: rawOffset
+        } : rawOffset;
         if (checkMainAxis) {
           const len = mainAxis === 'y' ? 'height' : 'width';
-          const limitMin = rects.reference[mainAxis] - rects.floating[len] + computedOffset.mainAxis;
-          const limitMax = rects.reference[mainAxis] + rects.reference[len] - computedOffset.mainAxis;
+          const limitMin = rects.reference[mainAxis] - rects.floating[len] + mainAxisOffset;
+          const limitMax = rects.reference[mainAxis] + rects.reference[len] - mainAxisOffset;
           if (mainAxisCoord < limitMin) {
             mainAxisCoord = limitMin;
           } else if (mainAxisCoord > limitMax) {
@@ -1062,11 +939,12 @@
           }
         }
         if (checkCrossAxis) {
-          var _middlewareData$offse, _middlewareData$offse2;
+          var _middlewareData$offse;
           const len = mainAxis === 'y' ? 'width' : 'height';
           const isOriginSide = originSides.has(getSide(placement));
-          const limitMin = rects.reference[crossAxis] - rects.floating[len] + (isOriginSide ? ((_middlewareData$offse = middlewareData.offset) == null ? void 0 : _middlewareData$offse[crossAxis]) || 0 : 0) + (isOriginSide ? 0 : computedOffset.crossAxis);
-          const limitMax = rects.reference[crossAxis] + rects.reference[len] + (isOriginSide ? 0 : ((_middlewareData$offse2 = middlewareData.offset) == null ? void 0 : _middlewareData$offse2[crossAxis]) || 0) - (isOriginSide ? computedOffset.crossAxis : 0);
+          const offsetData = ((_middlewareData$offse = middlewareData.offset) == null ? void 0 : _middlewareData$offse[crossAxis]) || 0;
+          const limitMin = rects.reference[crossAxis] - rects.floating[len] + (isOriginSide ? offsetData : crossAxisOffset);
+          const limitMax = rects.reference[crossAxis] + rects.reference[len] + (isOriginSide ? -crossAxisOffset : offsetData);
           if (crossAxisCoord < limitMin) {
             crossAxisCoord = limitMin;
           } else if (crossAxisCoord > limitMax) {
@@ -1121,7 +999,7 @@
         } = rects.floating;
         let heightSide;
         let widthSide;
-        if (side === 'top' || side === 'bottom') {
+        if (isYAxis) {
           heightSide = side;
           widthSide = alignment === ((await (platform.isRTL == null ? void 0 : platform.isRTL(elements.floating))) ? 'start' : 'end') ? 'left' : 'right';
         } else {

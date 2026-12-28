@@ -379,7 +379,7 @@ enum NoteCreationTitle {
         formatter.locale = Locale(identifier: "en_GB_POSIX")
         formatter.timeZone = .current
         formatter.dateFormat = "dd-MM-yyyy HH:mm:ss"
-        return "Note \(formatter.string(from: date))"
+        return String(localized: "Note \(formatter.string(from: date))", comment: "Title of a new note without one: the date and time")
     }
 }
 

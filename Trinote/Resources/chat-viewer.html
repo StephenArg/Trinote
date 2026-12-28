@@ -77,7 +77,7 @@
     details.card[open] > summary::before { transform: rotate(45deg); }
     details.card > .body { padding: 0 12px 10px; font-size: 14px; }
     details.thinking > .body { opacity: 0.85; }
-    details.tool .tool-name { font-family: ui-monospace, Menlo, monospace; font-weight: 600; }
+    details.tool .tool-name { font-weight: 600; }
     details.tool.error > summary { color: var(--danger); }
     .tool-label { font-size: 12px; color: var(--muted); margin: 6px 0 3px; text-transform: uppercase; letter-spacing: 0.04em; }
     .tool-io { white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; background: var(--code-bg); border-radius: 8px; padding: 8px; max-height: 260px; overflow: auto; margin: 0; }
@@ -164,7 +164,7 @@
             var toolKey = block.toolCallId ? 'tool:' + block.toolCallId : key;
             var status = toolStatus(block);
             return card(toolKey, 'tool' + (block.toolError ? ' error' : ''),
-                '<span class="tool-name">' + esc(block.toolName) + '</span>' + (status ? '<span class="status">' + esc(status) + '</span>' : ''),
+                '<span class="tool-name">' + esc(block.toolTitle || block.toolName) + '</span>' + (status ? '<span class="status">' + esc(status) + '</span>' : ''),
                 (block.toolInput ? '<div class="tool-label">' + esc(label('input')) + '</div><pre class="tool-io">' + esc(block.toolInput) + '</pre>' : '')
                 + (block.toolResult ? '<div class="tool-label">' + esc(label('result')) + '</div><pre class="tool-io">' + esc(block.toolResult) + '</pre>' : ''));
         case 'image':

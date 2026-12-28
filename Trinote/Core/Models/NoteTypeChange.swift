@@ -70,7 +70,7 @@ enum NoteTypeChange {
             case .mindMap: return "bx bx-sitemap"
             case .relationMap: return "bx bx-shape-polygon"
             case .llmChat: return "bx bx-message-square-dots"
-            case .render: return "bx bx-extension"
+            case .render: return "bx bx-detail"
             case .webView: return "bx bx-globe-alt"
             case .code: return "bx bx-code"
             case .markdown: return "bx bxl-markdown"
@@ -143,7 +143,7 @@ enum NoteTypeChange {
 
     /// A collection's view (`#viewType`), from desktop's view switcher. Grid is what a collection shows without one.
     enum CollectionView: String, CaseIterable, Identifiable, Sendable {
-        case grid, list, calendar, table, geoMap, board, presentation, dashboard
+        case grid, list, calendar, table, geoMap, board, presentation, dashboard, tasks
 
         var id: String { rawValue }
 
@@ -157,6 +157,7 @@ enum NoteTypeChange {
             case .board: return String(localized: "Board", comment: "Collection view type")
             case .presentation: return String(localized: "Presentation", comment: "Note type")
             case .dashboard: return String(localized: "Dashboard", comment: "Collection view type")
+            case .tasks: return String(localized: "Task List", comment: "Collection view type")
             }
         }
 
@@ -170,6 +171,7 @@ enum NoteTypeChange {
             case .board: return "bx bx-columns"
             case .presentation: return "bx bx-rectangle"
             case .dashboard: return "bx bxs-dashboard"
+            case .tasks: return "bx bx-task"
             }
         }
 
@@ -182,25 +184,16 @@ enum NoteTypeChange {
             default: return .collection
             }
         }
-
-        /// The views this app draws itself; the rest show as a plain collection here.
-        var isShownInApp: Bool {
-            switch self {
-            case .grid, .list, .table, .dashboard, .geoMap, .board, .presentation: return true
-            case .calendar: return false
-            }
-        }
     }
 
-    /// The views the Note Type sheet's Collection page offers. Calendar is left out: a collection switched to it
-    /// isn't drawn here (journal calendars have their own view).
+    /// The views the Note Type sheet's Collection page offers.
     static func collectionViews(serverInfo: AppInfoResponse?) -> [CollectionView] {
         CollectionView.allCases.filter { view in
             switch view {
-            case .calendar: return false
             case .board: return TriliumServerCompatibility.supportsKanbanNotes(serverInfo)
             case .presentation: return TriliumServerCompatibility.supportsPresentationNotes(serverInfo)
             case .dashboard: return TriliumServerCompatibility.supportsDashboardView(serverInfo)
+            case .tasks: return TriliumServerCompatibility.usesV0109(serverInfo)
             default: return true
             }
         }
@@ -209,7 +202,10 @@ enum NoteTypeChange {
     /// The views the collection bar's switcher swaps between: the ones drawn as documents here. Maps, boards and
     /// presentations are reached from the Note Type sheet instead.
     static func switcherCollectionViews(serverInfo: AppInfoResponse?) -> [CollectionView] {
-        NewNoteKind.collectionViews(supportsDashboard: TriliumServerCompatibility.supportsDashboardView(serverInfo))
+        NewNoteKind.collectionViews(
+            supportsDashboard: TriliumServerCompatibility.supportsDashboardView(serverInfo),
+            supportsTasks: TriliumServerCompatibility.usesV0109(serverInfo)
+        )
     }
 
     /// The view a collection shows: its `#viewType`, or Grid without one.

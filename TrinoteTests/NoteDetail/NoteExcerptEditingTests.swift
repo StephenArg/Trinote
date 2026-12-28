@@ -131,7 +131,7 @@ final class NoteExcerptEditingTests: XCTestCase {
         let plain = #"<figure class="include-note" data-note-id="plain" data-box-size="full"></figure>"#
         let web = try await makeEditor("\(plain)\(excerpt)")
         let result = try await run(web, """
-            const include = Array.from(document.querySelectorAll('button')).find((b) => b.title === 'Include');
+            const include = Array.from(document.querySelectorAll('button')).find((b) => b.title === 'Include Note');
             const positions = [];
             editor.state.doc.descendants((node, pos) => { if (node.type.name === 'includeNote') positions.push(pos); });
             return positions.map((pos) => { editor.commands.setNodeSelection(pos); return include._isActive(); });

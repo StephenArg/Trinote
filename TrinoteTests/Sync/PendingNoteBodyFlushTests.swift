@@ -41,13 +41,14 @@ final class PendingNoteBodyFlushTests: XCTestCase {
         try await super.tearDown()
     }
 
-    private func queue(_ noteId: String, _ body: String, base: String? = nil) throws {
+    private func queue(_ noteId: String, _ body: String, base: String? = nil, writtenOn: String? = nil) throws {
         try PersistenceManager.shared.upsertPendingNoteBodyUpload(
             noteId: noteId,
             body: Data(body.utf8),
             mime: "text/html",
             serverProfileId: profileId,
-            baseUtcDateModified: base
+            baseUtcDateModified: base,
+            baseBlobId: writtenOn.map { TriliumBlobId.of(Data($0.utf8)) }
         )
     }
 
@@ -84,6 +85,99 @@ final class PendingNoteBodyFlushTests: XCTestCase {
         XCTAssertTrue(copies.first?.title?.contains("ios-sync-conflict") == true)
         XCTAssertEqual(copies.first?.content, "<p>edited here</p>")
         XCTAssertEqual(queuedNoteIds(), [])
+    }
+
+    // MARK: What counts as another version
+
+    func testARenameWhileEditingIsNoConflict() async throws {
+        // Renaming moves the note's date, but its body, and so its blob, is still the one the edit began from.
+        try queue("renamed", "<p>edited</p>", base: staleBase, writtenOn: "<p>before</p>")
+        await client.setNoteResult("renamed", .success(TestFixtures.noteResponse(
+            id: "renamed", blobId: TriliumBlobId.of(Data("<p>before</p>".utf8))
+        )))
+
+        await appState.flushPendingNoteBodyUploadsIfPossible(assumeSessionIsReady: true)
+
+        let copies = await client.createNoteCalls
+        XCTAssertTrue(copies.isEmpty)
+        let uploaded = await uploadedNoteIds()
+        XCTAssertEqual(uploaded, ["renamed"])
+    }
+
+    /// An editor that stays open saves the same edit again and again: one copy takes them all.
+    func testAnEditThatGoesOnAfterAConflictStaysInItsCopy() async throws {
+        try queue("conflict", "<p>one</p>", base: staleBase, writtenOn: "<p>before</p>")
+        await client.setNoteContentResult("conflict", .success(Data("<p>edited elsewhere</p>".utf8)))
+        await client.setCreateNoteResult(.success(CreateNoteResponse(
+            note: TestFixtures.noteResponse(id: "theCopy"),
+            branch: TestFixtures.branchResponse(noteId: "theCopy", parentNoteId: "root")
+        )))
+        await appState.flushPendingNoteBodyUploadsIfPossible(assumeSessionIsReady: true)
+
+        try queue("conflict", "<p>one two</p>", base: staleBase, writtenOn: "<p>one</p>")
+        await appState.flushPendingNoteBodyUploadsIfPossible(assumeSessionIsReady: true)
+
+        var copies = await client.createNoteCalls
+        XCTAssertEqual(copies.count, 1)
+        var uploads = await client.updateNoteContentCalls
+        XCTAssertEqual(uploads.map(\.0), ["theCopy"])
+        XCTAssertEqual(uploads.last.map { String(decoding: $0.1, as: UTF8.self) }, "<p>one two</p>")
+        XCTAssertEqual(queuedNoteIds(), [])
+
+        // Someone changed the copy meanwhile (merged it, say): the next version doesn't replace that.
+        await client.setNoteResult("theCopy", .success(TestFixtures.noteResponse(id: "theCopy", blobId: "merged")))
+        try queue("conflict", "<p>one two three</p>", base: staleBase, writtenOn: "<p>one two</p>")
+        await appState.flushPendingNoteBodyUploadsIfPossible(assumeSessionIsReady: true)
+        copies = await client.createNoteCalls
+        XCTAssertEqual(copies.count, 2)
+        uploads = await client.updateNoteContentCalls
+        XCTAssertEqual(uploads.count, 1)
+    }
+
+    func testAnotherEditThatMeetsAConflictGetsACopyOfItsOwn() async throws {
+        await client.setNoteContentResult("conflict", .success(Data("<p>edited elsewhere</p>".utf8)))
+        try queue("conflict", "<p>one</p>", base: staleBase, writtenOn: "<p>before</p>")
+        await appState.flushPendingNoteBodyUploadsIfPossible(assumeSessionIsReady: true)
+        try queue("conflict", "<p>something else</p>", base: staleBase, writtenOn: "<p>before</p>")
+        await appState.flushPendingNoteBodyUploadsIfPossible(assumeSessionIsReady: true)
+        let copies = await client.createNoteCalls
+        XCTAssertEqual(copies.map(\.content), ["<p>one</p>", "<p>something else</p>"])
+    }
+
+    func testAfterAConflictTheNoteIsTheServersVersion() async throws {
+        let store = PersistenceManager.shared
+        try store.cacheNote(from: TestFixtures.noteResponse(id: "conflict", utcDateModified: staleBase), serverProfileId: profileId)
+        try store.cacheNoteContent("conflict", content: Data("<p>edited here</p>".utf8), serverProfileId: profileId, utcDateModified: staleBase)
+        try queue("conflict", "<p>edited here</p>", writtenOn: "<p>before</p>")
+        await client.setNoteContentResult("conflict", .success(Data("<p>edited elsewhere</p>".utf8)))
+
+        await appState.flushPendingNoteBodyUploadsIfPossible(assumeSessionIsReady: true)
+
+        let cached = try store.fetchCachedNote(id: "conflict", serverProfileId: profileId)
+        XCTAssertEqual(cached?.content.map { String(decoding: $0, as: UTF8.self) }, "<p>edited elsewhere</p>")
+        XCTAssertEqual(cached?.utcDateModified, "2024-01-15T13:00:00.000Z")
+    }
+
+    /// Trilium downloads a pasted web picture after the save and changes the note by itself; the edit goes on meanwhile.
+    func testTriliumTidyingTheLastUploadIsNoConflict() async throws {
+        try queue("pasted", #"<p>a</p><img src="https://example.com/a.png">"#)
+        await appState.flushPendingNoteBodyUploadsIfPossible(assumeSessionIsReady: true)
+
+        let tidied = #"<p>a</p><img src="api/attachments/abcDEF123456/image/a.png">"#
+        await client.setNoteResult("pasted", .success(TestFixtures.noteResponse(
+            id: "pasted", blobId: TriliumBlobId.of(Data(tidied.utf8)), utcDateModified: "2024-01-15T13:00:03.000Z"
+        )))
+        await client.setNoteContentResult("pasted", .success(Data(tidied.utf8)))
+        try queue(
+            "pasted", #"<p>ab</p><img src="https://example.com/a.png">"#, base: "2024-01-15T13:00:00.000Z",
+            writtenOn: #"<p>a</p><img src="https://example.com/a.png">"#
+        )
+        await appState.flushPendingNoteBodyUploadsIfPossible(assumeSessionIsReady: true)
+
+        let copies = await client.createNoteCalls
+        XCTAssertTrue(copies.isEmpty)
+        let uploaded = await uploadedNoteIds()
+        XCTAssertEqual(uploaded, ["pasted", "pasted"])
     }
 
     func testNoteDeletedOnServerIsDroppedAndTheRestUpload() async throws {

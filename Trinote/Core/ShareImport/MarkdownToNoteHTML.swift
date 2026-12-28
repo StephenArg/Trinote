@@ -17,9 +17,12 @@ enum MarkdownToNoteHTML {
         /// Takes Trilium's block markers (`<a data-trilium-block-id="…"></a>`) out of the text and writes each id on
         /// the block it marks, so a `?block=` link lands there. Needs `sourceLines`, which is how the blocks are found.
         var blockMarkers = false
+        /// Turns Trilium's `[[noteId]]` links into note links, showing these titles by note id (the id itself without
+        /// one). `nil` leaves the text as it is.
+        var wikiLinkTitles: [String: String]?
 
         static let noteImport = Options()
-        static let preview = Options(mermaidFencesAsDiagrams: true, taskLists: true)
+        static let preview = Options(mermaidFencesAsDiagrams: true, taskLists: true, wikiLinkTitles: [:])
 
         /// `preview` with the server's task states.
         static func preview(taskStates: [TaskStateDefinition]) -> Options {
@@ -29,8 +32,9 @@ enum MarkdownToNoteHTML {
         }
 
         /// A Markdown note's preview: `preview(taskStates:)` with the source lines its split view lines up by.
-        static func markdownNote(taskStates: [TaskStateDefinition]) -> Options {
+        static func markdownNote(taskStates: [TaskStateDefinition], noteTitles: [String: String] = [:]) -> Options {
             var options = preview(taskStates: taskStates)
+            options.wikiLinkTitles = noteTitles
             options.sourceLines = true
             options.blockMarkers = true
             return options
@@ -112,7 +116,7 @@ enum MarkdownToNoteHTML {
             return String(html[..<tagEnd]) + mark + String(html[tagEnd...])
         }
 
-        let ctx = InlineContext(linkRefs: linkRefs, footnoteDefs: footnoteDefs, abbrDefs: abbrDefs)
+        let ctx = InlineContext(linkRefs: linkRefs, footnoteDefs: footnoteDefs, abbrDefs: abbrDefs, wikiLinkTitles: options.wikiLinkTitles)
         var html: [String] = []
         var i = 0
         var paragraphLines: [String] = []
@@ -179,11 +183,10 @@ enum MarkdownToNoteHTML {
                 if options.mermaidFencesAsDiagrams, langKey.lowercased() == "mermaid" {
                     // Exact class="mermaid" so HTMLNoteView’s detector injects vendor/mermaid.min.js.
                     html.append(marked("<div class=\"mermaid\">\(code)</div>", at: blockStart))
-                } else if lang.isEmpty {
-                    html.append(marked("<pre><code>\(code)</code></pre>", at: blockStart))
                 } else {
-                    let safeLang = escapeAttribute(lang)
-                    html.append(marked("<pre><code class=\"language-\(safeLang)\">\(code)</code></pre>", at: blockStart))
+                    // The names Trilium's text editor and exports know. `mermaid` stays: Trilium draws it as a diagram.
+                    let language = langKey == "mermaid" ? langKey : CodeNoteLanguage.codeBlockLanguage(forMarkdownName: langKey)
+                    html.append(marked("<pre><code class=\"language-\(language)\">\(code)</code></pre>", at: blockStart))
                 }
                 continue
             }
@@ -869,6 +872,7 @@ enum MarkdownToNoteHTML {
         var linkRefs: [String: (url: String, title: String?)]
         var footnoteDefs: [String: String]
         var abbrDefs: [String: String]
+        var wikiLinkTitles: [String: String]?
     }
 
     static func renderInline(_ text: String, ctx: InlineContext = InlineContext(linkRefs: [:], footnoteDefs: [:], abbrDefs: [:])) -> String {
@@ -910,6 +914,13 @@ enum MarkdownToNoteHTML {
                     i = inline.endIndex
                     continue
                 }
+            }
+
+            // Trilium note links [[noteId]], with a path before the id and a query after it
+            if let titles = ctx.wikiLinkTitles, text[i] == "[", let link = parseWikiLink(from: text[i...]) {
+                result += "<a class=\"reference-link\" href=\"#root/\(escapeAttribute(link.path + link.query))\">\(escapeHTML(titles[link.noteId] ?? link.text))</a>"
+                i = link.endIndex
+                continue
             }
 
             // Links [text](url) / [text][ref] / [text]
@@ -1054,6 +1065,36 @@ enum MarkdownToNoteHTML {
         let inner = String(text[contentStart..<found])
         guard !inner.isEmpty, !inner.contains(" ") else { return nil }
         return ("<\(tag)>\(escapeHTML(inner))</\(tag)>", text.index(found, offsetBy: close.count))
+    }
+
+    /// The notes that `[[…]]` links in `markdown` point at, for their titles.
+    static func wikiLinkNoteIds(in markdown: String) -> Set<String> {
+        guard markdown.contains("[[") else { return [] }
+        var ids: Set<String> = []
+        var rest = markdown[...]
+        while let open = rest.range(of: "[[") {
+            if let link = parseWikiLink(from: rest[open.lowerBound...]) {
+                ids.insert(link.noteId)
+                rest = rest[link.endIndex...]
+            } else {
+                rest = rest[rest.index(after: open.lowerBound)...]
+            }
+        }
+        return ids
+    }
+
+    /// `[[noteId]]` or `[[root/parent/noteId?block=a1]]` at the start of `text`.
+    private static func parseWikiLink(from text: Substring) -> (path: String, query: String, noteId: String, text: String, endIndex: String.Index)? {
+        guard text.hasPrefix("[["), let close = text.range(of: "]]"),
+              text.index(text.startIndex, offsetBy: 2) < close.lowerBound else { return nil }
+        let inside = text[text.index(text.startIndex, offsetBy: 2)..<close.lowerBound]
+        guard !inside.contains("]"), !inside.contains("\n") else { return nil }
+        let target = inside.trimmingCharacters(in: .whitespaces)
+        let queryStart = target.firstIndex(of: "?") ?? target.endIndex
+        var path = String(target[..<queryStart])
+        if path.hasPrefix("root/") { path.removeFirst("root/".count) }
+        guard let noteId = path.split(separator: "/").last.map(String.init), !noteId.isEmpty else { return nil }
+        return (path, String(target[queryStart...]), noteId, target, close.upperBound)
     }
 
     private static func parseLink(

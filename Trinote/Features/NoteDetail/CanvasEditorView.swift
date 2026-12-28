@@ -4,6 +4,37 @@ import WebKit
 /// Observable bridge that lets the parent view call into the canvas WKWebView.
 final class CanvasEditorBridge: ObservableObject {
     fileprivate weak var coordinator: CanvasEditorView.Coordinator?
+    @Published var sheet: CanvasEditorSheet?
+    /// The background and grid of the drawing, for the menu's marks.
+    @Published fileprivate(set) var look = CanvasLook()
+    let library = CanvasLibraryStore()
+
+    /// Shows a note on the canvas: an image note as its picture, any other as a card.
+    func insertNote(_ noteId: String, picture: CanvasNotePicture?) {
+        coordinator?.call("window.canvasBridge.insertNote(noteId, picture);", ["noteId": noteId, "picture": picture?.javaScriptValue ?? NSNull()])
+    }
+
+    /// Links the selected shapes to a note, or adds its title as a linked text when nothing is selected.
+    func linkNote(_ noteId: String, title: String) {
+        coordinator?.call("window.canvasBridge.linkNote(noteId, title);", ["noteId": noteId, "title": title])
+    }
+
+    func run(_ command: CanvasEditorCommand) {
+        coordinator?.call("window.canvasBridge.run(command);", ["command": command.rawValue])
+    }
+
+    func setLook(_ look: CanvasLook) {
+        coordinator?.call(
+            "window.canvasBridge.setLook({ viewBackgroundColor: background, gridModeEnabled: grid });",
+            ["background": look.background, "grid": look.showsGrid]
+        )
+    }
+
+    /// Adds a library file to the canvas's library; `false` when Excalidraw can't read it.
+    @MainActor
+    func addLibrary(_ file: String) async -> Bool {
+        await coordinator?.run("await window.canvasBridge.addLibrary(file);", ["file": file]) ?? false
+    }
 
     func getSceneData(completion: @escaping (_ json: String, _ svg: String) -> Void) {
         guard let coordinator else {
@@ -20,10 +51,16 @@ struct CanvasEditorView: UIViewRepresentable {
     var onSceneChanged: (() -> Void)?
     /// The note's newest saved scene (Autosave updates it), shown if the page reloads after its process ended.
     var currentJSON: (() -> String)?
+    /// Loads pictures the drawing keeps as attachments of the note, by their `fileId`s.
+    var loadPictures: (([String]) async -> [CanvasSceneFiles.Picture])?
+    var notes: CanvasNotes?
 
     func makeCoordinator() -> Coordinator {
         let coordinator = Coordinator(initialJSON: initialJSON, onSceneChanged: onSceneChanged)
         coordinator.currentJSON = currentJSON
+        coordinator.loadPictures = loadPictures
+        coordinator.notes = notes
+        coordinator.bridge = bridge
         return coordinator
     }
 
@@ -34,6 +71,11 @@ struct CanvasEditorView: UIViewRepresentable {
         let contentController = WKUserContentController()
         contentController.add(coordinator, name: "canvasReady")
         contentController.add(coordinator, name: "sceneChanged")
+        for name in Self.noteMessages { contentController.add(coordinator, name: name) }
+        contentController.add(coordinator, name: "canvasFilesNeeded")
+        contentController.addUserScript(WKUserScript(
+            source: "window.TRINOTE_CANVAS_LANGUAGE = \"\(CanvasLanguage.current)\";", injectionTime: .atDocumentStart, forMainFrameOnly: true
+        ))
         contentController.add(coordinator, name: "canvasLog")
 
         // Forward JS console to native logs
@@ -53,6 +95,7 @@ struct CanvasEditorView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.userContentController = contentController
         config.defaultWebpagePreferences.allowsContentJavaScript = true
+        notes?.registerImages(in: config)
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = coordinator
@@ -86,14 +129,22 @@ struct CanvasEditorView: UIViewRepresentable {
     func updateUIView(_ webView: WKWebView, context: Context) {
         context.coordinator.onSceneChanged = onSceneChanged
         context.coordinator.currentJSON = currentJSON
+        context.coordinator.loadPictures = loadPictures
+        context.coordinator.notes = notes
     }
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
         let uc = webView.configuration.userContentController
         uc.removeScriptMessageHandler(forName: "canvasReady")
         uc.removeScriptMessageHandler(forName: "sceneChanged")
+        uc.removeScriptMessageHandler(forName: "canvasFilesNeeded")
+        for name in noteMessages { uc.removeScriptMessageHandler(forName: name) }
         uc.removeScriptMessageHandler(forName: "canvasLog")
     }
+
+    private static let noteMessages = [
+        "canvasNotesNeeded", "canvasOpenLink", "canvasLibraryChanged", "canvasBrowseLibraries", "canvasLook"
+    ]
 
     // MARK: - Coordinator
 
@@ -101,6 +152,9 @@ struct CanvasEditorView: UIViewRepresentable {
         weak var webView: WKWebView?
         var onSceneChanged: (() -> Void)?
         var currentJSON: (() -> String)?
+        var loadPictures: (([String]) async -> [CanvasSceneFiles.Picture])?
+        var notes: CanvasNotes?
+        weak var bridge: CanvasEditorBridge?
         private let initialJSON: String
         private var canvasReady = false
         private var isRecovering = false
@@ -122,11 +176,30 @@ struct CanvasEditorView: UIViewRepresentable {
                     latest: recovering ? currentJSON?() : nil,
                     initial: initialJSON
                 ))
+                Task { @MainActor [weak self] in await self?.loadLibrary() }
 
             case "sceneChanged":
                 DispatchQueue.main.async { [weak self] in
                     self?.onSceneChanged?()
                 }
+
+            case "canvasFilesNeeded":
+                guard let fileIds = message.body as? [String] else { break }
+                Task { @MainActor [weak self] in await self?.sendPictures(fileIds) }
+
+            case "canvasNotesNeeded", "canvasOpenLink":
+                notes?.handle(message, in: webView)
+
+            case "canvasLibraryChanged":
+                guard let items = message.body as? [Any] else { break }
+                bridge?.library.save(items.compactMap(CanvasLibrary.Item.init(message:)))
+
+            case "canvasBrowseLibraries":
+                bridge?.sheet = .libraries
+
+            case "canvasLook":
+                guard let look = CanvasLook(message: message.body), look != bridge?.look else { break }
+                bridge?.look = look
 
             case "canvasLog":
                 if let msg = message.body as? String {
@@ -147,6 +220,39 @@ struct CanvasEditorView: UIViewRepresentable {
                 guard let webView, let fileURL = Bundle.main.url(forResource: "canvas-editor", withExtension: "html") else { return }
                 webView.loadFileURL(fileURL, allowingReadAccessTo: Bundle.main.bundleURL)
             }
+        }
+
+        /// Always answers, with what could be loaded: a save waits for the answer.
+        @MainActor
+        private func sendPictures(_ fileIds: [String]) async {
+            let pictures = await loadPictures?(fileIds) ?? []
+            _ = try? await webView?.callAsyncJavaScript(
+                "window.canvasBridge.addFiles(files);",
+                arguments: ["files": pictures.map(\.excalidrawFile)],
+                contentWorld: .page
+            )
+        }
+
+        fileprivate func call(_ script: String, _ arguments: [String: Any]) {
+            Task { @MainActor in await run(script, arguments) }
+        }
+
+        @MainActor @discardableResult
+        fileprivate func run(_ script: String, _ arguments: [String: Any]) async -> Bool {
+            guard canvasReady, let webView else { return false }
+            do {
+                _ = try await webView.callAsyncJavaScript(script, arguments: arguments, contentWorld: .page)
+                return true
+            } catch {
+                Log.api.error("Canvas editor call failed: \(error)")
+                return false
+            }
+        }
+
+        @MainActor
+        private func loadLibrary() async {
+            guard let items = await bridge?.library.load(), !items.isEmpty else { return }
+            await run("await window.canvasBridge.setLibrary(items);", ["items": items])
         }
 
         func loadScene(_ json: String) {
@@ -187,7 +293,7 @@ struct CanvasEditorView: UIViewRepresentable {
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
             if navigationAction.navigationType == .linkActivated {
                 if let url = navigationAction.request.url {
-                    await UIApplication.shared.open(url)
+                    ExternalLink.open(url)
                 }
                 return .cancel
             }

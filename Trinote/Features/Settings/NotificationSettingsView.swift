@@ -139,13 +139,17 @@ struct NotificationSettingsView: View {
 
     // MARK: - Server options
 
+    private var categories: [String] {
+        TriliumNotificationConstants.categories(isV0109: TriliumServerCompatibility.usesV0109(appState.serverAppInfo))
+    }
+
     private func categoriesSection(_ options: NotificationOptions) -> some View {
         Section {
-            ForEach(TriliumNotificationConstants.categories, id: \.self) { category in
+            ForEach(categories, id: \.self) { category in
                 Toggle(Self.categoryName(category), isOn: Binding(
                     get: { !options.disabledCategories.contains(category) },
                     set: { isOn in
-                        var disabled = options.disabledCategories.filter { $0 != category }
+                        var disabled = options.disabledCategories.filter { $0 != category && categories.contains($0) }
                         if !isOn { disabled.append(category) }
                         write(NotificationOptions.disabledCategoriesName, NotificationOptions.categoriesJSON(disabled)) {
                             $0.disabledCategories = disabled
@@ -212,29 +216,7 @@ struct NotificationSettingsView: View {
                 displayedComponents: .hourAndMinute
             )
             .disabled(!canEdit)
-            HStack {
-                Text(String(localized: "Default Snooze", comment: "Notification settings (Trilium's wording)"))
-                Spacer()
-                TextField(NotificationOptions.defaultSnooze, text: $snoozeText)
-                    .multilineTextAlignment(.trailing)
-                    .keyboardType(.asciiCapable)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.done)
-                    .onSubmit { saveSnooze(options) }
-                    .frame(maxWidth: 140)
-            }
-            .disabled(!canEdit)
-            if !snoozeText.isEmpty, ReminderDuration.parse(snoozeText, kind: .snooze) == nil {
-                Text(String(localized: "Enter a delay such as 10m, 1h 30m or 1d.", comment: "Snooze refused: unreadable delay (Trilium's wording)"))
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-            } else if snoozeText.trimmingCharacters(in: .whitespaces) != options.reminderDefaultSnooze, !snoozeText.isEmpty {
-                Button(String(localized: "Save Default Snooze", comment: "Notification settings: save the typed default snooze")) {
-                    saveSnooze(options)
-                }
-                .disabled(!canEdit)
-            }
+            if options.hasDefaultSnooze == true { defaultSnoozeRows(options) }
         } header: {
             Text(String(localized: "Reminders", comment: "Notification category title (Trilium's wording)"))
         } footer: {
@@ -246,8 +228,40 @@ struct NotificationSettingsView: View {
                 } else {
                     Text(String(localized: "Reminders follow this time zone on every device.", comment: "Notification settings (Trilium's wording)"))
                 }
-                Text(String(localized: "All-day reminders show at this time. Snooze offers the default snooze when a reminder sets none.", comment: "Notification settings: all-day time and default snooze explanation (adapted from Trilium)"))
+                if options.hasDefaultSnooze == true {
+                    Text(String(localized: "All-day reminders show at this time. Snooze offers the default snooze when a reminder sets none.", comment: "Notification settings: all-day time and default snooze explanation (adapted from Trilium)"))
+                } else {
+                    Text(String(localized: "All-day reminders show at this time.", comment: "Notification settings: all-day time explanation"))
+                }
             }
+        }
+    }
+
+    /// Only servers that have the option (see `NotificationOptions.reminderDefaultSnoozeName`).
+    @ViewBuilder
+    private func defaultSnoozeRows(_ options: NotificationOptions) -> some View {
+        HStack {
+            Text(String(localized: "Default Snooze", comment: "Notification settings (Trilium's wording)"))
+            Spacer()
+            TextField(NotificationOptions.defaultSnooze, text: $snoozeText)
+                .multilineTextAlignment(.trailing)
+                .keyboardType(.asciiCapable)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.done)
+                .onSubmit { saveSnooze(options) }
+                .frame(maxWidth: 140)
+        }
+        .disabled(!canEdit)
+        if !snoozeText.isEmpty, ReminderDuration.parse(snoozeText, kind: .snooze) == nil {
+            Text(String(localized: "Enter a delay such as 10m, 1h 30m or 1d.", comment: "Snooze refused: unreadable delay (Trilium's wording)"))
+                .font(.footnote)
+                .foregroundStyle(.red)
+        } else if snoozeText.trimmingCharacters(in: .whitespaces) != options.reminderDefaultSnooze, !snoozeText.isEmpty {
+            Button(String(localized: "Save Default Snooze", comment: "Notification settings: save the typed default snooze")) {
+                saveSnooze(options)
+            }
+            .disabled(!canEdit)
         }
     }
 

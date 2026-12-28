@@ -644,8 +644,19 @@ final class CalendarNoteViewModel {
 
     // MARK: - Calendar helpers
 
-    /// Compact English weekday labels indexed by `Calendar` weekday (Sunday = 1).
-    private static let compactWeekdaySymbolsSundayFirst = ["Su", "M", "Tu", "W", "Th", "F", "Sa"]
+    /// Compact weekday labels indexed by `Calendar` weekday (Sunday = 1).
+    private static let compactWeekdaySymbolsSundayFirst = compactWeekdaySymbols(locale: .current)
+
+    /// Trinote's own labels in English, the language's two-letter names ("So", "Mo") elsewhere.
+    static func compactWeekdaySymbols(locale: Locale) -> [String] {
+        guard locale.language.languageCode?.identifier != "en" else { return ["Su", "M", "Tu", "W", "Th", "F", "Sa"] }
+        let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.timeZone = .gmt
+        formatter.dateFormat = "cccccc"
+        // 4 January 1970 was a Sunday.
+        return (3..<10).map { formatter.string(from: Date(timeIntervalSince1970: Double($0) * 86_400)) }
+    }
 
     static func daysInMonth(for date: Date, calendar: Calendar = .current) -> [Date] {
         guard let range = calendar.range(of: .day, in: .month, for: date),

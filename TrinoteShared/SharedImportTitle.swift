@@ -1,11 +1,12 @@
 import Foundation
 import ImageIO
+import UniformTypeIdentifiers
 
 /// Shared naming helpers for share-import note titles / image filenames.
 enum SharedImportTitle {
     /// `Image dd-MM-yyyy HH:mm:ss` — unique when Photos (etc.) provides no real filename.
     static func timestampedImageTitle(at date: Date = Date()) -> String {
-        "Image \(formattedTimestamp(at: date))"
+        String(localized: "Image \(formattedTimestamp(at: date))", comment: "Title of a shared picture without a name: the date and time")
     }
 
     static func formattedTimestamp(at date: Date = Date()) -> String {
@@ -46,6 +47,18 @@ enum SharedImportTitle {
             return captured
         }
         return Date()
+    }
+
+    /// The name of a shared file: the one the sharing app suggests, with the file's own extension when that is left out
+    /// ("Export" for Export.zip), since the extension says what can be done with the file.
+    static func fileName(suggested: String?, loadedFrom url: URL) -> String {
+        let last = url.lastPathComponent
+        guard let suggested, !suggested.isEmpty else { return last.isEmpty ? "shared-file" : last }
+        let own = url.pathExtension
+        guard !own.isEmpty, (suggested as NSString).pathExtension.lowercased() != own.lowercased(),
+              UTType(filenameExtension: (suggested as NSString).pathExtension)?.isDynamic ?? true
+        else { return suggested }
+        return "\(suggested).\(own)"
     }
 
     /// Basenames that are placeholders, not useful note titles.

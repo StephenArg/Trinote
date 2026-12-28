@@ -1,8 +1,23 @@
 import SwiftUI
 import WebKit
 
+/// What the panel of a node has the app pick.
+enum MindMapEditorSheet: String, Identifiable {
+    case icon, note
+    var id: String { rawValue }
+}
+
 final class MindMapEditorBridge: ObservableObject {
     fileprivate weak var coordinator: MindMapEditorWebView.Coordinator?
+    @Published var sheet: MindMapEditorSheet?
+
+    fileprivate func pickedIcon(_ iconClass: String) {
+        coordinator?.run("await window.mindmapEditor.addIcon(icon);", ["icon": iconClass])
+    }
+
+    fileprivate func pickedNote(_ noteId: String) {
+        coordinator?.run("window.mindmapEditor.linkNote(noteId);", ["noteId": noteId])
+    }
 
     func getMapData(completion: @escaping (_ json: String) -> Void) {
         guard let coordinator else {
@@ -14,13 +29,17 @@ final class MindMapEditorBridge: ObservableObject {
 }
 
 struct MindMapEditorView: View {
+    let noteId: String
     let initialJSON: String
-    let bridge: MindMapEditorBridge
+    @ObservedObject var bridge: MindMapEditorBridge
     var onMapChanged: (() -> Void)?
     /// Serves `trinote-img://` photos rewritten from Trilium `api/attachments` / `api/images` URLs.
     var imageBytes: TriliumImageSchemeHandler.ByteProvider?
     /// The note's newest saved map (Autosave updates it), shown if the page reloads after its process ended.
     var currentJSON: (() -> String)?
+    /// Opens the note a node links to.
+    let openNote: (_ noteId: String) -> Void
+    let noteTitle: (_ noteId: String) async -> String?
 
     var body: some View {
         MindMapEditorWebView(
@@ -28,10 +47,28 @@ struct MindMapEditorView: View {
             bridge: bridge,
             onMapChanged: onMapChanged,
             imageBytes: imageBytes,
-            currentJSON: currentJSON
+            currentJSON: currentJSON,
+            openNote: openNote,
+            noteTitle: noteTitle
         )
             .background {
                 NavigationPopGestureBlocker(blocked: true)
+            }
+            .sheet(item: $bridge.sheet) { sheet in
+                switch sheet {
+                case .icon:
+                    InlineIconPickerSheet { bridge.pickedIcon($0) }
+                case .note:
+                    NotePickerSheet(
+                        excludeNoteId: noteId,
+                        navigationTitleOverride: String(localized: "Link to a Note", comment: "Canvas editor: title of the note picker"),
+                        hidesEmbeddedTreeToolbar: true,
+                        hidesEmbeddedTreeRootHeader: true,
+                        hidesEmbeddedTreeTabsBar: true
+                    ) { pickedId, _ in
+                        bridge.pickedNote(pickedId)
+                    }
+                }
             }
     }
 }
@@ -42,20 +79,32 @@ private struct MindMapEditorWebView: UIViewRepresentable {
     var onMapChanged: (() -> Void)?
     var imageBytes: TriliumImageSchemeHandler.ByteProvider?
     var currentJSON: (() -> String)?
+    let openNote: (String) -> Void
+    let noteTitle: (String) async -> String?
 
     func makeCoordinator() -> Coordinator {
-        let coordinator = Coordinator(initialJSON: initialJSON, onMapChanged: onMapChanged)
+        Coordinator(initialJSON: initialJSON)
+    }
+
+    private func update(_ coordinator: Coordinator) {
+        coordinator.onMapChanged = onMapChanged
         coordinator.currentJSON = currentJSON
-        return coordinator
+        coordinator.onPick = { [weak bridge] in bridge?.sheet = $0 }
+        coordinator.host.openNote = openNote
+        coordinator.host.noteTitle = noteTitle
     }
 
     func makeUIView(context: Context) -> WKWebView {
         let coordinator = context.coordinator
         bridge.coordinator = coordinator
+        update(coordinator)
 
         let uc = WKUserContentController()
         uc.add(coordinator, name: "mindmapEditorReady")
         uc.add(coordinator, name: "mindmapChanged")
+        uc.add(coordinator, name: "mindmapPick")
+        coordinator.host.install(in: uc)
+        uc.addUserScript(PageTexts.mindMapEditorScript)
 
         let config = WKWebViewConfiguration()
         config.userContentController = uc
@@ -76,6 +125,7 @@ private struct MindMapEditorWebView: UIViewRepresentable {
         webView.scrollView.maximumZoomScale = 1.0
         webView.scrollView.bounces = false
         webView.allowsBackForwardNavigationGestures = false
+        webView.allowsLinkPreview = false
         if #available(iOS 16.4, *) {
             webView.isInspectable = true
         }
@@ -90,14 +140,11 @@ private struct MindMapEditorWebView: UIViewRepresentable {
 
     func updateUIView(_ webView: WKWebView, context: Context) {
         webView.applyTrinoteAppearanceMode()
-        context.coordinator.onMapChanged = onMapChanged
-        context.coordinator.currentJSON = currentJSON
+        update(context.coordinator)
     }
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
-        let uc = webView.configuration.userContentController
-        uc.removeScriptMessageHandler(forName: "mindmapEditorReady")
-        uc.removeScriptMessageHandler(forName: "mindmapChanged")
+        webView.configuration.userContentController.removeAllScriptMessageHandlers()
         (webView as? PopGestureSuppressingWKWebView)?.restoreNavigationPopGesture()
     }
 
@@ -105,7 +152,9 @@ private struct MindMapEditorWebView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         weak var webView: WKWebView?
+        let host = MindMapPageHost()
         var onMapChanged: (() -> Void)?
+        var onPick: ((MindMapEditorSheet) -> Void)?
         /// Held so the handler outlives the configuration that registered it.
         var imageSchemeHandler: TriliumImageSchemeHandler?
         var currentJSON: (() -> String)?
@@ -114,9 +163,8 @@ private struct MindMapEditorWebView: UIViewRepresentable {
         private var isRecovering = false
         private let processRecovery = WebContentProcessRecovery(label: "Mind map editor")
 
-        init(initialJSON: String, onMapChanged: (() -> Void)?) {
+        init(initialJSON: String) {
             self.initialJSON = initialJSON
-            self.onMapChanged = onMapChanged
         }
 
         func userContentController(_ uc: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -134,6 +182,8 @@ private struct MindMapEditorWebView: UIViewRepresentable {
                 DispatchQueue.main.async { [weak self] in
                     self?.onMapChanged?()
                 }
+            case "mindmapPick":
+                if let sheet = (message.body as? String).flatMap(MindMapEditorSheet.init(rawValue:)) { onPick?(sheet) }
             default:
                 break
             }
@@ -151,14 +201,13 @@ private struct MindMapEditorWebView: UIViewRepresentable {
         }
 
         func loadData(_ json: String) {
+            run("await window.mindmapEditor.load(json);", ["json": json])
+        }
+
+        func run(_ script: String, _ arguments: [String: Any]) {
             guard editorReady, let webView else { return }
-            let escaped = json
-                .replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "'", with: "\\'")
-                .replacingOccurrences(of: "\n", with: "\\n")
-                .replacingOccurrences(of: "\r", with: "\\r")
-            webView.evaluateJavaScript("window.mindmapEditor.load('\(escaped)');") { _, error in
-                if let error { Log.api.error("Failed to load mind map: \(error)") }
+            webView.callAsyncJavaScript(script, arguments: arguments, in: nil, in: .page) { result in
+                if case .failure(let error) = result { Log.api.error("Mind map script failed: \(error)") }
             }
         }
 

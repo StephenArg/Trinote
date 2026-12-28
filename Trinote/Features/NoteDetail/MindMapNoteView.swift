@@ -5,9 +5,11 @@ struct MindMapNoteView: View {
     let json: String
     /// Serves `trinote-img://` photos rewritten from Trilium `api/attachments` / `api/images` URLs.
     var imageBytes: TriliumImageSchemeHandler.ByteProvider?
+    /// Opens the note a node links to.
+    let openNote: (_ noteId: String) -> Void
 
     var body: some View {
-        MindMapWebView(json: json, imageBytes: imageBytes)
+        MindMapWebView(json: json, imageBytes: imageBytes, openNote: openNote)
             // Full-size host so the blocker joins the nav hierarchy (zero-frame hosts often don't).
             .background {
                 NavigationPopGestureBlocker(blocked: true)
@@ -18,12 +20,16 @@ struct MindMapNoteView: View {
 private struct MindMapWebView: UIViewRepresentable {
     let json: String
     var imageBytes: TriliumImageSchemeHandler.ByteProvider?
+    let openNote: (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> WKWebView {
         let uc = WKUserContentController()
         uc.add(context.coordinator, name: "mindmapViewerReady")
+        context.coordinator.host.openNote = openNote
+        context.coordinator.host.install(in: uc)
+        uc.addUserScript(PageTexts.viewerScript)
         let config = WKWebViewConfiguration()
         config.userContentController = uc
         if let imageBytes {
@@ -40,6 +46,7 @@ private struct MindMapWebView: UIViewRepresentable {
         webView.scrollView.maximumZoomScale = 1.0
         webView.scrollView.bounces = false
         webView.allowsBackForwardNavigationGestures = false
+        webView.allowsLinkPreview = false
         if #available(iOS 16.4, *) {
             webView.isInspectable = true
         }
@@ -53,16 +60,18 @@ private struct MindMapWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
+        context.coordinator.host.openNote = openNote
         context.coordinator.json = json
         context.coordinator.renderIfNeeded()
     }
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "mindmapViewerReady")
+        webView.configuration.userContentController.removeAllScriptMessageHandlers()
         (webView as? PopGestureSuppressingWKWebView)?.restoreNavigationPopGesture()
     }
 
     class Coordinator: NSObject, WKScriptMessageHandler {
+        let host = MindMapPageHost()
         var json: String = ""
         /// Held so the handler outlives the configuration that registered it.
         var imageSchemeHandler: TriliumImageSchemeHandler?
@@ -83,17 +92,8 @@ private struct MindMapWebView: UIViewRepresentable {
             guard isReady, let webView else { return }
             guard json != lastRenderedJSON else { return }
             lastRenderedJSON = json
-
-            let escaped = json
-                .replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "'", with: "\\'")
-                .replacingOccurrences(of: "\n", with: "\\n")
-                .replacingOccurrences(of: "\r", with: "\\r")
-
-            webView.evaluateJavaScript("window.mindmapViewer.load('\(escaped)');") { _, error in
-                if let error {
-                    Log.api.error("Failed to inject mind map data: \(error)")
-                }
+            webView.callAsyncJavaScript("await window.mindmapViewer.load(json);", arguments: ["json": json], in: nil, in: .page) { result in
+                if case .failure(let error) = result { Log.api.error("Failed to draw the mind map: \(error)") }
             }
         }
     }

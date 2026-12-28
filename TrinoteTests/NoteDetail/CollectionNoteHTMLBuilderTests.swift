@@ -13,6 +13,16 @@ final class CollectionNoteHTMLBuilderTests: XCTestCase {
         haystack.components(separatedBy: needle).count - 1
     }
 
+    func testTimesFollowTheLocale() {
+        func shown(_ value: String, _ locale: String) -> String {
+            B.formattedLabelTime(value, locale: Locale(identifier: locale)).replacingOccurrences(of: "\u{202F}", with: " ")
+        }
+        XCTAssertEqual(shown("14:05", "en_US"), "2:05 PM")
+        XCTAssertEqual(shown("14:05:30", "de_DE"), "14:05")
+        XCTAssertEqual(shown("around noon", "en_US"), "around noon")
+        XCTAssertEqual(shown("25:00", "en_US"), "25:00")
+    }
+
     func testGridCardsLinkToEveryChildInOrder() {
         let html = B.grid(items: [
             M.PageItem(child: child("a"), body: .html(kind: "text", html: "<p>Hello</p>")),

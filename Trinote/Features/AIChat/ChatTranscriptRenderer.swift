@@ -11,6 +11,8 @@ struct ChatTranscriptBlock: Encodable, Equatable, Sendable {
     var html: String?
     var text: String?
     var toolName: String?
+    /// The tool's name in words.
+    var toolTitle: String?
     /// Keeps a tool card open across redraws, and from the streamed reply into the stored one.
     var toolCallId: String?
     var toolInput: String?
@@ -39,6 +41,7 @@ struct ChatTranscriptBlock: Encodable, Equatable, Sendable {
         return ChatTranscriptBlock(
             type: "tool",
             toolName: call.toolName,
+            toolTitle: AIToolNames.title(for: call.toolName),
             toolCallId: call.id,
             toolInput: input,
             toolResult: call.result,
@@ -239,11 +242,13 @@ enum ChatTranscriptRenderer {
             return String(localized: "Searching the web…", comment: "AI chat: a web search runs")
         case "search_notes":
             return String(localized: "Searching your notes…", comment: "AI chat: the model searches the notes")
-        case "get_note", "get_note_content", "get_note_attachments", "get_attachment_content":
+        case "get_note", "get_note_content", "get_note_attachments", "get_attachment_content", "read_note_data":
             return String(localized: "Reading a note…", comment: "AI chat: the model reads a note")
-        case "set_note_content", "append_to_note", "edit_note_content", "rename_note":
+        case "set_note_content", "append_to_note", "edit_note_content", "rename_note", "edit_note_data":
             return String(localized: "Editing a note…", comment: "AI chat: the model changes a note")
         default:
+            let title = AIToolNames.title(for: toolName)
+            if title != toolName { return title + "…" }
             return String(
                 format: String(localized: "Running %@…", comment: "AI chat: a tool runs; %@ is its name"),
                 locale: .current,

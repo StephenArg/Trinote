@@ -17,6 +17,10 @@ enum TriliumNotificationSignal: Sendable {
     case alert(notificationId: String)
     /// `transient-notifications`: transients that changed or ended; `seq` counts the messages.
     case transients(seq: Int, changed: [TriliumTransientNotification], removed: [String])
+    /// `reminder-list-changed` (Trilium v0.109+): a reminder was added, changed, answered or removed.
+    case remindersChanged
+    /// `reminder-status-changed` (Trilium v0.109+): the status of these notes' reminders may have changed.
+    case reminderStatusChanged(noteIds: [String])
 }
 
 /// Minimal Trilium-style WebSocket client: same host/path as HTTP, shared cookies, debounced sync trigger.
@@ -268,6 +272,10 @@ final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
                   let changed = try? JSONDecoder().decode([TriliumTransientNotification].self, from: data)
             else { return .listChanged }
             return .transients(seq: seq, changed: changed, removed: removed)
+        case "reminder-list-changed":
+            return .remindersChanged
+        case "reminder-status-changed":
+            return .reminderStatusChanged(noteIds: message["noteIds"] as? [String] ?? [])
         default:
             return nil
         }

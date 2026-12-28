@@ -154,7 +154,8 @@ body { display: flex; flex-direction: column; }
   padding-top: 0;
   padding-bottom: 2px;
 }
-/* Bottom row: the scrolling toolbar, then the hide-keyboard button pinned at its end (iPhone sideways typing). */
+/* Bottom row: the scrolling toolbar, then the hide-keyboard button pinned at its end (iPhone, `setLandscapeTyping` and
+   `setHideKeyboardButton`). */
 .toolbar-row { display: flex; align-items: center; }
 .toolbar-row > .toolbar { flex: 1 1 auto; min-width: 0; }
 .toolbar-hide-keyboard {
@@ -169,7 +170,8 @@ body { display: flex; flex-direction: column; }
 .toolbar-hide-keyboard svg { width: 24px; height: 24px; }
 /* Sideways typing on iPhone: one toolbar row (the insert tools come down from the top row) and a way to lower
    the keyboard, as the note's top bar (with Back) is hidden until it's down. */
-body.landscape-typing .toolbar-hide-keyboard { display: flex; }
+body.landscape-typing .toolbar-hide-keyboard,
+body.offers-hide-keyboard .toolbar-hide-keyboard { display: flex; }
 body.landscape-typing #toolbar-swap,
 body.landscape-typing #toolbar-swap-sep { display: none; }
 /* Insert tools wrapper — holds Image…Code block when pinned to top toolbar */
@@ -398,6 +400,8 @@ body.landscape-typing #toolbar-swap-sep { display: none; }
 .tiptap ul[data-type="taskList"] > li > label {
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
 }
+/* The text takes what the box leaves, so a wide table or code block scrolls instead of widening the note. */
+.tiptap ul[data-type="taskList"] > li > div { flex: 1 1 auto; min-width: 0; }
 /* TipTap puts copy in div > p; dropping first-p top margin avoids text sitting low vs checkbox */
 .tiptap ul[data-type="taskList"] > li > div > p:first-child { margin-top: 0; }
 .tiptap ul[data-type="taskList"] > li > p:first-child { margin-top: 0; }
@@ -499,11 +503,12 @@ body.landscape-typing #toolbar-swap-sep { display: none; }
     background: rgb(28, 28, 30);
     border-radius: 8px;
   }
-  .tiptap .tn-include-readonly__scroll .trinote-include__inner--image img,
+  .tiptap .tn-include-readonly__scroll .trinote-include__inner--image img:not(.trinote-svg-own-dark),
   .tiptap .tn-include-readonly__scroll .trinote-include__inner--image svg {
     filter: invert(0.88) hue-rotate(180deg);
     background: transparent;
   }
+  .tiptap .tn-include-readonly__scroll .trinote-include__inner--image img.trinote-svg-light { background: #fff; }
 }
 .tiptap .tn-include-readonly__scroll .trinote-include__children { margin: 0; padding-left: 1.2em; }
 .tiptap .tn-include-readonly__scroll pre { overflow: auto; max-width: 100%; }
@@ -551,7 +556,7 @@ body.landscape-typing #toolbar-swap-sep { display: none; }
 .tiptap .tn-tab-frame + .tn-tab-frame { border-top: 1px solid var(--border); }
 .tiptap .tn-tab-frame__remove { position: absolute; top: 2px; right: 2px; z-index: 1; }
 .tiptap .tn-tab-frame .trilium-tab-title { margin: 0; padding: 8px 38px 2px 12px; }
-.tiptap .tn-tab-frame .trilium-tab-title:has(> br:only-child)::before { content: 'Tab title'; opacity: 0.4; font-weight: 400; pointer-events: none; }
+.tiptap .tn-tab-frame .trilium-tab-title:has(> br:only-child)::before { content: var(--tn-text-tab-title, "Tab title"); opacity: 0.4; font-weight: 400; pointer-events: none; }
 .tiptap .tn-tab-frame .trilium-tab-panel { padding: 2px 12px 10px; }
 .tiptap blockquote { border-left: 4px solid var(--border); margin: 0.5em 0; padding: 4px 16px; opacity: 0.85; }
 /* TriliumNext CKEditor admonitions: <aside class="admonition note">… — plus legacy div[data-callout-type] */
@@ -560,24 +565,24 @@ body.landscape-typing #toolbar-swap-sep { display: none; }
 .tiptap aside.admonition > *:last-child { margin-bottom: 0; }
 .tiptap aside.admonition.note, .tiptap div[data-callout-type="note"] { border-color: #4a9eff; }
 .tiptap aside.admonition.note::before, .tiptap div[data-callout-type="note"]::before {
-  content: "Note"; display: block; font-weight: 700; font-size: 0.82em; letter-spacing: 0.02em;
+  content: var(--tn-text-note, "Note"); display: block; font-weight: 700; font-size: 0.82em; letter-spacing: 0.02em;
   margin-bottom: 6px; color: #4a9eff;
 }
 .tiptap aside.admonition.tip, .tiptap div[data-callout-type="tip"] { border-color: #3fb950; }
 .tiptap aside.admonition.tip::before, .tiptap div[data-callout-type="tip"]::before {
-  content: "Tip"; display: block; font-weight: 700; font-size: 0.82em; margin-bottom: 6px; color: #3fb950;
+  content: var(--tn-text-tip, "Tip"); display: block; font-weight: 700; font-size: 0.82em; margin-bottom: 6px; color: #3fb950;
 }
 .tiptap aside.admonition.important, .tiptap div[data-callout-type="important"] { border-color: #a371f7; }
 .tiptap aside.admonition.important::before, .tiptap div[data-callout-type="important"]::before {
-  content: "Important"; display: block; font-weight: 700; font-size: 0.82em; margin-bottom: 6px; color: #a371f7;
+  content: var(--tn-text-important, "Important"); display: block; font-weight: 700; font-size: 0.82em; margin-bottom: 6px; color: #a371f7;
 }
 .tiptap aside.admonition.caution, .tiptap div[data-callout-type="caution"] { border-color: #f85149; }
 .tiptap aside.admonition.caution::before, .tiptap div[data-callout-type="caution"]::before {
-  content: "Caution"; display: block; font-weight: 700; font-size: 0.82em; margin-bottom: 6px; color: #f85149;
+  content: var(--tn-text-caution, "Caution"); display: block; font-weight: 700; font-size: 0.82em; margin-bottom: 6px; color: #f85149;
 }
 .tiptap aside.admonition.warning, .tiptap div[data-callout-type="warning"] { border-color: #d29922; }
 .tiptap aside.admonition.warning::before, .tiptap div[data-callout-type="warning"]::before {
-  content: "Warning"; display: block; font-weight: 700; font-size: 0.82em; margin-bottom: 6px; color: #d29922;
+  content: var(--tn-text-warning, "Warning"); display: block; font-weight: 700; font-size: 0.82em; margin-bottom: 6px; color: #d29922;
 }
 @media (prefers-color-scheme: dark) {
   .tiptap aside.admonition, .tiptap div[data-callout-type] { background: rgba(255,255,255,0.05); }
@@ -634,7 +639,7 @@ body.landscape-typing #toolbar-swap-sep { display: none; }
 .tiptap details.trilium-collapsible > *:not(summary):last-child { margin-bottom: 10px; }
 .tiptap details.trilium-collapsible > summary:has(> br.ProseMirror-trailingBreak:only-child)::after,
 .tiptap details.trilium-collapsible > summary:empty::after {
-  content: "Title";
+  content: var(--tn-text-title, "Title");
   color: var(--placeholder);
   font-weight: 400;
   pointer-events: none;
@@ -656,6 +661,54 @@ body.landscape-typing #toolbar-swap-sep { display: none; }
   background: rgba(128,128,128,0.1); padding: 12px; border-radius: 8px;
   font-size: 14px; font-family: "SF Mono", Menlo, monospace;
   white-space: pre; overflow-x: auto; overflow-y: visible; -webkit-overflow-scrolling: touch;
+}
+/* A code block with its language button and line numbers (`code-blocks.js`), set where the reading view sets it. */
+.tiptap .tn-code { position: relative; margin: 1em 0; max-width: 100%; }
+/* Room for the button, which stands on the upper edge. */
+.tiptap li > .tn-code, .tiptap li > div > .tn-code, .tiptap td > .tn-code, .tiptap th > .tn-code { margin: 14px 0 0.5em; }
+.tiptap .tn-code__box {
+  position: relative; overflow: hidden; border: 1px solid rgba(128,128,128,0.25); border-radius: 8px;
+  background: var(--trinote-code-background, rgba(128,128,128,0.1)); color: var(--trinote-code-text, inherit);
+  font: 14px/1.5 ui-monospace, Menlo, monospace;
+}
+.tiptap .tn-code pre {
+  margin: 0; padding: 12px 0 12px calc(12px + var(--tn-code-gutter, 0px)); border-radius: 0; background: none;
+  font: inherit; tab-size: var(--trinote-code-tab, 4); direction: ltr; text-align: left;
+  white-space: pre; overflow-x: auto; overflow-y: hidden;
+}
+/* As wide as the longest line and the padding after it, so the caret has room there. */
+.tiptap .tn-code pre > code {
+  display: block; box-sizing: content-box; width: max-content; min-width: calc(100% - 12px); padding: 0 12px 0 0;
+  background: none; font: inherit; color: inherit;
+}
+.tiptap .tn-code--wrap pre { white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: hidden; }
+.tiptap .tn-code--wrap pre > code { width: auto; min-width: 0; }
+.tiptap .tn-code--numbers { --tn-code-gutter: calc(var(--trinote-code-digits, 1) * 1ch + 20px); }
+.tiptap .tn-code__gutter {
+  display: none; position: absolute; left: 0; top: 0; min-height: 100%; box-sizing: content-box;
+  width: calc(var(--trinote-code-digits, 1) * 1ch); padding: 12px 10px 12px 12px; text-align: right; white-space: pre;
+  color: var(--trinote-code-gutter, #8e8e93); background: var(--trinote-code-background, transparent);
+  -webkit-user-select: none; user-select: none; pointer-events: none;
+}
+.tiptap .tn-code--numbers .tn-code__gutter { display: block; }
+.tiptap .tn-code__gutter > span { display: block; }
+.tiptap .tn-code--wrap .tn-code__gutter { box-sizing: border-box; width: calc(var(--trinote-code-digits, 1) * 1ch + 22px); }
+.tiptap .tn-code--wrap .tn-code__gutter > span { position: absolute; right: 10px; transform: translateY(-50%); }
+.tiptap .tn-code__menu {
+  position: absolute; top: -11px; right: 10px; z-index: 1; max-width: calc(100% - 20px); height: 22px; padding: 0 9px;
+  display: flex; align-items: center; gap: 4px; box-sizing: border-box; border: 1px solid rgba(128,128,128,0.25); border-radius: 11px;
+  font: 500 11.5px/1 -apple-system, system-ui, sans-serif; white-space: pre; color: #6c6c70; background: var(--editor-bg);
+  -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent;
+}
+/* A finger's width around the small button. */
+.tiptap .tn-code__menu::before { content: ""; position: absolute; inset: -9px -10px -11px; }
+.tiptap .tn-code__language { overflow: hidden; text-overflow: ellipsis; line-height: 1.4; }
+@media (prefers-color-scheme: dark) { .tiptap .tn-code__menu { color: #98989d; } }
+.tiptap .tn-code--fixed pre { max-height: var(--include-note-height, 20em); box-sizing: border-box; overflow: auto; }
+@media (min-width: 48em) {
+  .tiptap .tn-code--fixed { width: var(--include-note-width, auto); margin-left: auto; margin-right: auto; }
+  .tiptap .tn-code--fixed[data-position$="left"] { margin-left: 0; }
+  .tiptap .tn-code--fixed[data-position$="right"] { margin-right: 0; }
 }
 .tiptap code { background: rgba(128,128,128,0.1); padding: 2px 6px; border-radius: 4px; font-size: 14px; font-family: "SF Mono", Menlo, monospace; }
 .tiptap pre code { background: none; padding: 0; }
@@ -994,6 +1047,22 @@ body.landscape-typing #toolbar-swap-sep { display: none; }
   </div>
 </div>
 
+<script>
+/** A text of this page in the app's language (see PageTexts.swift), or the English one it was asked for. */
+function trinoteText(text) { return (window.trinotePageTexts && window.trinotePageTexts[text]) || text; }
+/** The same as HTML, in a `<span>`. */
+function trinoteTextSpan(text) {
+  const span = document.createElement('span');
+  span.textContent = trinoteText(text);
+  return span.outerHTML;
+}
+document.getElementById('loading').textContent = trinoteText('Loading editor…');
+document.getElementById('toolbar-hide-keyboard').title = trinoteText('Hide Keyboard');
+document.getElementById('toolbar-hide-keyboard').setAttribute('aria-label', trinoteText('Hide Keyboard'));
+['Note', 'Tip', 'Important', 'Caution', 'Warning', 'Title', 'Tab title'].forEach((text) => {
+  document.documentElement.style.setProperty('--tn-text-' + text.toLowerCase().replace(' ', '-'), JSON.stringify(trinoteText(text)));
+});
+</script>
 <script src="tiptap-bundle.min.js"></script>
 <script src="callout-extension.js"></script>
 <script src="collapsible-extension.js"></script>
@@ -1005,6 +1074,8 @@ body.landscape-typing #toolbar-swap-sep { display: none; }
 <script src="auto-sort.js"></script>
 <script src="content-blocks.js"></script>
 <script src="task-states.js"></script>
+<script src="code-blocks.js"></script>
+<script src="sort-blocks.js"></script>
 <!-- vendor/mermaid.min.js (5 MB) loads on demand: see trinoteEnsureMermaid(). -->
 <script>
 if (typeof TipTap === 'undefined') {
@@ -1059,17 +1130,17 @@ const FONT_SIZE_KINDS = [
 
 /* CKEditor / Trilium list properties (list-style-type on ul / ol) */
 const BULLET_LIST_STYLE_OPTIONS = [
-  { id: 'disc', label: 'Disc', hint: '• Default bullet' },
-  { id: 'circle', label: 'Circle', hint: '○ Hollow bullet' },
-  { id: 'square', label: 'Square', hint: '■ Square bullet' },
+  { id: 'disc', label: 'Disc', mark: '•', hint: 'Default bullet' },
+  { id: 'circle', label: 'Circle', mark: '○', hint: 'Hollow bullet' },
+  { id: 'square', label: 'Square', mark: '■', hint: 'Square bullet' },
 ];
 const ORDERED_LIST_STYLE_OPTIONS = [
-  { id: 'decimal', label: 'Decimal', hint: '1, 2, 3' },
-  { id: 'decimal-leading-zero', label: 'Decimal (leading zero)', hint: '01, 02, 03' },
-  { id: 'lower-latin', label: 'Lower Latin', hint: 'a, b, c' },
-  { id: 'upper-latin', label: 'Upper Latin', hint: 'A, B, C' },
-  { id: 'lower-roman', label: 'Lower Roman', hint: 'i, ii, iii' },
-  { id: 'upper-roman', label: 'Upper Roman', hint: 'I, II, III' },
+  { id: 'decimal', label: 'Numbers', hint: '1, 2, 3' },
+  { id: 'decimal-leading-zero', label: 'Numbers with Leading Zero', hint: '01, 02, 03' },
+  { id: 'lower-latin', label: 'Lowercase Letters', hint: 'a, b, c' },
+  { id: 'upper-latin', label: 'Uppercase Letters', hint: 'A, B, C' },
+  { id: 'lower-roman', label: 'Lowercase Roman Numerals', hint: 'i, ii, iii' },
+  { id: 'upper-roman', label: 'Uppercase Roman Numerals', hint: 'I, II, III' },
 ];
 
 let _contentTimer = null;
@@ -1335,8 +1406,8 @@ function trinoteRestoreRawBlocks(html) {
 
 /** What a locked block's card says: a label and a short plain-text excerpt of what it holds. */
 function trinoteRawBlockSummary(encoded, kind) {
-  const labels = { attachment: 'Embedded file', media: 'Embedded media' };
-  const label = labels[kind] || 'Embedded content';
+  const labels = { attachment: 'Embedded File', media: 'Embedded Media' };
+  const label = trinoteText(labels[kind] || 'Embedded Content');
   let text = '';
   try {
     const doc = new DOMParser().parseFromString(decodeURIComponent(encoded), 'text/html');
@@ -1380,7 +1451,7 @@ const TrinoteRawBlock = Image.extend({
         line.contentEditable = 'false';
         const label = document.createElement('span');
         label.className = 'tn-page-break__label';
-        label.textContent = 'Page break';
+        label.textContent = trinoteText('Page Break');
         line.appendChild(label);
         line.addEventListener('mousedown', (e) => {
           const pos = typeof getPos === 'function' ? getPos() : null;
@@ -1406,15 +1477,15 @@ const TrinoteRawBlock = Image.extend({
       titleEl.textContent = summary.label;
       const sub = document.createElement('span');
       sub.className = 'tn-include-readonly__subtitle';
-      sub.textContent = 'Edit in Trilium';
+      sub.textContent = trinoteText('Edit in Trilium');
       titleWrap.appendChild(titleEl);
       titleWrap.appendChild(sub);
       const del = document.createElement('button');
       del.type = 'button';
       del.className = 'tn-include-readonly-remove';
-      del.setAttribute('aria-label', 'Remove');
+      del.setAttribute('aria-label', trinoteText('Remove'));
       del.textContent = '\u00D7';
-      del.title = 'Remove';
+      del.title = trinoteText('Remove');
       del.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); });
       del.addEventListener('click', (e) => {
         e.preventDefault();
@@ -1542,8 +1613,8 @@ function trinoteFrameButton(label, text, onTap) {
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'tn-include-readonly-remove';
-  button.setAttribute('aria-label', label);
-  button.title = label;
+  button.setAttribute('aria-label', trinoteText(label));
+  button.title = trinoteText(label);
   button.textContent = text;
   button.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); });
   button.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
@@ -1660,9 +1731,9 @@ const TrinoteAside = trinoteContainerNode({
       bar.className = 'tn-aside-bar';
       bar.contentEditable = 'false';
       const label = document.createElement('span');
-      label.textContent = 'Aside';
+      label.textContent = trinoteText('Aside');
       bar.appendChild(label);
-      const more = trinoteFrameButton('Aside options', '\u22EF', () => {
+      const more = trinoteFrameButton('Aside Options', '\u22EF', () => {
         const pos = typeof getPos === 'function' ? getPos() : null;
         if (pos == null) return;
         const rect = more.getBoundingClientRect();
@@ -1752,11 +1823,11 @@ const MultiColumnLayout = trinoteContainerNode({
   addNodeView() {
     return ({ node, getPos }) => {
       let current = node;
-      const remove = trinoteFrameButton('Remove columns and their text', '×', () => {
+      const remove = trinoteFrameButton('Remove Columns and Their Text', '×', () => {
         const pos = getPos();
         editor.view.dispatch(editor.state.tr.delete(pos, pos + current.nodeSize));
       });
-      const frame = trinoteLayoutFrame('Columns', [remove]);
+      const frame = trinoteLayoutFrame(trinoteText('Columns'), [remove]);
       const content = document.createElement('div');
       content.className = 'trilium-multicolumn-layout';
       const applyRatios = () => {
@@ -1827,7 +1898,7 @@ const TriliumTab = trinoteContainerNode({
       let current = node;
       const dom = document.createElement('div');
       dom.className = 'tn-tab-frame';
-      const remove = trinoteFrameButton('Delete this tab', '×', () => {
+      const remove = trinoteFrameButton('Delete This Tab', '×', () => {
         const pos = getPos();
         const $pos = editor.state.doc.resolve(pos);
         // The last tab takes the whole block with it.
@@ -1875,18 +1946,18 @@ const TriliumTabs = trinoteContainerNode({
   addNodeView() {
     return ({ node, getPos }) => {
       let current = node;
-      const add = trinoteFrameButton('Add a tab', '+', () => {
+      const add = trinoteFrameButton('Add a Tab', '+', () => {
         const at = getPos() + current.nodeSize - 1;
         let tr = editor.state.tr.insert(at, trinoteNewTab());
         tr = tr.setSelection(editor.state.selection.constructor.near(tr.doc.resolve(at + 2)));
         editor.view.dispatch(tr.scrollIntoView());
         editor.view.focus();
       });
-      const remove = trinoteFrameButton('Remove tabs and their text', '×', () => {
+      const remove = trinoteFrameButton('Remove Tabs and Their Text', '×', () => {
         const pos = getPos();
         editor.view.dispatch(editor.state.tr.delete(pos, pos + current.nodeSize));
       });
-      const frame = trinoteLayoutFrame('Tabs', [add, remove]);
+      const frame = trinoteLayoutFrame(trinoteText('Tabs'), [add, remove]);
       const content = document.createElement('div');
       content.className = 'trilium-tabs';
       frame.dom.appendChild(content);
@@ -2336,7 +2407,7 @@ const TrinoteExcerptEdit = trinoteContainerNode({
         const found = trinoteFindExcerptEdit(key);
         if (found) trinoteAskForExcerptMenu(more, found.pos, found.node);
       });
-      const remove = trinoteFrameButton('Remove excerpt', '×', () => {
+      const remove = trinoteFrameButton('Remove Excerpt', '×', () => {
         trinoteFlushExcerpt(key);
         const pos = getPos();
         editor.view.dispatch(editor.state.tr.delete(pos, pos + current.nodeSize));
@@ -2462,15 +2533,15 @@ const IncludeNote = Image.extend({
       titleEl.textContent = (node.attrs.noteTitle && node.attrs.noteTitle.trim()) ? node.attrs.noteTitle : (node.attrs.noteId || '…');
       const sub = document.createElement('span');
       sub.className = 'tn-include-readonly__subtitle';
-      sub.textContent = 'Included';
+      sub.textContent = trinoteText('Included');
       titleWrap.appendChild(titleEl);
       titleWrap.appendChild(sub);
       const del = document.createElement('button');
       del.type = 'button';
       del.className = 'tn-include-readonly-remove';
-      del.setAttribute('aria-label', 'Remove included note');
+      del.setAttribute('aria-label', trinoteText('Remove Included Note'));
       del.textContent = '\u00D7';
-      del.title = 'Remove';
+      del.title = trinoteText('Remove');
       del.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); });
       del.addEventListener('click', (e) => {
         e.preventDefault();
@@ -2713,7 +2784,7 @@ function drawLinkPreviewNodeView(dom, node, block) {
   dom.style.cssText = linkPreviewStoredStyle(node);
   const data = Object.assign({}, node.attrs);
   if (!data.url) {
-    dom.innerHTML = '<span class="tn-link-preview-empty">Link preview</span>';
+    dom.innerHTML = trinoteTextSpan('Link Preview').replace('<span', '<span class="tn-link-preview-empty"');
     return;
   }
   dom.innerHTML = block ? trinoteLinkPreview.embedHTML(data) : trinoteLinkPreview.mentionHTML(data);
@@ -2874,7 +2945,7 @@ const TriliumMath = Image.extend({
       wrap.contentEditable = 'false';
       wrap.setAttribute('role', 'button');
       wrap.setAttribute('tabindex', '0');
-      wrap.setAttribute('aria-label', 'Edit LaTeX formula');
+      wrap.setAttribute('aria-label', trinoteText('Edit formula'));
       function paint(n) {
         wrap.replaceChildren();
         if (typeof window.katex === 'undefined') {
@@ -3076,7 +3147,7 @@ function trinoteParseAttachmentLinkElement(el) {
       title: (el.textContent || '').trim() || apiMatch[1],
     };
   }
-  if (href.indexOf('#/') === 0 || href.indexOf('#root') === 0) {
+  if (/^#(?:\/|root(?:[\/?]|$))/.test(href)) {
     var parsed = trinoteParseEditorHashLink(href);
     if (parsed.viewMode === 'attachments' && parsed.attachmentId) {
       return {
@@ -3187,11 +3258,55 @@ const AttachmentReference = Image.extend({
   },
 });
 
-/* Preserve Trilium `class="reference-link"` on internal note links (attachment refs use AttachmentReference). */
+/** What a list item may hold. TipTap's own rule wants a paragraph first, so an item that starts with a code block, a
+ *  heading or a table gained an empty line. A list is still not allowed first: that is how an item without text of its
+ *  own looks, and it needs a line to type on. Paragraph stays the first choice, so a new item starts with one. */
+function trinoteListItemContent() {
+  const optional = ['trinoteRawBlock', 'trinoteAside', 'multicolumnLayout', 'triliumTabs', 'trinoteExcerptEdit', 'includeNote', 'linkEmbed', 'callout', 'collapsible', 'image', 'table'];
+  const known = new Set(editorExtensions.map(e => e.name));
+  const first = ['paragraph', 'heading', 'codeBlock', 'blockquote', 'horizontalRule', ...optional.filter(name => known.has(name))];
+  return '(' + first.join(' | ') + ') block*';
+}
+
+/** A list item's own keys, except that Enter in a code block inside it adds a line of code instead of splitting the item. */
+function trinoteListItemKeys(keys) {
+  if (!keys || !keys.Enter) return keys || {};
+  return {
+    ...keys,
+    Enter: (props) => editor.state.selection.$from.parent.type.spec.code ? false : keys.Enter(props),
+  };
+}
+
+/** A new code block is Auto-detected, as in Trilium, which is a language of its own there. One that a note has without a
+ *  language (`''`) stays without. */
+const trinoteCodeBlockLanguage = {
+  addAttributes() {
+    const own = this.parent ? this.parent() : {};
+    return {
+      ...own,
+      language: { ...own.language, default: 'text-x-trilium-auto', parseHTML: (el) => own.language.parseHTML(el) || '' },
+    };
+  },
+};
+
+const TrinoteStarterKit = StarterKit.extend({
+  addExtensions() {
+    return this.parent().map(ext => {
+      if (ext.name === 'codeBlock') return ext.extend(trinoteCodeBlockLanguage);
+      return ext.name !== 'listItem' ? ext : ext.extend({
+        content() { return trinoteListItemContent(); },
+        addKeyboardShortcuts() { return trinoteListItemKeys(this.parent ? this.parent() : {}); },
+      });
+    });
+  },
+});
+
 /* Trilium to-do task states (v0.104+): `data-trilium-task-state` (+ a `title` tooltip) on the item, `checked` for every
    state that counts as completed. task-states.js holds the server's states and the tap rule; the stock node view only
    refreshes `checked` on update, so the state attribute is kept in step here too. */
 const TriliumTaskItem = TaskItem.extend({
+  content() { return trinoteListItemContent(); },
+  addKeyboardShortcuts() { return trinoteListItemKeys(this.parent ? this.parent() : {}); },
   addAttributes() {
     return {
       ...(this.parent ? this.parent() : {}),
@@ -3304,10 +3419,43 @@ function trinoteSetUpTaskStateMenu() {
   });
 }
 
+/* The schemes Trilium's text editor links (`ALLOWED_PROTOCOLS`). TipTap knows ten and drops the address of any other link
+   it loads, so a save lost every `obsidian:`, `zotero:` or `file:` link in the note. */
+const TRILIUM_LINK_SCHEMES = [
+  'http', 'https', 'ftp', 'ftps', 'mailto', 'data', 'evernote', 'file', 'facetime', 'gemini', 'git', 'gopher', 'imap',
+  'irc', 'irc6', 'jabber', 'jar', 'lastfm', 'ldap', 'ldaps', 'magnet', 'message', 'mumble', 'nfs', 'onenote', 'pop',
+  'rmi', 's3', 'sftp', 'skype', 'sms', 'spotify', 'steam', 'svn', 'udp', 'view-source', 'vlc', 'vnc', 'ws', 'wss',
+  'xmpp', 'jdbc', 'slack', 'tel', 'smb', 'zotero', 'geo', 'logseq', 'mid', 'obsidian', 'bookends', 'highlights',
+  'trilium', 'callto', 'cid',
+];
+
+/** A link's scheme in lower case, or '' for an address without one. Read as a browser does, past spaces and control characters. */
+function trinoteLinkScheme(href) {
+  const m = String(href || '').replace(/[\u0000-\u0020\u00A0\u1680\u180E\u2000-\u2029\u205F\u3000]/g, '').match(/^([a-z][a-z0-9+.-]*):/i);
+  return m ? m[1].toLowerCase() : '';
+}
+
+/** Whether an address runs code in this page. Such a link is kept as the note has it, but never as a live address here. */
+function trinoteLinkRunsCode(href) {
+  return ['javascript', 'vbscript'].includes(trinoteLinkScheme(href));
+}
+
+/** Whether a typed, pasted or picked address may become a link: one of Trilium's schemes, or none (a path or `#root/…`). */
+function trinoteCanMakeLink(href) {
+  const scheme = trinoteLinkScheme(href);
+  return !!href && (!scheme || TRILIUM_LINK_SCHEMES.includes(scheme));
+}
+
 const CustomLink = Link.extend({
+  parseHTML() { return [{ tag: 'a[href]', getAttrs: (el) => el.getAttribute('href') ? null : false }]; },
   addAttributes() {
     return {
       ...this.parent?.(),
+      href: {
+        default: null,
+        parseHTML: (element) => element.getAttribute('data-trinote-href') || element.getAttribute('href'),
+        renderHTML: ({ href }) => trinoteLinkRunsCode(href) ? { href: '#', 'data-trinote-href': href } : { href },
+      },
       class: {
         default: null,
         parseHTML: (element) => element.getAttribute('class'),
@@ -3318,10 +3466,12 @@ const CustomLink = Link.extend({
       },
     };
   },
+  // TipTap's own writes an empty address for a scheme it wouldn't create, which loses the note's.
+  renderHTML({ HTMLAttributes }) { return ['a', { class: null, ...HTMLAttributes }, 0]; },
 });
 
 const editorExtensions = [
-  StarterKit.configure({
+  TrinoteStarterKit.configure({
     heading: { levels: [1,2,3,4,5,6] },
     ...(useTriliumListStyles ? { bulletList: false, orderedList: false } : {}),
   }),
@@ -3337,7 +3487,7 @@ const editorExtensions = [
   AttachmentReference,
   LinkMention,
   LinkEmbed,
-  CustomLink.configure({ openOnClick: false, HTMLAttributes: { rel: null, target: null } }),
+  CustomLink.configure({ openOnClick: false, HTMLAttributes: { rel: null, target: null }, isAllowedUri: (href) => trinoteCanMakeLink(href) }),
   IncludeNote,
   TrinoteExcerptEdit,
   TrinoteRawBlock,
@@ -3353,7 +3503,7 @@ const editorExtensions = [
   TriliumMath,
   TaskList,
   TriliumTaskItem.configure({ nested: true }),
-  Placeholder.configure({ placeholder: 'Start writing…' }),
+  Placeholder.configure({ placeholder: trinoteText('Start writing…') }),
   Subscript,
   Superscript,
   FigureImage,
@@ -3771,6 +3921,8 @@ document.addEventListener('visibilitychange', () => {
   }));
 })();
 
+trinoteCodeBlocks.install(editor);
+
 // WKWebView / iOS: tapping the toolbar blurs the editor and collapses the DOM selection.
 // Keep the last ProseMirror ranged selection so color / highlight pickers can still apply.
 trinoteSetUpTaskStateMenu();
@@ -3926,11 +4078,11 @@ function formatIsoDateTimeWithOffset(d) {
 
 /* The Date/time menu. The first is Trilium's Alt+T default; the locale ones follow the device's language. */
 const DATETIME_FORMATS = [
-  { label: 'Date & time', format: (d) => formatTrinoteDateTimeStamp(d) },
+  { label: 'Date and Time', format: (d) => formatTrinoteDateTimeStamp(d) },
   { label: 'Date', format: (d) => formatTrinoteDateTimeStamp(d).slice(0, 10) },
   { label: 'Time', format: (d) => formatTrinoteDateTimeStamp(d).slice(11) },
-  { label: 'Long date', format: (d) => d.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }) },
-  { label: 'Local date & time', format: (d) => d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) },
+  { label: 'Long Date', format: (d) => d.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }) },
+  { label: 'Local Date and Time', format: (d) => d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) },
   { label: 'ISO 8601', format: (d) => formatIsoDateTimeWithOffset(d) },
 ];
 
@@ -3940,7 +4092,7 @@ function makeDateTimeToolbar() {
   wrapper.style.alignItems = 'center';
   const b = document.createElement('button');
   b.type = 'button';
-  b.title = 'Date/time';
+  b.title = trinoteText('Date and Time');
   b.classList.add('toolbar-btn-with-chevron');
   b.innerHTML = DATETIME_TOOLBAR_SVG + TOOLBAR_CHEVRON_SVG;
   // A heading-popup, so the toolbar's shared outside-tap and keyboard handling treat it like the block-type menu.
@@ -3955,7 +4107,7 @@ function makeDateTimeToolbar() {
       row.className = 'heading-popup-row';
       row.style.fontWeight = '400';
       const label = document.createElement('span');
-      label.textContent = f.label;
+      label.textContent = trinoteText(f.label);
       const preview = document.createElement('span');
       preview.className = 'datetime-popup-preview';
       preview.textContent = f.format(now);
@@ -4025,16 +4177,16 @@ const MATH_FORMULA_PRESETS = [
   { label: 'xₙ', tex: 'x_1' },
   { label: '∫₀¹ f', tex: '\\int_0^1 f(x)\\,dx' },
   { label: 'lim', tex: '\\lim_{x \\to 0} f(x)' },
-  { label: '∑ (display)', tex: '\\sum_{i=1}^{n} i^2', display: true },
-  { label: 'Greek', tex: '\\alpha + \\beta' },
-  { label: 'Matrix (display)', tex: '\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}', display: true },
+  { label: '∑', tex: '\\sum_{i=1}^{n} i^2', display: true },
+  { label: 'Greek letters', tex: '\\alpha + \\beta' },
+  { label: 'Matrix', tex: '\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}', display: true },
 ];
 function codeInlineGlyph() {
   return '<span class="toolbar-code-glyph" aria-hidden="true">&lt;/&gt;</span>';
 }
 function btn(title, icon, action, isActive) {
   const b = document.createElement('button');
-  b.title = title; b.innerHTML = icon;
+  b.title = trinoteText(title); b.innerHTML = icon;
   b.addEventListener('click', (e) => { e.preventDefault(); action(); });
   b._isActive = isActive || (() => false);
   appendToToolbarMount(b);
@@ -4043,7 +4195,7 @@ function btn(title, icon, action, isActive) {
 function btnWithChevron(title, iconHtml, action, isActive) {
   const b = document.createElement('button');
   b.type = 'button';
-  b.title = title;
+  b.title = trinoteText(title);
   b.classList.add('toolbar-btn-with-chevron');
   b.innerHTML = iconHtml + TOOLBAR_CHEVRON_SVG;
   b.addEventListener('click', (e) => { e.preventDefault(); action(); });
@@ -4059,46 +4211,67 @@ function sep() {
 }
 const HEADING_TOOLBAR_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 4v16h2v-7h10v7h2V4h-2v7H7V4H5z"/></svg>';
 const HEADING_KINDS = [
-  { id: 0, label: 'Paragraph', tag: 'p', fontSize: '1em' },
-  { id: 1, label: 'Heading 1', tag: 'h1', fontSize: '1.6em' },
-  { id: 2, label: 'Heading 2', tag: 'h2', fontSize: '1.4em' },
-  { id: 3, label: 'Heading 3', tag: 'h3', fontSize: '1.2em' },
-  { id: 4, label: 'Heading 4', tag: 'h4', fontSize: '1.05em' },
-  { id: 5, label: 'Heading 5', tag: 'h5', fontSize: '0.95em' },
-  { id: 6, label: 'Heading 6', tag: 'h6', fontSize: '0.85em' },
+  { id: 0, tag: 'p', fontSize: '1em' },
+  { id: 1, tag: 'h1', fontSize: '1.6em' },
+  { id: 2, tag: 'h2', fontSize: '1.4em' },
+  { id: 3, tag: 'h3', fontSize: '1.2em' },
+  { id: 4, tag: 'h4', fontSize: '1.05em' },
+  { id: 5, tag: 'h5', fontSize: '0.95em' },
+  { id: 6, tag: 'h6', fontSize: '0.85em' },
 ];
 const INSERT_BLOCKS_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M12 8.5v7M8.5 12h7"/></svg>';
 
+/** Sorts the list, the selected blocks or the table around the caret (`sort-blocks.js`). */
+function makeSortToolbar() {
+  const sort = (descending) => {
+    if (!trinoteSortBlocks.sort(editor, descending, trinoteSortTableRows)) {
+      showEditorToast(trinoteText('Put the caret in a list or a table, or select several paragraphs, to sort them.'), 3000);
+    }
+  };
+  return makePopupMenuButton('Sort', SORT_TOOLBAR_SVG, [
+    ['Sort Ascending', () => sort(false)],
+    ['Sort Descending', () => sort(true)],
+  ]);
+}
+const SORT_TOOLBAR_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5v14M4.5 15.5L8 19l3.5-3.5M16 19V5M12.5 8.5L16 5l3.5 3.5"/></svg>';
+
 /** Trilium v0.107's new blocks. Hidden until native says the server stores them (`setContentBlockSupport`). */
 function makeInsertBlocksToolbar() {
-  const wrapper = document.createElement('div');
-  wrapper.style.display = 'none';
-  wrapper.style.alignItems = 'center';
-  const b = document.createElement('button');
-  b.type = 'button';
-  b.title = 'Insert';
-  b.classList.add('toolbar-btn-with-chevron');
-  b.style.cssText = 'flex-shrink:0;border:none;background:var(--btn-bg);color:var(--fg);height:34px;border-radius:6px;cursor:pointer;-webkit-tap-highlight-color:transparent;display:inline-flex;align-items:center;justify-content:center;gap:2px;padding:0 6px;';
-  b.innerHTML = INSERT_BLOCKS_SVG + TOOLBAR_CHEVRON_SVG;
-  const popup = document.createElement('div');
-  popup.className = 'heading-popup';
-  popup._anchorButton = b;
   const ask = (message) => {
     try { window.webkit.messageHandlers.editorRequest.postMessage(message); } catch (e) {}
   };
-  [
-    ['2 columns', () => window.editorBridge.insertColumns(2)],
-    ['3 columns', () => window.editorBridge.insertColumns(3)],
-    ['4 columns', () => window.editorBridge.insertColumns(4)],
+  const wrapper = makePopupMenuButton('Insert', INSERT_BLOCKS_SVG, [
+    [2, () => window.editorBridge.insertColumns(2)],
+    [3, () => window.editorBridge.insertColumns(3)],
+    [4, () => window.editorBridge.insertColumns(4)],
     ['Tabs', () => window.editorBridge.insertTabs()],
-    ['Video or audio\u2026', () => ask({ action: 'pickMediaURL' })],
-    ['Link to block\u2026', () => ask({ action: 'pickBlockReference', excerpt: false })],
-    ['Note excerpt\u2026', () => ask({ action: 'pickBlockReference', excerpt: true })],
-  ].forEach(([label, action]) => {
+    ['Video or Audio…', () => ask({ action: 'pickMediaURL' })],
+    ['Link to Block…', () => ask({ action: 'pickBlockReference', excerpt: false })],
+    ['Note Excerpt…', () => ask({ action: 'pickBlockReference', excerpt: true })],
+  ]);
+  wrapper.style.display = 'none';
+  return wrapper;
+}
+
+/** A toolbar button that opens a menu of `[label, action]` rows; a number as the label is that many columns. */
+function makePopupMenuButton(title, icon, rows) {
+  const wrapper = document.createElement('div');
+  wrapper.style.display = 'inline-flex';
+  wrapper.style.alignItems = 'center';
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.title = trinoteText(title);
+  b.classList.add('toolbar-btn-with-chevron');
+  b.style.cssText = 'flex-shrink:0;border:none;background:var(--btn-bg);color:var(--fg);height:34px;border-radius:6px;cursor:pointer;-webkit-tap-highlight-color:transparent;display:inline-flex;align-items:center;justify-content:center;gap:2px;padding:0 6px;';
+  b.innerHTML = icon + TOOLBAR_CHEVRON_SVG;
+  const popup = document.createElement('div');
+  popup.className = 'heading-popup';
+  popup._anchorButton = b;
+  rows.forEach(([label, action]) => {
     const row = document.createElement('div');
     row.className = 'heading-popup-row';
     const text = document.createElement('span');
-    text.textContent = label;
+    text.textContent = typeof label === 'number' ? trinoteText('%lld Columns').replace('%lld', label) : trinoteText(label);
     row.appendChild(text);
     row.addEventListener('pointerdown', (e) => {
       e.preventDefault();
@@ -4148,7 +4321,7 @@ function makeHeadingToolbar() {
   wrapper.style.alignItems = 'center';
   const b = document.createElement('button');
   b.type = 'button';
-  b.title = 'Block type';
+  b.title = trinoteText('Paragraph Style');
   b.classList.add('toolbar-btn-with-chevron');
   b.style.cssText = 'flex-shrink:0;border:none;background:var(--btn-bg);color:var(--fg);font-size:15px;font-weight:600;height:34px;border-radius:6px;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation;display:flex;align-items:center;justify-content:center;gap:2px;padding:0 5px;min-width:40px;';
   b.innerHTML = HEADING_TOOLBAR_SVG + TOOLBAR_CHEVRON_SVG;
@@ -4162,7 +4335,7 @@ function makeHeadingToolbar() {
     row.style.fontSize = k.fontSize;
     if (k.id === 0) row.style.fontWeight = '400';
     const lab = document.createElement('span');
-    lab.textContent = k.label;
+    lab.textContent = k.id === 0 ? trinoteText('Paragraph') : trinoteText('Heading %lld').replace('%lld', k.id);
     row.appendChild(lab);
     function pick(e) {
       e.preventDefault();
@@ -4237,7 +4410,7 @@ sep();
 btn('Bold', ic('foundation--bold.svg'), () => editor.chain().focus().toggleBold().run(), () => editor.isActive('bold'));
 btn('Italic', ic('foundation--italic.svg'), () => editor.chain().focus().toggleItalic().run(), () => editor.isActive('italic'));
 btn('Underline', ic('foundation--underline.svg'), () => editor.chain().focus().toggleUnderline().run(), () => editor.isActive('underline'));
-btn('Strike', ic('foundation--strikethrough.svg'), () => editor.chain().focus().toggleStrike().run(), () => editor.isActive('strike'));
+btn('Strikethrough', ic('foundation--strikethrough.svg'), () => editor.chain().focus().toggleStrike().run(), () => editor.isActive('strike'));
 sep();
 btn('Superscript', ic('foundation--superscript.svg'), () => editor.chain().focus().toggleSuperscript().run(), () => editor.isActive('superscript'));
 btn('Subscript', ic('foundation--subscript.svg'), () => editor.chain().focus().toggleSubscript().run(), () => editor.isActive('subscript'));
@@ -4248,10 +4421,10 @@ if (useTriliumListStyles) {
   makeBulletListToolbar();
   makeOrderedListToolbar();
 } else {
-  btnWithChevron('Bullet list', ic('foundation--list-bullet.svg'), () => editor.chain().focus().toggleBulletList().run(), () => editor.isActive('bulletList'));
-  btnWithChevron('Ordered list', ic('foundation--list-number.svg'), () => editor.chain().focus().toggleOrderedList().run(), () => editor.isActive('orderedList'));
+  btnWithChevron('Bullet List', ic('foundation--list-bullet.svg'), () => editor.chain().focus().toggleBulletList().run(), () => editor.isActive('bulletList'));
+  btnWithChevron('Numbered List', ic('foundation--list-number.svg'), () => editor.chain().focus().toggleOrderedList().run(), () => editor.isActive('orderedList'));
 }
-btn('Task list', TASK_LIST_TOOLBAR_SVG, () => editor.chain().focus().toggleTaskList().run(), () => editor.isActive('taskList'));
+btn('To-do List', TASK_LIST_TOOLBAR_SVG, () => editor.chain().focus().toggleTaskList().run(), () => editor.isActive('taskList'));
 sep();
 
 // Color pickers — restore range before applying marks (see editorSavedRange above).
@@ -4501,11 +4674,11 @@ function restoreSelectionAfterPopup(from, to) {
 /* ── Image popup (appears above a clicked image) ── */
 const IMAGE_STYLES = [
   { id: null,                           label: 'Centered',    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="5" width="12" height="14" rx="2"/><line x1="3" y1="22" x2="21" y2="22" stroke-dasharray="2 2"/></svg>' },
-  { id: 'image-style-align-left',       label: 'Wrap left',   icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="10" height="8" rx="2"/><line x1="15" y1="5" x2="22" y2="5"/><line x1="15" y1="8" x2="22" y2="8"/><line x1="15" y1="11" x2="22" y2="11"/><line x1="2" y1="15" x2="22" y2="15"/><line x1="2" y1="18" x2="22" y2="18"/></svg>' },
-  { id: 'image-style-align-right',      label: 'Wrap right',  icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="12" y="4" width="10" height="8" rx="2"/><line x1="2" y1="5" x2="9" y2="5"/><line x1="2" y1="8" x2="9" y2="8"/><line x1="2" y1="11" x2="9" y2="11"/><line x1="2" y1="15" x2="22" y2="15"/><line x1="2" y1="18" x2="22" y2="18"/></svg>' },
-  { id: 'image-style-side',             label: 'Side image',  icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="12" y="3" width="10" height="8" rx="2"/><line x1="2" y1="4" x2="9" y2="4"/><line x1="2" y1="7" x2="9" y2="7"/><line x1="2" y1="10" x2="9" y2="10"/><line x1="2" y1="14" x2="22" y2="14"/><line x1="2" y1="17" x2="22" y2="17"/><line x1="2" y1="20" x2="22" y2="20"/></svg>' },
-  { id: 'image-style-block-align-left', label: 'Block left',  icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="12" height="14" rx="2"/></svg>' },
-  { id: 'image-style-block-align-right',label: 'Block right', icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="10" y="5" width="12" height="14" rx="2"/></svg>' },
+  { id: 'image-style-align-left',       label: 'Left, Text Around',   icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="10" height="8" rx="2"/><line x1="15" y1="5" x2="22" y2="5"/><line x1="15" y1="8" x2="22" y2="8"/><line x1="15" y1="11" x2="22" y2="11"/><line x1="2" y1="15" x2="22" y2="15"/><line x1="2" y1="18" x2="22" y2="18"/></svg>' },
+  { id: 'image-style-align-right',      label: 'Right, Text Around',  icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="12" y="4" width="10" height="8" rx="2"/><line x1="2" y1="5" x2="9" y2="5"/><line x1="2" y1="8" x2="9" y2="8"/><line x1="2" y1="11" x2="9" y2="11"/><line x1="2" y1="15" x2="22" y2="15"/><line x1="2" y1="18" x2="22" y2="18"/></svg>' },
+  { id: 'image-style-side',             label: 'Side Image',  icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="12" y="3" width="10" height="8" rx="2"/><line x1="2" y1="4" x2="9" y2="4"/><line x1="2" y1="7" x2="9" y2="7"/><line x1="2" y1="10" x2="9" y2="10"/><line x1="2" y1="14" x2="22" y2="14"/><line x1="2" y1="17" x2="22" y2="17"/><line x1="2" y1="20" x2="22" y2="20"/></svg>' },
+  { id: 'image-style-block-align-left', label: 'Left',  icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="12" height="14" rx="2"/></svg>' },
+  { id: 'image-style-block-align-right',label: 'Right', icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="10" y="5" width="12" height="14" rx="2"/></svg>' },
 ];
 const IMAGE_SIZES = [
   { label: 'Original', value: null },
@@ -4521,13 +4694,13 @@ imagePopup._targetPos = null;
 // Alignment section
 const alignLabel = document.createElement('div');
 alignLabel.className = 'image-popup-section-label';
-alignLabel.textContent = 'Alignment';
+alignLabel.textContent = trinoteText('Align');
 imagePopup.appendChild(alignLabel);
 IMAGE_STYLES.forEach(s => {
   const row = document.createElement('div');
   row.className = 'image-popup-row';
   row.dataset.style = s.id || '';
-  row.innerHTML = s.icon + '<span>' + s.label + '</span>';
+  row.innerHTML = s.icon + trinoteTextSpan(s.label);
   function pick(e) {
     e.preventDefault(); e.stopPropagation();
     const pos = imagePopup._targetPos;
@@ -4545,14 +4718,14 @@ IMAGE_STYLES.forEach(s => {
 // Size section
 const sizeLabel = document.createElement('div');
 sizeLabel.className = 'image-popup-section-label';
-sizeLabel.textContent = 'Size';
+sizeLabel.textContent = trinoteText('Size');
 imagePopup.appendChild(sizeLabel);
 const sizeGrid = document.createElement('div');
 sizeGrid.className = 'image-popup-size-grid';
 IMAGE_SIZES.forEach(sz => {
   const btn = document.createElement('div');
   btn.className = 'image-popup-size-btn';
-  btn.textContent = sz.label;
+  btn.textContent = trinoteText(sz.label);
   btn.dataset.size = sz.value || '';
   function pick(e) {
     e.preventDefault(); e.stopPropagation();
@@ -4573,7 +4746,7 @@ imagePopup.appendChild(sizeGrid);
 const captionRow = document.createElement('div');
 captionRow.className = 'image-popup-row';
 captionRow.id = 'image-popup-caption-toggle';
-captionRow.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="14" rx="2"/><line x1="7" y1="20" x2="17" y2="20"/></svg><span>Caption</span>';
+captionRow.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="14" rx="2"/><line x1="7" y1="20" x2="17" y2="20"/></svg>' + trinoteTextSpan('Caption');
 function toggleCaption(e) {
   e.preventDefault(); e.stopPropagation();
   const pos = imagePopup._targetPos;
@@ -4592,7 +4765,7 @@ imagePopup.appendChild(captionRow);
 
 const captionInput = document.createElement('input');
 captionInput.type = 'text';
-captionInput.placeholder = 'Enter caption…';
+captionInput.placeholder = trinoteText('Enter a caption…');
 captionInput.id = 'image-popup-caption-input';
 captionInput.style.cssText = 'display:none;width:100%;box-sizing:border-box;padding:8px 10px;font-size:14px;line-height:1.3;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--fg);-webkit-appearance:none;appearance:none;margin:0 4px;';
 captionInput.addEventListener('mousedown', e => { e.stopPropagation(); });
@@ -4618,7 +4791,7 @@ imagePopup.appendChild(captionInput);
 const removeRow = document.createElement('div');
 removeRow.className = 'image-popup-row';
 removeRow.style.color = '#ff3b30';
-removeRow.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><line x1="9" y1="3" x2="15" y2="3"/></svg><span>Remove</span>';
+removeRow.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><line x1="9" y1="3" x2="15" y2="3"/></svg>' + trinoteTextSpan('Remove');
 function removeImage(e) {
   e.preventDefault(); e.stopPropagation();
   const pos = imagePopup._targetPos;
@@ -4836,12 +5009,12 @@ document.addEventListener('click', function(e) {
 
 /* ---- Inline icon menu (Trilium's icon balloon: Change icon, and one transform at a time) ---- */
 const INLINE_ICON_TRANSFORMS = [
-  { cls: null, label: 'No transform' },
+  { cls: null, label: 'No Transform' },
   { cls: 'bx-rotate-90', label: 'Rotate 90°' },
   { cls: 'bx-rotate-180', label: 'Rotate 180°' },
   { cls: 'bx-rotate-270', label: 'Rotate 270°' },
-  { cls: 'bx-flip-horizontal', label: 'Flip horizontally' },
-  { cls: 'bx-flip-vertical', label: 'Flip vertically' },
+  { cls: 'bx-flip-horizontal', label: 'Flip Horizontally' },
+  { cls: 'bx-flip-vertical', label: 'Flip Vertically' },
 ];
 const INLINE_ICON_TRANSFORM_CLASSES = INLINE_ICON_TRANSFORMS.map(t => t.cls).filter(Boolean);
 /** Set while the icon picker is open for "Change Icon…": the icon it replaces. */
@@ -4867,7 +5040,7 @@ function fillInlineIconPopup() {
   const addLabel = (text) => {
     const l = document.createElement('div');
     l.className = 'image-popup-section-label';
-    l.textContent = text;
+    l.textContent = trinoteText(text);
     inlineIconPopup.appendChild(l);
   };
   const addRow = (html, active, onPick) => {
@@ -4881,7 +5054,7 @@ function fillInlineIconPopup() {
     inlineIconPopup.appendChild(row);
   };
   addLabel('Icon');
-  addRow(INLINE_ICON_TOOLBAR_SVG + '<span>Change Icon…</span>', false, () => {
+  addRow(INLINE_ICON_TOOLBAR_SVG + trinoteTextSpan('Change Icon…'), false, () => {
     inlineIconReplacePos = inlineIconPopup._targetPos;
     hideInlineIconPopup();
     try { window.webkit.messageHandlers.editorRequest.postMessage({ action: 'pickInlineIcon' }); } catch (e) {}
@@ -5125,7 +5298,7 @@ function fillLinkPreviewPopup() {
   const addLabel = (text) => {
     const l = document.createElement('div');
     l.className = 'image-popup-section-label';
-    l.textContent = text;
+    l.textContent = trinoteText(text);
     linkPreviewPopup.appendChild(l);
   };
   const addRow = (html, active, onPick) => {
@@ -5145,20 +5318,20 @@ function fillLinkPreviewPopup() {
   };
   addLabel('Link Preview');
   if (trinoteLinkPreview.isHttpUrl(url)) {
-    addRow(icons.open + '<span>Open Link</span>', false, openLinkPreviewUrl);
+    addRow(icons.open + trinoteTextSpan('Open Link'), false, openLinkPreviewUrl);
   }
   if (url) {
-    addLabel('Display');
-    addRow(icons.inline + '<span>Inline</span>', mode === 'inline', pos => setLinkPreviewDisplay(pos, 'inline'));
+    addLabel('Show As');
+    addRow(icons.inline + trinoteTextSpan('Inline'), mode === 'inline', pos => setLinkPreviewDisplay(pos, 'inline'));
     if (linkPreviewCanBeBlock(linkPreviewPopup._targetPos, node)) {
-      addRow(icons.card + '<span>Card</span>', mode === 'card', pos => setLinkPreviewDisplay(pos, 'card'));
+      addRow(icons.card + trinoteTextSpan('Card'), mode === 'card', pos => setLinkPreviewDisplay(pos, 'card'));
       if (trinoteLinkPreview.youTubeVideoId(url)) {
-        addRow(icons.video + '<span>Video</span>', mode === 'video', pos => setLinkPreviewDisplay(pos, 'video'));
+        addRow(icons.video + trinoteTextSpan('Video'), mode === 'video', pos => setLinkPreviewDisplay(pos, 'video'));
       }
     }
-    addRow(icons.link + '<span>Plain Link</span>', false, linkPreviewToPlainLink);
+    addRow(icons.link + trinoteTextSpan('Plain Link'), false, linkPreviewToPlainLink);
   }
-  addRow(icons.remove + '<span>Remove</span>', false, removeLinkPreview);
+  addRow(icons.remove + trinoteTextSpan('Remove'), false, removeLinkPreview);
 }
 
 function showLinkPreviewPopup(el, pos) {
@@ -5493,7 +5666,7 @@ function requestExplicitLinkPreview(run, mode) {
   linkPreviewDismissedUrls.delete(run.href);
   const requestId = 'lpx' + (++linkPreviewRequestSeq) + '_' + Math.random().toString(36).slice(2, 8);
   pendingLinkPreviews.set(requestId, { url: run.href, pos: run.from, explicit: true, mode });
-  showEditorToast('Getting link preview…', 30000);
+  showEditorToast(trinoteText('Getting link preview…'), 30000);
   try {
     window.webkit.messageHandlers.editorRequest.postMessage({ action: 'linkPreview', requestId, url: run.href, explicit: true });
   } catch (e) {
@@ -5552,7 +5725,7 @@ function trinoteFirstHref(html) {
 
 /** The note (and blocks) a `#root/…` link points at, or null for any other link, or one to an attachment. */
 function trinoteParseNoteHref(href) {
-  if (!href || href.indexOf('#root') !== 0) return null;
+  if (!href || !/^#root(?:[\/?]|$)/.test(href)) return null;
   const query = href.indexOf('?');
   const path = query === -1 ? href : href.slice(0, query);
   const noteId = path.split('/').filter(Boolean).pop();
@@ -5630,7 +5803,7 @@ function fillLinkMenu() {
   const addLabel = (text) => {
     const l = document.createElement('div');
     l.className = 'image-popup-section-label';
-    l.textContent = text;
+    l.textContent = trinoteText(text);
     linkMenuPopup.appendChild(l);
   };
   const addRow = (html, onPick) => {
@@ -5651,36 +5824,36 @@ function fillLinkMenu() {
   const note = trinoteParseNoteHref(run.href);
   if (note) {
     addLabel(note.block ? 'Link to Blocks' : 'Note Link');
-    addRow(icons.open + '<span>Open Note</span>', () => {
+    addRow(icons.open + trinoteTextSpan('Open Note'), () => {
       hideLinkMenu();
       trinoteEditorRequest({ action: 'openNote', noteId: note.noteId });
     });
     // An excerpt needs v0.107; a whole note goes back in either form.
     if (!note.block || trinoteContentBlocksAvailable || trinoteEmbedsTurnedIntoLinks.has(run.href)) {
-      addRow(icons.card + '<span>' + (note.block ? 'Convert to Excerpt' : 'Convert to Included Note') + '</span>', (r) => trinoteConvertNoteLink(r));
+      addRow(icons.card + trinoteTextSpan(note.block ? 'Convert to Excerpt' : 'Convert to Included Note'), (r) => trinoteConvertNoteLink(r));
     }
-    addRow(icons.remove + '<span>Remove Link</span>', (r) => {
+    addRow(icons.remove + trinoteTextSpan('Remove Link'), (r) => {
       hideLinkMenu();
       linkPreviewChain().setTextSelection({ from: r.from, to: r.to }).unsetLink().setTextSelection(r.to).run();
     });
     return;
   }
   addLabel('Link');
-  addRow(icons.open + '<span>Open Link</span>', (r) => {
+  addRow(icons.open + trinoteTextSpan('Open Link'), (r) => {
     hideLinkMenu();
     try { window.webkit.messageHandlers.editorRequest.postMessage({ action: 'openURL', url: r.href }); } catch (e) {}
   });
   if (linkPreviewsAvailable) {
-    addLabel('Show As Preview');
-    addRow(icons.inline + '<span>Inline</span>', (r) => requestExplicitLinkPreview(r, 'inline'));
+    addLabel('Show as Preview');
+    addRow(icons.inline + trinoteTextSpan('Inline'), (r) => requestExplicitLinkPreview(r, 'inline'));
     if (linkRunCanBeBlock(run)) {
-      addRow(icons.card + '<span>Card</span>', (r) => requestExplicitLinkPreview(r, 'card'));
+      addRow(icons.card + trinoteTextSpan('Card'), (r) => requestExplicitLinkPreview(r, 'card'));
       if (trinoteLinkPreview.youTubeVideoId(run.href)) {
-        addRow(icons.video + '<span>Video</span>', (r) => requestExplicitLinkPreview(r, 'video'));
+        addRow(icons.video + trinoteTextSpan('Video'), (r) => requestExplicitLinkPreview(r, 'video'));
       }
     }
   }
-  addRow(icons.remove + '<span>Remove Link</span>', (r) => {
+  addRow(icons.remove + trinoteTextSpan('Remove Link'), (r) => {
     hideLinkMenu();
     linkPreviewChain().setTextSelection({ from: r.from, to: r.to }).unsetLink().setTextSelection(r.to).run();
   });
@@ -5948,7 +6121,7 @@ function makeColorPicker(title, icon, applyRangeFn, clearRangeFn) {
   wrapper.style.display = 'inline-flex';
   const b = document.createElement('button');
   b.type = 'button';
-  b.title = title;
+  b.title = trinoteText(title);
   b.classList.add('toolbar-btn-with-chevron');
   b.innerHTML = icon + TOOLBAR_CHEVRON_SVG;
   b.style.cssText = 'flex-shrink:0;border:none;background:var(--btn-bg);color:var(--fg);font-size:15px;font-weight:600;min-width:40px;height:34px;padding:0 5px;border-radius:6px;display:flex;align-items:center;justify-content:center;gap:2px;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation;';
@@ -5959,7 +6132,7 @@ function makeColorPicker(title, icon, applyRangeFn, clearRangeFn) {
   grid.className = 'color-grid';
   const clearBtn = document.createElement('div');
   clearBtn.className = 'color-swatch clear-color';
-  clearBtn.title = 'Remove color';
+  clearBtn.title = trinoteText('Remove Color');
   clearBtn.style.touchAction = 'manipulation';
   function runClear(e) {
     e.preventDefault();
@@ -6189,7 +6362,7 @@ function makeCalloutToolbar() {
   wrapper.style.alignItems = 'center';
   const b = document.createElement('button');
   b.type = 'button';
-  b.title = 'Callout';
+  b.title = trinoteText('Callout');
   b.classList.add('toolbar-callout-btn', 'toolbar-btn-with-chevron');
   b.style.cssText = 'flex-shrink:0;border:none;background:var(--btn-bg);color:var(--fg);font-size:15px;font-weight:600;height:34px;border-radius:6px;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation;';
   b.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" aria-hidden="true"><path fill="currentColor" d="M50 12.5c-20.712 0-37.5 16.793-37.5 37.502S29.288 87.5 50 87.5s37.5-16.788 37.5-37.498S70.712 12.5 50 12.5m3.826 58.36c0 .72-.584 1.304-1.304 1.304h-5.044c-.72 0-1.304-.583-1.304-1.304V46.642c0-.72.584-1.304 1.304-1.304h5.044c.72 0 1.304.583 1.304 1.304zm-3.857-30.927c-2.47 0-4.518-2.048-4.518-4.579a4.51 4.51 0 0 1 4.518-4.518c2.531 0 4.579 1.987 4.579 4.518a4.576 4.576 0 0 1-4.579 4.579"/></svg>' + TOOLBAR_CHEVRON_SVG;
@@ -6205,7 +6378,7 @@ function makeCalloutToolbar() {
     ic.style.color = k.color;
     ic.innerHTML = k.svg;
     const lab = document.createElement('span');
-    lab.textContent = k.label;
+    lab.textContent = trinoteText(k.label);
     row.appendChild(ic);
     row.appendChild(lab);
     function pick(e) {
@@ -6298,7 +6471,7 @@ function makeBulletListToolbar() {
   wrapper.style.alignItems = 'center';
   const b = document.createElement('button');
   b.type = 'button';
-  b.title = 'Bullet list style';
+  b.title = trinoteText('Bullet List');
   b.classList.add('toolbar-btn-with-chevron');
   b.innerHTML = ic('foundation--list-bullet.svg') + TOOLBAR_CHEVRON_SVG;
   b.style.cssText = 'flex-shrink:0;border:none;background:var(--btn-bg);color:var(--fg);font-size:15px;font-weight:600;min-width:40px;height:34px;padding:0 5px;border-radius:6px;display:flex;align-items:center;justify-content:center;gap:2px;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation;';
@@ -6311,12 +6484,12 @@ function makeBulletListToolbar() {
     const textWrap = document.createElement('div');
     const lab = document.createElement('div');
     lab.className = 'list-style-row-label';
-    lab.textContent = opt.label;
+    lab.textContent = trinoteText(opt.label);
     textWrap.appendChild(lab);
     if (opt.hint) {
       const hint = document.createElement('div');
       hint.className = 'list-style-row-hint';
-      hint.textContent = opt.hint;
+      hint.textContent = opt.mark ? opt.mark + ' ' + trinoteText(opt.hint) : opt.hint;
       textWrap.appendChild(hint);
     }
     row.appendChild(textWrap);
@@ -6377,7 +6550,7 @@ function makeOrderedListToolbar() {
   wrapper.style.alignItems = 'center';
   const b = document.createElement('button');
   b.type = 'button';
-  b.title = 'Numbered list style';
+  b.title = trinoteText('Numbered List');
   b.classList.add('toolbar-btn-with-chevron');
   b.innerHTML = ic('foundation--list-number.svg') + TOOLBAR_CHEVRON_SVG;
   b.style.cssText = 'flex-shrink:0;border:none;background:var(--btn-bg);color:var(--fg);font-size:15px;font-weight:600;min-width:40px;height:34px;padding:0 5px;border-radius:6px;display:flex;align-items:center;justify-content:center;gap:2px;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation;';
@@ -6390,12 +6563,12 @@ function makeOrderedListToolbar() {
     const textWrap = document.createElement('div');
     const lab = document.createElement('div');
     lab.className = 'list-style-row-label';
-    lab.textContent = opt.label;
+    lab.textContent = trinoteText(opt.label);
     textWrap.appendChild(lab);
     if (opt.hint) {
       const hint = document.createElement('div');
       hint.className = 'list-style-row-hint';
-      hint.textContent = opt.hint;
+      hint.textContent = opt.mark ? opt.mark + ' ' + trinoteText(opt.hint) : opt.hint;
       textWrap.appendChild(hint);
     }
     row.appendChild(textWrap);
@@ -6456,7 +6629,7 @@ function makeFontSizeToolbar() {
   wrapper.style.alignItems = 'center';
   const b = document.createElement('button');
   b.type = 'button';
-  b.title = 'Font size';
+  b.title = trinoteText('Font Size');
   b.classList.add('toolbar-font-size-btn', 'toolbar-btn-with-chevron');
   b.style.cssText = 'flex-shrink:0;border:none;background:var(--btn-bg);color:var(--fg);font-size:15px;font-weight:600;height:34px;border-radius:6px;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation;display:flex;align-items:center;justify-content:center;gap:2px;padding:0 5px;min-width:40px;';
   b.innerHTML = FONT_SIZE_TOOLBAR_SVG + TOOLBAR_CHEVRON_SVG;
@@ -6467,7 +6640,7 @@ function makeFontSizeToolbar() {
     const row = document.createElement('div');
     row.className = 'callout-row';
     const lab = document.createElement('span');
-    lab.textContent = k.label;
+    lab.textContent = trinoteText(k.label);
     if (k.id === 'tiny') lab.className = 'text-tiny';
     else if (k.id === 'small') lab.className = 'text-small';
     else if (k.id === 'big') lab.className = 'text-big';
@@ -6558,7 +6731,7 @@ function makeLinkToolbar() {
   wrapper.style.display = 'inline-flex';
   const b = document.createElement('button');
   b.type = 'button';
-  b.title = 'Link';
+  b.title = trinoteText('Link');
   b.innerHTML = ic('foundation--link.svg');
   b.style.cssText = 'flex-shrink:0;border:none;background:var(--btn-bg);color:var(--fg);font-size:15px;font-weight:600;width:36px;height:34px;border-radius:6px;display:flex;align-items:center;justify-content:center;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation;';
 
@@ -6586,12 +6759,12 @@ function makeLinkToolbar() {
   const applyBtn = document.createElement('button');
   applyBtn.type = 'button';
   applyBtn.className = 'link-popup-apply';
-  applyBtn.textContent = 'Apply';
+  applyBtn.textContent = trinoteText('Apply');
 
   const removeBtn = document.createElement('button');
   removeBtn.type = 'button';
   removeBtn.className = 'link-popup-remove';
-  removeBtn.textContent = 'Remove';
+  removeBtn.textContent = trinoteText('Remove');
 
   actions.appendChild(applyBtn);
   actions.appendChild(removeBtn);
@@ -6712,7 +6885,7 @@ function makeMathToolbar() {
   wrapper.style.display = 'inline-flex';
   const b = document.createElement('button');
   b.type = 'button';
-  b.title = 'Math (LaTeX)';
+  b.title = trinoteText('Formula (LaTeX)');
   b.innerHTML = MATH_TOOLBAR_SVG;
   b.style.cssText = 'flex-shrink:0;border:none;background:var(--btn-bg);color:var(--fg);font-size:15px;font-weight:600;min-width:36px;height:34px;border-radius:6px;display:flex;align-items:center;justify-content:center;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation;';
 
@@ -6727,7 +6900,7 @@ function makeMathToolbar() {
 
   const presetsLabel = document.createElement('span');
   presetsLabel.className = 'math-popup-presets-label';
-  presetsLabel.textContent = 'Templates (tap to fill; edit placeholders)';
+  presetsLabel.textContent = trinoteText('Templates: tap one, then change its letters and numbers');
 
   const presetsRow = document.createElement('div');
   presetsRow.className = 'math-popup-presets';
@@ -6735,7 +6908,7 @@ function makeMathToolbar() {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'math-popup-preset';
-    btn.textContent = p.label;
+    btn.textContent = trinoteText(p.label);
     btn.addEventListener('click', (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -6753,7 +6926,7 @@ function makeMathToolbar() {
   const textarea = document.createElement('textarea');
   textarea.id = 'math-popup-tex-field';
   textarea.className = 'math-popup-tex';
-  textarea.placeholder = 'e.g. x^2+1, \\int_0^1 x\\,dx';
+  textarea.placeholder = 'x^2+1, \\int_0^1 x\\,dx';
   textarea.setAttribute('autocapitalize', 'off');
   textarea.setAttribute('autocomplete', 'off');
   textarea.setAttribute('autocorrect', 'off');
@@ -6762,7 +6935,7 @@ function makeMathToolbar() {
   const plab = document.createElement('div');
   plab.className = 'math-popup-label';
   plab.style.marginTop = '8px';
-  plab.textContent = 'Preview';
+  plab.textContent = trinoteText('Preview');
 
   const preview = document.createElement('div');
   preview.className = 'math-popup-preview';
@@ -6772,7 +6945,7 @@ function makeMathToolbar() {
   const displayCb = document.createElement('input');
   displayCb.type = 'checkbox';
   const displayLabel = document.createElement('span');
-  displayLabel.textContent = 'Display mode (block formula)';
+  displayLabel.textContent = trinoteText('On a line of its own');
   displayWrap.appendChild(displayCb);
   displayWrap.appendChild(displayLabel);
 
@@ -6782,18 +6955,18 @@ function makeMathToolbar() {
   const applyBtn = document.createElement('button');
   applyBtn.type = 'button';
   applyBtn.className = 'math-popup-apply';
-  applyBtn.textContent = 'Insert';
+  applyBtn.textContent = trinoteText('Insert');
 
   const removeBtn = document.createElement('button');
   removeBtn.type = 'button';
   removeBtn.className = 'math-popup-remove';
-  removeBtn.textContent = 'Remove';
+  removeBtn.textContent = trinoteText('Remove');
   removeBtn.style.display = 'none';
 
   const cancelBtn = document.createElement('button');
   cancelBtn.type = 'button';
   cancelBtn.className = 'math-popup-cancel';
-  cancelBtn.textContent = 'Cancel';
+  cancelBtn.textContent = trinoteText('Cancel');
 
   actions.appendChild(applyBtn);
   actions.appendChild(removeBtn);
@@ -6891,7 +7064,7 @@ function makeMathToolbar() {
     const display = displayCb.checked;
     preview.classList.remove('math-popup-preview--err');
     if (!tex.trim()) {
-      preview.innerHTML = '<span style="opacity:0.45">Preview</span>';
+      preview.innerHTML = trinoteTextSpan('Preview').replace('<span', '<span style="opacity:0.45"');
       return;
     }
     if (typeof window.katex === 'undefined') {
@@ -6902,7 +7075,7 @@ function makeMathToolbar() {
       preview.innerHTML = window.katex.renderToString(tex, { displayMode: display, throwOnError: false });
     } catch (err) {
       preview.classList.add('math-popup-preview--err');
-      preview.textContent = (err && err.message) ? String(err.message) : 'Error';
+      preview.textContent = (err && err.message) ? String(err.message) : trinoteText('Error');
     }
   }
 
@@ -6995,7 +7168,7 @@ function makeMathToolbar() {
       wrapper._formatAtOpen = m.attrs.format;
       textarea.value = m.attrs.tex || '';
       displayCb.checked = !!m.attrs.display;
-      applyBtn.textContent = 'Update';
+      applyBtn.textContent = trinoteText('Update');
       removeBtn.style.display = 'block';
     } else {
       wrapper._isEditing = false;
@@ -7003,7 +7176,7 @@ function makeMathToolbar() {
       wrapper._formatAtOpen = 'span';
       textarea.value = '';
       displayCb.checked = false;
-      applyBtn.textContent = 'Insert';
+      applyBtn.textContent = trinoteText('Insert');
       removeBtn.style.display = 'none';
     }
     layoutAndFocusMathPanel();
@@ -7023,7 +7196,7 @@ function makeMathToolbar() {
     wrapper._formatAtOpen = a.format === 'script' ? 'script' : 'span';
     textarea.value = (a.tex != null) ? a.tex : '';
     displayCb.checked = !!a.display;
-    applyBtn.textContent = 'Update';
+    applyBtn.textContent = trinoteText('Update');
     removeBtn.style.display = 'block';
     layoutAndFocusMathPanel();
   };
@@ -7042,7 +7215,7 @@ function makeMathToolbar() {
   });
 }
 
-makeColorPicker('Text color', ic('foundation--text-color.svg'),
+makeColorPicker('Text Color', ic('foundation--text-color.svg'),
   (from, to, c) => {
     withColorMarkEdit(() => {
       editor.chain().focus().setTextSelection({ from, to }).setColor(c).run();
@@ -7053,7 +7226,7 @@ makeColorPicker('Text color', ic('foundation--text-color.svg'),
       editor.chain().focus().setTextSelection({ from, to }).unsetColor().run();
     });
   });
-makeColorPicker('Background', ic('foundation--background-color.svg'),
+makeColorPicker('Background Color', ic('foundation--background-color.svg'),
   (from, to, c) => {
     withColorMarkEdit(() => {
       editor.chain().focus().setTextSelection({ from, to }).setHighlight({ color: c }).run();
@@ -7083,7 +7256,7 @@ imageToolbarBtn.addEventListener('pointerdown', (e) => {
   capturePendingMediaInsertPos();
 }, true);
 makeLinkToolbar();
-btn('Include', '<span style="font-weight:800;font-size:14px;line-height:1">⊕</span>', () => {
+btn('Include Note', '<span style="font-weight:800;font-size:14px;line-height:1">⊕</span>', () => {
   try { window.webkit.messageHandlers.editorRequest.postMessage({ action: 'pickIncludeNote' }); } catch(e) {}
 }, () => editor.isActive('includeNote') && !trinoteIsExcerptNode(editor.state.selection.node));
 /* Trilium v0.108's aside: a box set apart from the text. Hidden until native says the server stores them
@@ -7109,15 +7282,16 @@ inlineIconToolbarBtn.addEventListener('pointerdown', (e) => {
 }, true);
 makeTableGridPicker();
 const insertBlocksWrapper = makeInsertBlocksToolbar();
-btn('Collapsible block', COLLAPSIBLE_TOOLBAR_SVG, () => insertOrWrapCollapsible(), () => editor.isActive('collapsible'));
-btn('Rule', '—', () => editor.chain().focus().setHorizontalRule().run(), () => false);
+btn('Collapsible Block', COLLAPSIBLE_TOOLBAR_SVG, () => insertOrWrapCollapsible(), () => editor.isActive('collapsible'));
+btn('Horizontal Line', '—', () => editor.chain().focus().setHorizontalRule().run(), () => false);
 btn('Quote', ic('foundation--quote.svg'), () => editor.chain().focus().toggleBlockquote().run(), () => editor.isActive('blockquote'));
 makeCalloutToolbar();
 makeMathToolbar();
 makeDateTimeToolbar();
-btn('Code', codeInlineGlyph(), () => editor.chain().focus().toggleCode().run(), () => editor.isActive('code'));
+makeSortToolbar();
+btn('Inline Code', codeInlineGlyph(), () => editor.chain().focus().toggleCode().run(), () => editor.isActive('code'));
 
-btn('Code block', ic('brackets-curly-fill-svgrepo-com.svg'), () => editor.chain().focus().toggleCodeBlock().run(), () => editor.isActive('codeBlock'));
+btn('Code Block', ic('brackets-curly-fill-svgrepo-com.svg'), () => trinoteCodeBlocks.toggle(), () => editor.isActive('codeBlock'));
 
 setToolbarMount(toolbar);
 _sepAfterInsert = sep();
@@ -7136,7 +7310,7 @@ function applyInsertToolsPlacement(atTop) {
     if (_sepAfterInsert) _sepAfterInsert.classList.add('is-hidden');
     if (_toolbarSwapBtn) {
       _toolbarSwapBtn.classList.add('active');
-      _toolbarSwapBtn.title = 'Move insert tools to bottom';
+      _toolbarSwapBtn.title = trinoteText('Move Insert Tools to Bottom');
     }
   } else {
     unwrapInsertToolsIntoToolbar();
@@ -7146,7 +7320,7 @@ function applyInsertToolsPlacement(atTop) {
     if (_sepAfterInsert) _sepAfterInsert.classList.remove('is-hidden');
     if (_toolbarSwapBtn) {
       _toolbarSwapBtn.classList.remove('active');
-      _toolbarSwapBtn.title = 'Move insert tools to top';
+      _toolbarSwapBtn.title = trinoteText('Move Insert Tools to Top');
     }
   }
 }
@@ -7165,7 +7339,7 @@ function initToolbarSwapButton() {
   const b = document.createElement('button');
   b.type = 'button';
   b.id = 'toolbar-swap';
-  b.title = 'Move insert tools to top';
+  b.title = trinoteText('Move Insert Tools to Top');
   b.innerHTML = TOOLBAR_SWAP_SVG;
   b.addEventListener('click', (e) => {
     e.preventDefault();
@@ -7176,9 +7350,9 @@ function initToolbarSwapButton() {
 }
 
 // Alignment
-btn('Left', ic('foundation--align-left.svg'), () => editor.chain().focus().setTextAlign('left').run(), () => editor.isActive({ textAlign:'left' }));
-btn('Center', ic('foundation--align-center.svg'), () => editor.chain().focus().setTextAlign('center').run(), () => editor.isActive({ textAlign:'center' }));
-btn('Right', ic('foundation--align-right.svg'), () => editor.chain().focus().setTextAlign('right').run(), () => editor.isActive({ textAlign:'right' }));
+btn('Align Left', ic('foundation--align-left.svg'), () => editor.chain().focus().setTextAlign('left').run(), () => editor.isActive({ textAlign:'left' }));
+btn('Align Center', ic('foundation--align-center.svg'), () => editor.chain().focus().setTextAlign('center').run(), () => editor.isActive({ textAlign:'center' }));
+btn('Align Right', ic('foundation--align-right.svg'), () => editor.chain().focus().setTextAlign('right').run(), () => editor.isActive({ textAlign:'right' }));
 btn('Justify', ic('foundation--align-justify.svg'), () => editor.chain().focus().setTextAlign('justify').run(), () => editor.isActive({ textAlign:'justify' }));
 sep();
 
@@ -7202,7 +7376,7 @@ sep();
 
 
 // Clear formatting
-btn('Clear', ic('remove-format-svgrepo-com.svg'), () => editor.chain().focus().unsetAllMarks().clearNodes().run(), () => false);
+btn('Clear Formatting', ic('remove-format-svgrepo-com.svg'), () => editor.chain().focus().unsetAllMarks().clearNodes().run(), () => false);
 
 function scheduleToolbarUpdate() {
   if (_toolbarScheduled) return;
@@ -7508,28 +7682,29 @@ function ckToTiptap(html) {
     ul.setAttribute('data-type', 'taskList');
 
     ul.querySelectorAll(':scope > li').forEach(li => {
-      const cb = li.querySelector('input[type="checkbox"]');
+      // Only this item's own label: a sub-item's box and text must not be read as this one's.
+      const own = (selector) => Array.from(li.querySelectorAll(selector)).find(el => el.closest('li') === li);
+      const cb = own('input[type="checkbox"]');
       const checked = cb && cb.hasAttribute('checked') ? 'true' : 'false';
       li.setAttribute('data-type', 'taskItem');
       li.setAttribute('data-checked', checked);
 
-      // An item with a block id, or more than one paragraph, is stored without a description span:
-      // `<li><label class="… todo-list__label_without-description"><input></label><p …>text</p></li>`.
-      const desc = li.querySelector('.todo-list__label__description');
-      const textHTML = desc ? desc.innerHTML : null;
-
-      // Preserve nested sub-lists (indented items): CKEditor stores them as
-      // <ul>/<ol> children of the <li>, sibling to the label. TipTap expects the
-      // nested list to stay inside the taskItem, so re-attach it after the text.
-      const nestedLists = Array.from(li.children).filter(c => c.tagName === 'UL' || c.tagName === 'OL');
-
-      // Strip the entire CKEditor label; leave only plain inline text for TipTap to parse
-      const label = li.querySelector('label.todo-list__label');
-      if (label) label.remove();
-      if (textHTML !== null) {
-        li.innerHTML = textHTML;
-        nestedLists.forEach(n => li.appendChild(n));
+      // The label holds the first block's text when that is a plain paragraph. Every later block (paragraphs, code,
+      // sub-lists) follows the label, and with `todo-list__label_without-description` the first block does too:
+      // `<li><label …><input></label><p …>text</p></li>`. So only the label is replaced.
+      const desc = own('.todo-list__label__description');
+      const label = own('label.todo-list__label');
+      if (desc) {
+        const holdsBlocks = Array.from(desc.children).some(c => /^(P|H[1-6]|UL|OL|PRE|DIV|TABLE|FIGURE|BLOCKQUOTE|SECTION)$/.test(c.tagName));
+        const first = doc.createElement('p');
+        while (desc.firstChild) first.appendChild(desc.firstChild);
+        const text = holdsBlocks ? Array.from(first.childNodes) : [first];
+        if (label) label.replaceWith(...text);
+        else desc.replaceWith(...text);
+      } else if (label) {
+        label.remove();
       }
+      if (cb && cb.isConnected) cb.remove();
     });
   });
 
@@ -7548,9 +7723,21 @@ function ckToTiptap(html) {
   return doc.body.innerHTML;
 }
 
-/** Keeps what's on a code block beyond its language (block id, box size, `extended-code-block`) in one attribute. */
+/**
+ * Keeps what's on a code block beyond its language (block id, box size, `extended-code-block`) in one attribute, and
+ * the markup inside it: note links and icons, which the editor's code block can only hold as plain text. That markup
+ * goes back on save as long as the block's text is still the same.
+ */
 function trinoteStashCodeAttrs(pre) {
   if (pre.hasAttribute('data-trinote-code-attrs')) return;
+  const inner = pre.querySelector(':scope > code') || pre;
+  let rich = null;
+  if (inner.querySelector('*:not(code)')) {
+    const markup = inner.innerHTML;
+    inner.querySelectorAll('br').forEach(br => br.replaceWith('\n'));
+    // Line breaks alone are not worth keeping: Trilium stores them as plain line ends too.
+    if (inner.querySelector('*:not(code)')) rich = { html: markup, text: inner.textContent };
+  }
   const preAttrs = {};
   Array.from(pre.attributes).forEach(a => { preAttrs[a.name] = a.value; });
   const codeAttrs = {};
@@ -7562,8 +7749,8 @@ function trinoteStashCodeAttrs(pre) {
       if (rest) codeAttrs.class = rest;
     });
   }
-  if (!Object.keys(preAttrs).length && !Object.keys(codeAttrs).length) return;
-  pre.setAttribute('data-trinote-code-attrs', encodeURIComponent(JSON.stringify({ pre: preAttrs, code: codeAttrs })));
+  if (!Object.keys(preAttrs).length && !Object.keys(codeAttrs).length && !rich) return;
+  pre.setAttribute('data-trinote-code-attrs', encodeURIComponent(JSON.stringify({ pre: preAttrs, code: codeAttrs, ...(rich ? { rich } : {}) })));
 }
 
 function trinoteRestoreCodeAttrs(pre) {
@@ -7574,6 +7761,7 @@ function trinoteRestoreCodeAttrs(pre) {
   Object.entries(saved.pre || {}).forEach(([name, value]) => pre.setAttribute(name, value));
   const code = pre.querySelector(':scope > code');
   if (!code) return;
+  if (saved.rich && code.textContent === saved.rich.text) code.innerHTML = saved.rich.html;
   Object.entries(saved.code || {}).forEach(([name, value]) => {
     if (name === 'class') value.split(/\s+/).forEach(c => code.classList.add(c));
     else code.setAttribute(name, value);
@@ -7637,6 +7825,10 @@ function tiptapToCk(html) {
   tiptapMarkToCkSpans(doc);
   trinoteAddAdaptiveColorVariables(doc);
   doc.querySelectorAll('pre[data-trinote-code-attrs]').forEach(trinoteRestoreCodeAttrs);
+  doc.querySelectorAll('a[data-trinote-href]').forEach(a => {
+    a.setAttribute('href', a.getAttribute('data-trinote-href'));
+    a.removeAttribute('data-trinote-href');
+  });
 
   doc.querySelectorAll('ul[data-type="taskList"]').forEach(ul => {
     ul.removeAttribute('data-type');
@@ -7660,60 +7852,33 @@ function tiptapToCk(html) {
       const tiptapLabel = li.querySelector(':scope > label');
       if (tiptapLabel) tiptapLabel.remove();
 
-      let textHTML = '';
-      // Nested sub-lists (indented items) must survive the round-trip. TipTap renders
-      // taskItem content inside a <div>, so nested lists live there; capture them and
-      // re-attach as direct children of the <li> (CKEditor / Trilium structure).
-      let nestedLists = [];
-      const contentDiv = li.querySelector(':scope > div');
-      // An id or a second paragraph needs CKEditor's other form: the checkbox alone in the label, blocks after it.
-      const blockHost = contentDiv || li;
-      const blocks = Array.from(blockHost.children).filter(c => c.tagName !== 'LABEL');
-      const paragraphs = blocks.filter(c => c.tagName === 'P');
-      if (paragraphs.length > 1 || paragraphs.some(c => c.hasAttribute('data-trilium-block-id'))) {
-        const tiptapBoxLabel = li.querySelector(':scope > label');
-        if (tiptapBoxLabel) tiptapBoxLabel.remove();
-        const bareLabel = doc.createElement('label');
-        bareLabel.className = 'todo-list__label todo-list__label_without-description';
-        const box = doc.createElement('input');
-        box.type = 'checkbox';
-        box.disabled = true;
-        if (checked) box.setAttribute('checked', 'checked');
-        bareLabel.appendChild(box);
-        li.innerHTML = '';
-        li.appendChild(bareLabel);
-        blocks.forEach(b => li.appendChild(b));
-        return;
-      }
-      if (contentDiv) {
-        const p = contentDiv.querySelector(':scope > p');
-        textHTML = p ? p.innerHTML : '';
-        nestedLists = Array.from(contentDiv.children).filter(c => c.tagName === 'UL' || c.tagName === 'OL');
-        if (!p && !nestedLists.length) textHTML = contentDiv.innerHTML;
-      } else {
-        const p = li.querySelector(':scope > p');
-        nestedLists = Array.from(li.children).filter(c => c.tagName === 'UL' || c.tagName === 'OL');
-        if (p) textHTML = p.innerHTML;
-        else if (!nestedLists.length) textHTML = li.innerHTML;
-      }
-
+      // As CKEditor writes it: a plain first paragraph is the label's description, and every other block (more
+      // paragraphs, code, sub-lists) follows the label. A first block of another kind, or one with a block id or an
+      // alignment, follows the label too, which then holds only the box.
+      const host = li.querySelector(':scope > div') || li;
+      const blocks = Array.from(host.children);
       const label = doc.createElement('label');
       label.className = 'todo-list__label';
+      const box = doc.createElement('input');
+      box.setAttribute('type', 'checkbox');
+      if (checked) box.setAttribute('checked', 'checked');
+      box.setAttribute('disabled', 'disabled');
+      label.appendChild(box);
 
-      const cb = doc.createElement('input');
-      cb.type = 'checkbox';
-      cb.disabled = true;
-      if (checked) cb.setAttribute('checked', 'checked');
-
-      const span = doc.createElement('span');
-      span.className = 'todo-list__label__description';
-      span.innerHTML = textHTML;
-
-      label.appendChild(cb);
-      label.appendChild(span);
+      const first = blocks[0];
+      const isPlainText = first && first.tagName === 'P' && first.attributes.length === 0;
+      if (first && !isPlainText && first.tagName !== 'UL' && first.tagName !== 'OL') {
+        label.classList.add('todo-list__label_without-description');
+      } else {
+        const span = doc.createElement('span');
+        span.className = 'todo-list__label__description';
+        if (isPlainText) span.innerHTML = blocks.shift().innerHTML;
+        else if (!first) span.innerHTML = host.innerHTML;
+        label.appendChild(span);
+      }
       li.innerHTML = '';
       li.appendChild(label);
-      nestedLists.forEach(n => li.appendChild(n));
+      blocks.forEach(b => li.appendChild(b));
     });
   });
 
@@ -7920,6 +8085,11 @@ window.editorBridge = {
     if (window._refreshKeyboardBodyHeight) window._refreshKeyboardBodyHeight();
     if (on) setTimeout(scrollEditorRangeIntoView, 60);
   },
+  // The Hide Keyboard button upright too: under an editor that stands in for the reading view, the tab bar is back
+  // once the keyboard is down.
+  setHideKeyboardButton(on) {
+    document.body.classList.toggle('offers-hide-keyboard', !!on);
+  },
   setFloatingChipScrollClearance(px) {
     const n = Math.max(0, Number(px) || 0);
     document.documentElement.style.setProperty('--editor-floating-chip-clearance', n + 'px');
@@ -7968,7 +8138,8 @@ window.editorBridge = {
   },
   setContent(html) {
     const prepared = trinotePrepareEditorContent(html);
-    editor.commands.setContent(prepared.html || '', false);
+    // Not a step of the undo history: Undo right after a note opened would empty it.
+    editor.chain().setMeta('addToHistory', false).setContent(prepared.html || '', false).run();
     _lastTriliumMathNodeCount = trinoteCountTriliumMathNodes(editor);
     if (prepared.captionTexts.length > 0) {
       requestAnimationFrame(() => {
@@ -8112,6 +8283,11 @@ window.editorBridge = {
     const style = document.getElementById('tn-task-state-styles');
     if (style && typeof css === 'string') style.textContent = css;
   },
+  /** Native: how code is drawn (`CodeDisplayConfig.editorJSON`). */
+  setCodeDisplay(config) { trinoteCodeBlocks.configure(config); },
+  /** From a code block's sheet; `''` is Auto-detected. */
+  setCodeBlockLanguage(pos, language) { trinoteCodeBlocks.setLanguage(pos, language); },
+  setCodeBlockSettings(pos, settings) { trinoteCodeBlocks.setSettings(pos, settings); },
   /** Native: whether the server stores v0.107's blocks, which is what the Insert menu adds. */
   setContentBlockSupport(available) {
     insertBlocksWrapper.style.display = available ? 'inline-flex' : 'none';
@@ -8221,11 +8397,20 @@ window.editorBridge = {
         return name + '=' + (name === 'block' ? value.split(':').map(encodeURIComponent).join(':') : encodeURIComponent(value));
       });
     if (!query.length) return;
+    this.insertNoteLink('#root/' + noteId + '?' + query.join('&'), label);
+  },
+  insertNoteLink(href, label) {
     const link = document.createElement('a');
     link.className = 'reference-link';
-    link.setAttribute('href', '#root/' + noteId + '?' + query.join('&'));
+    link.setAttribute('href', href);
     link.textContent = label;
     editor.chain().focus().insertContent(link.outerHTML + ' ').run();
+  },
+  /** A pasted `trilium://notes/…` link, as the note link it stands for. Selected text becomes the link. */
+  pasteNoteLink(href, label) {
+    if (editor.state.selection.empty) this.insertNoteLink(href, label);
+    else editor.chain().focus().setLink({ href }).setMeta('trinoteNoLinkPreview', true).run();
+    try { _postContentChanged(); } catch (e) {}
   },
   insertBlockExcerpt(noteId, blockId, title) {
     const embed = document.createElement('figure');
@@ -8439,6 +8624,11 @@ document.getElementById('editor-container').addEventListener('click', function(e
   if (contentBottom != null && e.clientY > contentBottom + 4) {
     e.preventDefault();
     e.stopPropagation();
+    // Below a code block that ends the note there is nowhere else to go on writing.
+    const last = editor.state.doc.lastChild;
+    if (last && last.type.spec.code) {
+      editor.commands.command(({ tr, state }) => { tr.insert(tr.doc.content.size, state.schema.nodes.paragraph.create()); return true; });
+    }
     editor.commands.focus('end');
     scheduleScrollCaretIntoViewAfterKeyboard();
     return;
@@ -8557,7 +8747,7 @@ function makeTableGridPicker() {
   const wrapper = document.createElement('div');
   wrapper.style.display = 'inline-flex'; wrapper.style.alignItems = 'center';
   const b = document.createElement('button');
-  b.type = 'button'; b.title = 'Insert table';
+  b.type = 'button'; b.title = trinoteText('Insert Table');
   b.classList.add('toolbar-btn-with-chevron');
   b.style.cssText = 'flex-shrink:0;border:none;background:var(--btn-bg);color:var(--fg);font-size:15px;font-weight:600;min-width:40px;height:34px;padding:0 5px;border-radius:6px;display:flex;align-items:center;justify-content:center;gap:2px;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation;';
   b.innerHTML = ic('grid-1524-svgrepo-com.svg') + TOOLBAR_CHEVRON_SVG;
@@ -8706,7 +8896,7 @@ const TABLE_ICONS = {
 
 function makeTableCtxBtn(iconHtml, title, action) {
   const b = document.createElement('div');
-  b.className = 'table-ctx-btn'; b.title = title; b.innerHTML = iconHtml;
+  b.className = 'table-ctx-btn'; b.title = trinoteText(title); b.innerHTML = iconHtml;
   b.addEventListener('pointerdown', (e) => {
     tableDbg('ctxBtn.pointerdown', { title, pointerType: e.pointerType });
     e.preventDefault(); e.stopPropagation(); action(b);
@@ -8728,7 +8918,7 @@ function makeTableCtxDropdownMenu(anchorBtn, rows) {
     row.className = 'table-ctx-dropdown-row' + (r.danger ? ' danger' : '');
     if (r.icon) { const span = document.createElement('span'); span.innerHTML = r.icon; row.appendChild(span); }
     const lab = document.createElement('span');
-    lab.textContent = r.label;
+    lab.textContent = trinoteText(r.label);
     row.appendChild(lab);
     row.addEventListener('pointerdown', (e) => {
       e.preventDefault(); e.stopPropagation();
@@ -8753,24 +8943,24 @@ function showTableCtxDropdown(anchorBtn, dd) {
 }
 
 // Build column dropdown
-const _colDropdownBtn = makeTableCtxBtn(TABLE_ICONS.colBefore + '<span style="font-size:11px;margin-left:2px">Col</span>', 'Column', (b) => showTableCtxDropdown(b, _colDropdown));
+const _colDropdownBtn = makeTableCtxBtn(TABLE_ICONS.colBefore + trinoteTextSpan('Column').replace('<span', '<span style="font-size:11px;margin-left:2px"'), 'Column', (b) => showTableCtxDropdown(b, _colDropdown));
 _colDropdownBtn.style.width = 'auto'; _colDropdownBtn.style.padding = '0 6px';
 const _colDropdown = makeTableCtxDropdownMenu(_colDropdownBtn, [
-  { label: 'Insert column before', action: () => editor.chain().focus().addColumnBefore().run() },
-  { label: 'Insert column after', action: () => editor.chain().focus().addColumnAfter().run() },
-  { label: 'Delete column', action: () => editor.chain().focus().deleteColumn().run(), danger: true },
-  { label: 'Toggle header column', action: () => editor.chain().focus().toggleHeaderColumn().run() },
-  { label: 'Sort rows ascending', action: () => trinoteSortTableRows(false) },
-  { label: 'Sort rows descending', action: () => trinoteSortTableRows(true) },
+  { label: 'Insert Column Before', action: () => editor.chain().focus().addColumnBefore().run() },
+  { label: 'Insert Column After', action: () => editor.chain().focus().addColumnAfter().run() },
+  { label: 'Delete Column', action: () => editor.chain().focus().deleteColumn().run(), danger: true },
+  { label: 'Header Column On or Off', action: () => editor.chain().focus().toggleHeaderColumn().run() },
+  { label: 'Sort Rows Ascending', action: () => trinoteSortTableRows(false) },
+  { label: 'Sort Rows Descending', action: () => trinoteSortTableRows(true) },
 ]);
 // Build row dropdown
-const _rowDropdownBtn = makeTableCtxBtn(TABLE_ICONS.rowBefore + '<span style="font-size:11px;margin-left:2px">Row</span>', 'Row', (b) => showTableCtxDropdown(b, _rowDropdown));
+const _rowDropdownBtn = makeTableCtxBtn(TABLE_ICONS.rowBefore + trinoteTextSpan('Row').replace('<span', '<span style="font-size:11px;margin-left:2px"'), 'Row', (b) => showTableCtxDropdown(b, _rowDropdown));
 _rowDropdownBtn.style.width = 'auto'; _rowDropdownBtn.style.padding = '0 6px';
 const _rowDropdown = makeTableCtxDropdownMenu(_rowDropdownBtn, [
-  { label: 'Insert rows above', action: () => trinoteInsertTableRows(true) },
-  { label: 'Insert rows below', action: () => trinoteInsertTableRows(false) },
-  { label: 'Delete rows', action: () => { applyRealCellSelection(); editor.chain().focus().deleteRow().run(); }, danger: true },
-  { label: 'Toggle header row', action: () => editor.chain().focus().toggleHeaderRow().run() },
+  { label: 'Insert Rows Above', action: () => trinoteInsertTableRows(true) },
+  { label: 'Insert Rows Below', action: () => trinoteInsertTableRows(false) },
+  { label: 'Delete Rows', action: () => { applyRealCellSelection(); editor.chain().focus().deleteRow().run(); }, danger: true },
+  { label: 'Header Row On or Off', action: () => editor.chain().focus().toggleHeaderRow().run() },
 ]);
 // As many rows as are selected, one with only a caret, as desktop's insert does.
 function trinoteSelectedTableRowCount() {
@@ -8807,7 +8997,7 @@ function trinoteSortTableRows(descending) {
   const positions = window._getSelectedPositions ? window._getSelectedPositions() : new Set();
   const selected = positions.size > 1 ? map.filter((cell) => positions.has(cell.pos)) : [];
   if (selected.length && selected.some((cell) => cell.col !== selected[0].col)) {
-    showEditorToast('Select cells in one column to sort by it.', 2500);
+    showEditorToast(trinoteText('Select cells in one column to sort by it.'), 2500);
     return;
   }
   const anchor = selected[0] || map.find((cell) => cell.pos === caretCell.pos);
@@ -8825,7 +9015,7 @@ function trinoteSortTableRows(descending) {
   }
   if (first >= last) return;
   if (map.some((cell) => (cell.row < first && cell.row + cell.rowspan > first) || (cell.row <= last && cell.row + cell.rowspan > last + 1))) {
-    showEditorToast('Merged cells reach outside these rows, so they can\'t be sorted.', 2500);
+    showEditorToast(trinoteText('Merged cells reach outside these rows, so they can’t be sorted.'), 2500);
     return;
   }
 
@@ -8861,7 +9051,7 @@ function trinoteSortTableRows(descending) {
   editor.view.dispatch(editor.state.tr.replaceWith(table.start + 1, table.end - 1, out));
   try { editor.commands.setTextSelection(startOfRow(out, out.indexOf(rows[caretRow])) + caretOffset); } catch (e) {}
   if (groups.some((group) => group.tied)) {
-    showEditorToast('Some rows were sorted together because merged cells tie them to each other.', 3000);
+    showEditorToast(trinoteText('Some rows were sorted together because merged cells tie them to each other.'), 3000);
   }
 }
 
@@ -9087,16 +9277,16 @@ function _splitCellHorizontally() {
 // Build merge dropdown
 const _mergeDropdownBtn = makeTableCtxBtn(TABLE_ICONS.merge, 'Merge', (b) => showTableCtxDropdown(b, _mergeDropdown));
 const _mergeDropdown = makeTableCtxDropdownMenu(_mergeDropdownBtn, [
-  { label: 'Merge cells', action: () => {
+  { label: 'Merge Cells', action: () => {
     applyRealCellSelection();
     editor.chain().focus().mergeCells().run();
   }},
-  { label: 'Split cell vertically', action: () => { _splitCellVertically(); }},
-  { label: 'Split cell horizontally', action: () => { _splitCellHorizontally(); }},
+  { label: 'Split Cell Vertically', action: () => { _splitCellVertically(); }},
+  { label: 'Split Cell Horizontally', action: () => { _splitCellHorizontally(); }},
 ]);
 
 // Build cell props button
-const _cellPropsBtn = makeTableCtxBtn(TABLE_ICONS.cellProps, 'Cell properties', (b) => {
+const _cellPropsBtn = makeTableCtxBtn(TABLE_ICONS.cellProps, 'Cell Properties', (b) => {
   document.querySelectorAll('.table-ctx-dropdown.visible').forEach(hideTableCtxDropdown);
   const pp = document.querySelector('.cell-props-popup');
   if (pp && pp.classList.contains('visible')) { hideCellPropsPopup(pp); return; }
@@ -9109,7 +9299,7 @@ const _cellPropsBtn = makeTableCtxBtn(TABLE_ICONS.cellProps, 'Cell properties', 
 // Build select mode toggle with dropdown
 const _selectModeBtn = makeTableCtxBtn(TABLE_ICONS.selectMode, 'Select', (b) => showTableCtxDropdown(b, _selectDropdown));
 const _selectDropdown = makeTableCtxDropdownMenu(_selectModeBtn, [
-  { label: 'Toggle select mode', action: () => {
+  { label: 'Select Cells by Tapping', action: () => {
     if (window._cellSelectMode) {
       window._exitCellSelectMode();
       _selectModeBtn.classList.remove('active');
@@ -9118,7 +9308,7 @@ const _selectDropdown = makeTableCtxDropdownMenu(_selectModeBtn, [
       _selectModeBtn.classList.add('active');
     }
   }},
-  { label: 'Select all cells', action: () => {
+  { label: 'Select All Cells', action: () => {
     const table = findTableAroundPos(editor.state.selection.from);
     if (!table) return;
     if (!window._cellSelectMode) {
@@ -9134,13 +9324,13 @@ const _selectDropdown = makeTableCtxDropdownMenu(_selectModeBtn, [
       }
     });
   }},
-  { label: 'Clear selection', action: () => {
+  { label: 'Clear Selection', action: () => {
     window._exitCellSelectMode();
     _selectModeBtn.classList.remove('active');
   }},
 ]);
 // Caption toggle — pure DOM: inserts/removes a .table-caption-box div inside .tableWrapper
-const _captionBtn = makeTableCtxBtn(TABLE_ICONS.caption, 'Toggle caption', () => {
+const _captionBtn = makeTableCtxBtn(TABLE_ICONS.caption, 'Caption On or Off', () => {
   const wrapper = _activeTableWrapper || getTableDOMWrapper();
   if (!wrapper) return;
   const existing = Array.from(wrapper.children).find(ch => ch.classList && ch.classList.contains('table-caption-box'));
@@ -9165,19 +9355,19 @@ const _captionBtn = makeTableCtxBtn(TABLE_ICONS.caption, 'Toggle caption', () =>
 });
 // "New line below" button (↵ symbol)
 const _newLineIcon = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 7v4H5.83l3.58-3.59L8 6l-6 6 6 6 1.41-1.41L5.83 13H21V7h-2z"/></svg>';
-const _insertParaBelow = makeTableCtxBtn(_newLineIcon, 'Insert line below', () => {
+const _insertParaBelow = makeTableCtxBtn(_newLineIcon, 'Insert Line Below', () => {
   const table = findTableAroundPos(editor.state.selection.from);
   if (!table) return;
   const endPos = table.end;
   editor.chain().focus().insertContentAt(endPos, { type: 'paragraph' }).setTextSelection(endPos + 1).run();
 });
-const _insertParaAbove = makeTableCtxBtn('<svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 17v-4H5.83l3.58 3.59L8 18l-6-6 6-6 1.41 1.41L5.83 11H21v6h-2z"/></svg>', 'Insert line above', () => {
+const _insertParaAbove = makeTableCtxBtn('<svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 17v-4H5.83l3.58 3.59L8 18l-6-6 6-6 1.41 1.41L5.83 11H21v6h-2z"/></svg>', 'Insert Line Above', () => {
   const table = findTableAroundPos(editor.state.selection.from);
   if (!table) return;
   editor.chain().focus().insertContentAt(table.start, { type: 'paragraph' }).run();
 });
 // Delete table
-const _deleteTableBtn = makeTableCtxBtn(TABLE_ICONS.trash, 'Delete table', () => {
+const _deleteTableBtn = makeTableCtxBtn(TABLE_ICONS.trash, 'Delete Table', () => {
   editor.chain().focus().deleteTable().run();
 });
 _deleteTableBtn.classList.add('danger');
@@ -9201,7 +9391,7 @@ _tableCtxBar.appendChild(_deleteTableBtn);
 // Save button at far right — pushes to the end with margin-left:auto
 const _ctxSaveBtn = document.createElement('div');
 _ctxSaveBtn.className = 'table-ctx-btn table-ctx-save-btn';
-_ctxSaveBtn.title = 'Save';
+_ctxSaveBtn.title = trinoteText('Save');
 _ctxSaveBtn.style.marginLeft = 'auto';
 _ctxSaveBtn.innerHTML = _tctx('M17 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V7l-4-4zm-5 16c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm3-10H5V5h10v4z');
 _ctxSaveBtn.addEventListener('pointerdown', (e) => {
@@ -9740,7 +9930,7 @@ document.body.appendChild(_cellPropsPopup);
 
   function secLabel(text) {
     const l = document.createElement('div');
-    l.className = 'props-section-label'; l.textContent = text;
+    l.className = 'props-section-label'; l.textContent = trinoteText(text);
     popup.appendChild(l);
   }
 
@@ -9788,7 +9978,7 @@ document.body.appendChild(_cellPropsPopup);
   hAlignRow.className = 'props-btn-row';
   ['left', 'center', 'right', 'justify'].forEach(val => {
     const b = document.createElement('div');
-    b.className = 'props-btn'; b.textContent = val.charAt(0).toUpperCase() + val.slice(1);
+    b.className = 'props-btn'; b.textContent = trinoteText(val.charAt(0).toUpperCase() + val.slice(1));
     b.dataset.align = val;
     b.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); applyCellAttr('textAlign', val); });
     hAlignRow.appendChild(b);
@@ -9801,7 +9991,7 @@ document.body.appendChild(_cellPropsPopup);
   vAlignRow.className = 'props-btn-row';
   ['top', 'middle', 'bottom'].forEach(val => {
     const b = document.createElement('div');
-    b.className = 'props-btn'; b.textContent = val.charAt(0).toUpperCase() + val.slice(1);
+    b.className = 'props-btn'; b.textContent = trinoteText(val.charAt(0).toUpperCase() + val.slice(1));
     b.dataset.valign = val;
     b.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); applyCellAttr('verticalAlign', val); });
     vAlignRow.appendChild(b);
@@ -9814,7 +10004,7 @@ document.body.appendChild(_cellPropsPopup);
   padRow.className = 'props-btn-row';
   [{ label: 'None', val: '2px' }, { label: 'Small', val: '4px 8px' }, { label: 'Normal', val: '6px 10px' }, { label: 'Large', val: '12px 16px' }].forEach(opt => {
     const b = document.createElement('div');
-    b.className = 'props-btn'; b.textContent = opt.label; b.dataset.pad = opt.val;
+    b.className = 'props-btn'; b.textContent = trinoteText(opt.label); b.dataset.pad = opt.val;
     b.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); applyCellAttr('cellPadding', opt.val); });
     padRow.appendChild(b);
   });
@@ -9824,13 +10014,13 @@ document.body.appendChild(_cellPropsPopup);
   secLabel('Border');
   const borderRow = document.createElement('div');
   borderRow.className = 'props-btn-row';
-  [{ label: '1px solid', w: '1px', s: 'solid' },
-   { label: '2px solid', w: '2px', s: 'solid' },
-   { label: '2px dashed', w: '2px', s: 'dashed' },
-   { label: '2px dotted', w: '2px', s: 'dotted' },
+  [{ label: 'Thin', w: '1px', s: 'solid' },
+   { label: 'Thick', w: '2px', s: 'solid' },
+   { label: 'Dashed', w: '2px', s: 'dashed' },
+   { label: 'Dotted', w: '2px', s: 'dotted' },
    { label: 'None', w: null, s: 'none' }].forEach(opt => {
     const b = document.createElement('div');
-    b.className = 'props-btn'; b.textContent = opt.label;
+    b.className = 'props-btn'; b.textContent = trinoteText(opt.label);
     b.dataset.bwidth = opt.w || '';
     b.dataset.bstyle = opt.s;
     b.addEventListener('pointerdown', (e) => {
@@ -9861,7 +10051,7 @@ document.body.appendChild(_cellPropsPopup);
 
   // Clear all
   const clearBtn = document.createElement('div');
-  clearBtn.className = 'props-clear-btn'; clearBtn.textContent = 'Reset Cell Formatting';
+  clearBtn.className = 'props-clear-btn'; clearBtn.textContent = trinoteText('Reset Cell Formatting');
   clearBtn.addEventListener('pointerdown', (e) => {
     e.preventDefault(); e.stopPropagation();
     ['backgroundColor', 'textAlign', 'verticalAlign', 'borderWidth', 'borderColor', 'borderStyle', 'cellPadding'].forEach(a => {
@@ -9922,7 +10112,7 @@ document.addEventListener('click', (e) => {
   attachToolbarPointerCapture(tw);
 })();
 
-// Hide Keyboard (sideways typing): blurring the editor lowers the keyboard, and the note's top bar comes back.
+// Hide Keyboard: blurring the editor lowers the keyboard, and what it hid (the note's top bar sideways, the tab bar) comes back.
 // The press mustn't take focus first, or iOS would move the caret before the blur.
 (function installHideKeyboardButton() {
   const b = document.getElementById('toolbar-hide-keyboard');

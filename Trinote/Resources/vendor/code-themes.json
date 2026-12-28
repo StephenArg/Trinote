@@ -1,0 +1,247 @@
+[
+ {
+  "id": "abyss",
+  "name": "Abyss",
+  "variant": "dark",
+  "background": "#000c18",
+  "foreground": "#a3c9e9"
+ },
+ {
+  "id": "abcdef",
+  "name": "ABCDEF",
+  "variant": "dark",
+  "background": "#0a0e14",
+  "foreground": "#e0edff"
+ },
+ {
+  "id": "android-studio",
+  "name": "Android Studio",
+  "variant": "dark",
+  "background": "#282b2e",
+  "foreground": "#a9b7c6"
+ },
+ {
+  "id": "andromeda",
+  "name": "Andromeda",
+  "variant": "dark",
+  "background": "#1b1e26",
+  "foreground": "#e4dff0"
+ },
+ {
+  "id": "basic-dark",
+  "name": "Basic Dark",
+  "variant": "dark",
+  "background": "#1e2124",
+  "foreground": "#e2e2e2"
+ },
+ {
+  "id": "basic-light",
+  "name": "Basic Light",
+  "variant": "light",
+  "background": "#ffffff",
+  "foreground": "#1c2434"
+ },
+ {
+  "id": "catppuccin-frappe",
+  "name": "Catppuccin Frappé",
+  "variant": "dark",
+  "background": "#303446",
+  "foreground": "#c6d0f5"
+ },
+ {
+  "id": "catppuccin-latte",
+  "name": "Catppuccin Latte",
+  "variant": "light",
+  "background": "#eff1f5",
+  "foreground": "#4c4f69"
+ },
+ {
+  "id": "catppuccin-macchiato",
+  "name": "Catppuccin Macchiato",
+  "variant": "dark",
+  "background": "#24273a",
+  "foreground": "#cad3f5"
+ },
+ {
+  "id": "catppuccin-mocha",
+  "name": "Catppuccin Mocha",
+  "variant": "dark",
+  "background": "#1e1e2e",
+  "foreground": "#cdd6f4"
+ },
+ {
+  "id": "cobalt2",
+  "name": "Cobalt2",
+  "variant": "dark",
+  "background": "#193549",
+  "foreground": "#fff"
+ },
+ {
+  "id": "dracula",
+  "name": "Dracula",
+  "variant": "dark",
+  "background": "#282a36",
+  "foreground": "#f8f8f2"
+ },
+ {
+  "id": "forest",
+  "name": "Forest",
+  "variant": "dark",
+  "background": "#1a2a33",
+  "foreground": "#d0d8e0"
+ },
+ {
+  "id": "github-dark",
+  "name": "GitHub Dark",
+  "variant": "dark",
+  "background": "#0d1117",
+  "foreground": "#c9d1d9"
+ },
+ {
+  "id": "github-light",
+  "name": "GitHub Light",
+  "variant": "light",
+  "background": "#ffffff",
+  "foreground": "#24292e"
+ },
+ {
+  "id": "high-contrast-dark",
+  "name": "High Contrast Dark",
+  "variant": "dark",
+  "background": "#000000",
+  "foreground": "#ffffff"
+ },
+ {
+  "id": "high-contrast-light",
+  "name": "High Contrast Light",
+  "variant": "light",
+  "background": "#ffffff",
+  "foreground": "#000000"
+ },
+ {
+  "id": "gruvbox-dark",
+  "name": "Gruvbox Dark",
+  "variant": "dark",
+  "background": "#282828",
+  "foreground": "#ebdbb2"
+ },
+ {
+  "id": "gruvbox-light",
+  "name": "Gruvbox Light",
+  "variant": "light",
+  "background": "#fbf1c7",
+  "foreground": "#3c3836"
+ },
+ {
+  "id": "material-mark",
+  "name": "Material Dark",
+  "variant": "dark",
+  "background": "#212121",
+  "foreground": "#bdbdbd"
+ },
+ {
+  "id": "material-light",
+  "name": "Material Light",
+  "variant": "light",
+  "background": "#ffffff",
+  "foreground": "#212121"
+ },
+ {
+  "id": "material-ocean",
+  "name": "Material Ocean",
+  "variant": "dark",
+  "background": "#0F111A",
+  "foreground": "#9599a8"
+ },
+ {
+  "id": "monokai",
+  "name": "Monokai",
+  "variant": "dark",
+  "background": "#272822",
+  "foreground": "#f8f8f2"
+ },
+ {
+  "id": "nord",
+  "name": "Nord",
+  "variant": "dark",
+  "background": "#2e3440",
+  "foreground": "#d8dee9"
+ },
+ {
+  "id": "one-dark",
+  "name": "One Dark",
+  "variant": "dark",
+  "background": "#282c34",
+  "foreground": "#abb2bf"
+ },
+ {
+  "id": "palenight",
+  "name": "Palenight",
+  "variant": "dark",
+  "background": "#292D3E",
+  "foreground": "#adb4d5"
+ },
+ {
+  "id": "rose-pine-dawn",
+  "name": "Rosé Pine Dawn",
+  "variant": "light",
+  "background": "#faf4ed",
+  "foreground": "#575279"
+ },
+ {
+  "id": "solarized-dark",
+  "name": "Solarized Dark",
+  "variant": "dark",
+  "background": "#002b36",
+  "foreground": "#a0afaf"
+ },
+ {
+  "id": "solarized-light",
+  "name": "Solarized Light",
+  "variant": "light",
+  "background": "#fdf6e3",
+  "foreground": "#50656d"
+ },
+ {
+  "id": "synthwave-84",
+  "name": "Synthwave '84",
+  "variant": "dark",
+  "background": "#262335",
+  "foreground": "#ffffff"
+ },
+ {
+  "id": "tokyo-night-day",
+  "name": "Tokyo Night Day",
+  "variant": "light",
+  "background": "#e1e2e7",
+  "foreground": "#1f44a1"
+ },
+ {
+  "id": "tokyo-night-storm",
+  "name": "Tokyo Night Storm",
+  "variant": "dark",
+  "background": "#24283b",
+  "foreground": "#c0caf5"
+ },
+ {
+  "id": "volcano",
+  "name": "Volcano",
+  "variant": "dark",
+  "background": "#390000",
+  "foreground": "#F8F8F8"
+ },
+ {
+  "id": "vs-code-dark",
+  "name": "VS Code Dark",
+  "variant": "dark",
+  "background": "#1e1e1e",
+  "foreground": "#d4d4d4"
+ },
+ {
+  "id": "vs-code-light",
+  "name": "VS Code Light",
+  "variant": "light",
+  "background": "#ffffff",
+  "foreground": "#383a42"
+ }
+]

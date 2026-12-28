@@ -8,7 +8,7 @@ import WebKit
 /// Writing on a handwriting note, with every tool and option of Trilium's handwriting editor: pen, highlighter, eraser
 /// (whole strokes or parts), select (tap, lasso, move, resize, recolour, duplicate, delete), text boxes, pan; colours
 /// with a custom one, thickness, pressure sensitivity, finger drawing, paper, layout, and pictures (cropped and
-/// turned here too), PDFs and other notes put on the paper. Done saves the note as Trilium does, with the picture of
+/// turned here), PDFs and other notes put on the paper. Done saves the note as Trilium does, with the picture of
 /// it that Trilium keeps.
 struct HandwritingEditorView: View {
     let title: String
@@ -18,6 +18,8 @@ struct HandwritingEditorView: View {
     let canUpload: Bool
     /// A picture attachment's file, from the cache or the server, for cropping and turning it.
     let imageData: (String) async -> Data?
+    /// Sets the note's Always Light label; `nil` when the server doesn't know it or is out of reach.
+    let onSetAlwaysLight: ((Bool) async -> Bool)?
     /// The note's JSON as it is now saved, and its `handwriting-export.svg`.
     let onSave: (_ json: String, _ thumbnailSVG: String) -> Void
 
@@ -30,13 +32,14 @@ struct HandwritingEditorView: View {
     @State private var showCamera = false
     @State private var fileImport: FileImportKind?
     @State private var showNotePicker = false
-    @State private var showCustomSensitivity = false
+    @State private var showSettings = false
     @State private var busyMessage: String?
     @State private var failureMessage: String?
     /// The failure alert's title, when it isn't about adding something.
     @State private var failureTitle: String?
     @State private var pictureCrop: PictureCropRequest?
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppState.self) private var appState
 
     /// Holds the writing surface, which knows where the view is.
     final class SurfaceHandle {
@@ -53,6 +56,8 @@ struct HandwritingEditorView: View {
         let id = UUID()
         let imageId: String
         let picture: CGImage
+        /// The picture as it shows now.
+        let start: InkPictureEdit
     }
 
     /// A text box being written: a new one at `point`, or the box `boxId`.
@@ -71,8 +76,11 @@ struct HandwritingEditorView: View {
         noteId: String,
         client: (any TriliumClientProtocol)?,
         canUpload: Bool,
+        keepsTurnedObjects: Bool,
         imageData: @escaping (String) async -> Data?,
         noteTitle: @escaping (String) -> String?,
+        isAlwaysLight: Bool,
+        onSetAlwaysLight: ((Bool) async -> Bool)?,
         onSave: @escaping (_ json: String, _ thumbnailSVG: String) -> Void
     ) {
         self.title = title
@@ -81,8 +89,10 @@ struct HandwritingEditorView: View {
         self.canUpload = canUpload
         self.imageData = imageData
         self.onSave = onSave
-        let model = InkEditorModel(document: document, assets: assets)
+        let model = InkEditorModel(document: document, assets: assets, keepsTurnedObjects: keepsTurnedObjects)
         model.noteTitle = noteTitle
+        model.isAlwaysLight = isAlwaysLight
+        self.onSetAlwaysLight = onSetAlwaysLight
         _model = State(initialValue: model)
     }
 
@@ -94,7 +104,7 @@ struct HandwritingEditorView: View {
                     HandwritingToolsBar(
                         model: model,
                         onEditText: editSelectedTextBox,
-                        onRotatePicture: rotateSelectedPicture,
+                        onRotate: rotateSelection,
                         onCropPicture: cropSelectedPicture
                     )
                 }
@@ -128,8 +138,13 @@ struct HandwritingEditorView: View {
                 model.addNoteBoxes(noteIds: [pickedId])
             }
         }
-        .sheet(isPresented: $showCustomSensitivity) {
-            HandwritingSensitivitySheet(sensitivity: Binding(get: { model.sensitivity }, set: { model.sensitivity = $0 }))
+        .sheet(isPresented: $showSettings) {
+            HandwritingSettingsSheet(
+                model: model,
+                canChangeShared: appState.canChangeHandwritingOptions,
+                hasShared: appState.serverIsV0109,
+                onSaveShared: { try await appState.saveHandwritingOptions($0) }
+            )
         }
         .photosPicker(isPresented: $showPhotoPicker, selection: $pickedPhoto, matching: .images)
         .onChange(of: pickedPhoto) { _, item in
@@ -157,7 +172,7 @@ struct HandwritingEditorView: View {
             Task { await addFile(at: url, isPDF: kind == .pdf) }
         }
         .fullScreenCover(item: $pictureCrop) { request in
-            HandwritingPictureCropView(picture: request.picture) { edit in
+            HandwritingPictureCropView(picture: request.picture, start: request.start) { edit in
                 Task { await applyPictureEdit(edit, to: request.imageId) }
             }
         }
@@ -182,6 +197,7 @@ struct HandwritingEditorView: View {
             onTextTap: { point, boxId in startTextEdit(at: point, boxId: boxId) },
             onReady: { surface.surface = $0 }
         )
+        .lightPaper(model.isAlwaysLight)
     }
 
     @ToolbarContentBuilder
@@ -202,7 +218,8 @@ struct HandwritingEditorView: View {
             insertMenu
             HandwritingMoreMenu(
                 model: model,
-                onCustomSensitivity: { showCustomSensitivity = true },
+                onSettings: { showSettings = true },
+                onAlwaysLight: onSetAlwaysLight == nil ? nil : { setAlwaysLight($0) },
                 onZoomToFit: { surface.surface?.zoomToFit() },
                 onCancel: {
                     if model.hasChanges { showDiscardConfirm = true } else { dismiss() }
@@ -233,10 +250,14 @@ struct HandwritingEditorView: View {
             } header: {
                 // A menu shows a section's header, not its footer.
                 if !canUpload {
-                    Text(String(localized: "Pictures and PDFs can be added while the server is reachable.", comment: "Handwriting editor: insert menu while offline"))
+                    Text(Self.pictureOffline)
                 }
             }
             .disabled(!canUpload || client == nil)
+            Button { Task { await pasteFromClipboard() } } label: {
+                Label(String(localized: "Paste", comment: "Handwriting editor: puts the copied text or picture on the paper"), systemImage: "doc.on.clipboard")
+            }
+            .keyboardShortcut("v")
             Button { showNotePicker = true } label: {
                 Label(String(localized: "Note…", comment: "Handwriting editor: show another note on the paper"), systemImage: "note.text")
             }
@@ -279,8 +300,17 @@ struct HandwritingEditorView: View {
         // The picture is Trilium's: ink as saved on no paper, which whoever shows it darkens, over pictures that keep
         // their colours.
         let picture = InkScene(document: model.document, assets: model.assets, appearance: InkAppearance(isDark: false))
-        onSave(json, picture.thumbnailSVG())
+        onSave(json, picture.thumbnailSVG(alwaysLight: model.isAlwaysLight))
         dismiss()
+    }
+
+    /// Shows the paper as chosen at once, and as it was if the server refuses.
+    private func setAlwaysLight(_ isOn: Bool) {
+        model.isAlwaysLight = isOn
+        Task {
+            guard let onSetAlwaysLight, await !onSetAlwaysLight(isOn) else { return }
+            model.isAlwaysLight = !isOn
+        }
     }
 
     // MARK: Text boxes
@@ -298,8 +328,8 @@ struct HandwritingEditorView: View {
     }
 
     private func editSelectedTextBox() {
-        guard case .textBox(let id) = model.selection, let box = model.textBox(id: id) else { return }
-        startTextEdit(at: CGPoint(x: box.x, y: box.y), boxId: id)
+        guard case .text(let box) = model.soleBox else { return }
+        startTextEdit(at: CGPoint(x: box.x, y: box.y), boxId: box.id)
     }
 
     /// `nil` takes the box away.
@@ -320,6 +350,26 @@ struct HandwritingEditorView: View {
     }
 
     // MARK: Pictures and PDFs
+
+    /// Copied text becomes a text box in the middle of the view, a copied picture a picture on the paper.
+    private func pasteFromClipboard() async {
+        let clipboard = UIPasteboard.general
+        if clipboard.hasStrings, let text = clipboard.string {
+            model.pasteText(text)
+        } else if clipboard.hasImages, let data = clipboard.image?.pngData() {
+            guard canUpload, client != nil else {
+                failureMessage = Self.pictureOffline
+                return
+            }
+            await addImage(data: data, filename: "Picture.png", mime: "image/png")
+        } else {
+            failureMessage = String(localized: "There is no text or picture to paste.", comment: "Handwriting editor: Paste with nothing usable copied")
+        }
+    }
+
+    private static var pictureOffline: String {
+        String(localized: "Pictures and PDFs can be added while the server is reachable.", comment: "Handwriting editor: insert menu while offline")
+    }
 
     private static func photoFilename() -> String {
         let formatter = DateFormatter()
@@ -386,16 +436,21 @@ struct HandwritingEditorView: View {
         }
     }
 
-    /// Turns the selected picture a quarter turn to the left, as Photos' rotate button does.
-    private func rotateSelectedPicture() {
-        guard let image = model.selectedImage else { return }
-        Task { await applyPictureEdit(InkPictureEdit(quarterTurns: 3), to: image.id) }
+    /// Turns what is selected a quarter turn to the left, as Photos' rotate button does.
+    private func rotateSelection() {
+        if model.canTurnSelection {
+            model.turnSelectionLeft()
+        } else if let image = model.selectedImage {
+            var edit = InkPictureEdit(showing: image)
+            edit.turnLeft()
+            Task { await applyPictureEdit(edit, to: image.id) }
+        }
     }
 
     /// Opens the selected picture in the crop screen.
     private func cropSelectedPicture() {
         guard let image = model.selectedImage else { return }
-        guard canUpload, client != nil else {
+        guard model.keepsTurnedObjects || (canUpload && client != nil) else {
             failPictureEdit(Self.pictureEditOffline)
             return
         }
@@ -406,13 +461,18 @@ struct HandwritingEditorView: View {
             ))
             return
         }
-        pictureCrop = PictureCropRequest(imageId: image.id, picture: picture)
+        pictureCrop = PictureCropRequest(imageId: image.id, picture: picture, start: InkPictureEdit(showing: image))
     }
 
-    /// Saves the picture `imageId` cropped and turned as a new attachment of the note, from its file where it can
-    /// be read, and puts it in the picture's place.
+    /// Crops and turns the picture `imageId`. A server from v0.109 keeps both with the picture on the note. For an older
+    /// one the result is saved as a new attachment of the note, from the picture's file where it can be read, and put
+    /// in the picture's place.
     private func applyPictureEdit(_ edit: InkPictureEdit, to imageId: String) async {
-        guard !edit.isUnchanged, busyMessage == nil, let image = model.image(id: imageId) else { return }
+        guard busyMessage == nil, let image = model.image(id: imageId), !edit.isSame(as: InkPictureEdit(showing: image)) else { return }
+        guard !model.keepsTurnedObjects else {
+            model.editImage(id: imageId, with: edit)
+            return
+        }
         guard canUpload, let client else {
             failPictureEdit(Self.pictureEditOffline)
             return
@@ -516,12 +576,24 @@ struct HandwritingEditorView: View {
 private struct HandwritingToolsBar: View {
     let model: InkEditorModel
     var onEditText: () -> Void
-    var onRotatePicture: () -> Void
+    var onRotate: () -> Void
     var onCropPicture: () -> Void
 
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    /// On an iPad the tools gather on the side away from the writing hand, as Trilium's do.
+    private static let gatheredWidth: CGFloat = 640
+
     var body: some View {
+        tools
+            .frame(maxWidth: sizeClass == .regular ? Self.gatheredWidth : .infinity)
+            .frame(maxWidth: .infinity, alignment: model.options.isLeftHanded ? .trailing : .leading)
+            .padding(.vertical, 8)
+            .background(.bar)
+    }
+
+    private var tools: some View {
         VStack(spacing: 6) {
-            HandwritingToolOptions(model: model, onEditText: onEditText, onRotatePicture: onRotatePicture, onCropPicture: onCropPicture)
+            HandwritingToolOptions(model: model, onEditText: onEditText, onRotate: onRotate, onCropPicture: onCropPicture)
                 .frame(minHeight: 40)
             HStack(spacing: 2) {
                 ForEach(InkEditorModel.Tool.allCases) { tool in
@@ -553,15 +625,13 @@ private struct HandwritingToolsBar: View {
             }
             .padding(.horizontal, 10)
         }
-        .padding(.vertical, 8)
-        .background(.bar)
     }
 }
 
 private struct HandwritingToolOptions: View {
     let model: InkEditorModel
     var onEditText: () -> Void
-    var onRotatePicture: () -> Void
+    var onRotate: () -> Void
     var onCropPicture: () -> Void
 
     var body: some View {
@@ -571,12 +641,13 @@ private struct HandwritingToolOptions: View {
                 HStack(spacing: 8) {
                     HandwritingSwatches(
                         includesTextColor: model.tool == .pen,
-                        current: model.tool == .highlighter ? model.highlighterColor : model.penColor,
+                        current: model.tool == .highlighter ? model.ink.highlighterColor : model.ink.penColor,
+                        model: model,
                         onPick: { color in
                             if model.tool == .highlighter {
-                                if let color { model.highlighterColor = color }
+                                if let color { model.ink.highlighterColor = color }
                             } else {
-                                model.penColor = color
+                                model.ink.penColor = color
                             }
                         }
                     )
@@ -597,7 +668,7 @@ private struct HandwritingToolOptions: View {
             .pickerStyle(.segmented)
             .padding(.horizontal, 16)
         case .select:
-            HandwritingSelectionOptions(model: model, onEditText: onEditText, onRotatePicture: onRotatePicture, onCropPicture: onCropPicture)
+            HandwritingSelectionOptions(model: model, onEditText: onEditText, onRotate: onRotate, onCropPicture: onCropPicture)
         case .text:
             hint(String(localized: "Tap where the text goes, or tap a text box to change it.", comment: "Handwriting editor: the text tool's hint"))
         case .pan:
@@ -617,7 +688,7 @@ private struct HandwritingToolOptions: View {
 private struct HandwritingSelectionOptions: View {
     let model: InkEditorModel
     var onEditText: () -> Void
-    var onRotatePicture: () -> Void
+    var onRotate: () -> Void
     var onCropPicture: () -> Void
 
     var body: some View {
@@ -641,17 +712,25 @@ private struct HandwritingSelectionOptions: View {
                     iconButton(String(localized: "Duplicate", comment: "Handwriting editor: copy the selection"), systemImage: "plus.square.on.square") {
                         model.duplicateSelection()
                     }
-                    if model.selectedImage != nil {
-                        Divider().frame(height: 28)
+                    if model.canTurnSelection || model.selectedImage != nil {
                         iconButton(
                             String(localized: "Rotate Left", comment: "Handwriting editor: turn the selected picture a quarter turn to the left"),
                             systemImage: "rotate.left",
-                            action: onRotatePicture
+                            action: onRotate
                         )
+                    }
+                    if model.selectedImage != nil {
                         iconButton(
                             String(localized: "Crop and Rotate", comment: "Handwriting editor: crop or turn the selected picture"),
                             systemImage: "crop.rotate",
                             action: onCropPicture
+                        )
+                    }
+                    if case .text = model.soleBox {
+                        iconButton(
+                            String(localized: "Edit Text", comment: "Handwriting editor: change a text box's text"),
+                            systemImage: "character.cursor.ibeam",
+                            action: onEditText
                         )
                     }
                     if let style = model.selectionStyle {
@@ -659,6 +738,7 @@ private struct HandwritingSelectionOptions: View {
                         HandwritingSwatches(
                             includesTextColor: !style.isHighlighter,
                             current: style.color ?? "mixed",
+                            model: model,
                             onPick: { model.restyleSelection(color: .some($0)) }
                         )
                         Divider().frame(height: 28)
@@ -671,19 +751,6 @@ private struct HandwritingSelectionOptions: View {
                 }
                 .padding(.horizontal, 16)
             }
-        case .textBox:
-            HStack(spacing: 16) {
-                Button(String(localized: "Edit Text", comment: "Handwriting editor: change a text box's text"), systemImage: "character.cursor.ibeam", action: onEditText)
-                Button(String(localized: "Remove Text Box", comment: "Handwriting editor"), systemImage: "trash", role: .destructive) {
-                    model.deleteSelection()
-                }
-            }
-            .font(.subheadline.weight(.medium))
-        case .noteBox:
-            Button(String(localized: "Remove Note", comment: "Handwriting editor: take a note box off the paper"), systemImage: "trash", role: .destructive) {
-                model.deleteSelection()
-            }
-            .font(.subheadline.weight(.medium))
         }
     }
 
@@ -699,30 +766,32 @@ private struct HandwritingSelectionOptions: View {
     }
 }
 
-/// The ink colours: the theme's text colour, Trilium's palette, and any other colour.
+/// The ink colours: the theme's text colour, those of Trilium's options, and any other colour.
 private struct HandwritingSwatches: View {
     let includesTextColor: Bool
     /// The colour in use; `nil` is the text colour, and anything not in the palette ticks the custom one.
     let current: String?
+    let model: InkEditorModel
     var onPick: (String?) -> Void
 
-    @State private var customColor = Color.red
+    private var palette: [String] { model.options.palette }
 
     var body: some View {
         HStack(spacing: 6) {
             if includesTextColor {
                 swatch(color: nil, name: String(localized: "Text Color", comment: "Handwriting ink: the theme's text colour"))
             }
-            ForEach(Array(InkEditorModel.palette.enumerated()), id: \.offset) { index, color in
-                swatch(color: color, name: HandwritingToolNames.colorNames[index])
+            ForEach(palette, id: \.self) { color in
+                swatch(color: color, name: HandwritingToolNames.name(ofColor: color))
             }
             ColorPicker(
                 String(localized: "Custom Color", comment: "Handwriting ink: pick any colour"),
                 selection: Binding(
-                    get: { current.flatMap(Self.color(hex:)) ?? customColor },
+                    get: { (isCustom ? current : model.ink.customColor).flatMap(HandwritingColor.color(hex:)) ?? .red },
                     set: { color in
-                        customColor = color
-                        if let hex = Self.hex(of: color) { onPick(hex) }
+                        guard let hex = HandwritingColor.hex(of: color) else { return }
+                        model.ink.customColor = hex
+                        onPick(hex)
                     }
                 ),
                 supportsOpacity: false
@@ -737,7 +806,7 @@ private struct HandwritingSwatches: View {
 
     private var isCustom: Bool {
         guard let current else { return false }
-        return Self.color(hex: current) != nil && !InkEditorModel.palette.contains { $0.caseInsensitiveCompare(current) == .orderedSame }
+        return HandwritingColor.color(hex: current) != nil && !palette.contains { $0.caseInsensitiveCompare(current) == .orderedSame }
     }
 
     private func swatch(color: String?, name: String) -> some View {
@@ -750,7 +819,7 @@ private struct HandwritingSwatches: View {
                     Circle().fill(Color(cgColor: cgColor))
                 } else {
                     // The theme's own ink: black on a light paper, light on a dark one.
-                    Circle().fill(Color.primary)
+                    Circle().fill(model.isAlwaysLight ? Color.black : Color.primary)
                 }
             }
             .frame(width: 26, height: 26)
@@ -765,19 +834,6 @@ private struct HandwritingSwatches: View {
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
     }
 
-    static func color(hex: String) -> Color? {
-        InkColor.cgColor(hex).map { Color(cgColor: $0) }
-    }
-
-    /// `#rrggbb`, as Trilium saves a custom colour.
-    static func hex(of color: Color) -> String? {
-        var red: CGFloat = 0
-        var green: CGFloat = 0
-        var blue: CGFloat = 0
-        guard UIColor(color).getRed(&red, green: &green, blue: &blue, alpha: nil) else { return nil }
-        func byte(_ value: CGFloat) -> Int { Int((min(1, max(0, value)) * 255).rounded()) }
-        return String(format: "#%02x%02x%02x", byte(red), byte(green), byte(blue))
-    }
 }
 
 /// Thinner and thicker by half a unit, the presets, and the size, which resets to the middle preset.
@@ -832,10 +888,11 @@ private struct HandwritingThickness: View {
 
 // MARK: - More menu
 
-/// Trilium's toolbar settings: layout, paper, PDFs, pressure sensitivity and finger drawing.
+/// Trilium's toolbar settings: layout, paper, PDFs, finger drawing and the sheet with the rest.
 private struct HandwritingMoreMenu: View {
     let model: InkEditorModel
-    var onCustomSensitivity: () -> Void
+    var onSettings: () -> Void
+    var onAlwaysLight: ((Bool) -> Void)?
     var onZoomToFit: () -> Void
     /// Leaves without saving, asking first when something was written.
     var onCancel: () -> Void
@@ -851,33 +908,23 @@ private struct HandwritingMoreMenu: View {
             }
             .pickerStyle(.menu)
             Picker(selection: Binding(get: { model.document.paper }, set: { model.setPaper($0) })) {
-                ForEach(InkDocument.Paper.allCases, id: \.self) { paper in
+                ForEach(model.papers, id: \.self) { paper in
                     Text(HandwritingToolNames.name(of: paper)).tag(paper)
                 }
             } label: {
                 Label(String(localized: "Paper", comment: "Handwriting editor"), systemImage: "square.grid.3x3")
             }
             .pickerStyle(.menu)
-            pdfSection
-            Menu {
-                Picker(selection: Binding(get: { model.sensitivity }, set: { model.sensitivity = $0 })) {
-                    ForEach(Array(InkEditorModel.sensitivityPresets.enumerated()), id: \.offset) { index, value in
-                        Text(HandwritingToolNames.sensitivityNames[index]).tag(value)
-                    }
-                    if !InkEditorModel.sensitivityPresets.contains(model.sensitivity) {
-                        Text(String(localized: "Custom (\(model.sensitivity))", comment: "Handwriting pressure sensitivity: a value of the user's own")).tag(model.sensitivity)
-                    }
-                } label: {
-                    EmptyView()
+            if let onAlwaysLight {
+                Toggle(isOn: Binding(get: { model.isAlwaysLight }, set: onAlwaysLight)) {
+                    Label(AlwaysLight.title, systemImage: "sun.max")
                 }
-                .pickerStyle(.inline)
-                Button(String(localized: "Custom…", comment: "Handwriting pressure sensitivity: set a value of one's own"), action: onCustomSensitivity)
-            } label: {
-                Label(String(localized: "Pressure Sensitivity", comment: "Handwriting editor"), systemImage: "hand.point.up.braille")
             }
+            pdfSection
             Toggle(isOn: Binding(get: { model.fingerDrawing }, set: { model.fingerDrawing = $0 })) {
                 Label(String(localized: "Draw with Finger", comment: "Handwriting editor: one finger writes; off, only a pencil does"), systemImage: "hand.draw")
             }
+            Button(String(localized: "Handwriting Settings…", comment: "Handwriting editor: opens the settings sheet"), systemImage: "slider.horizontal.3", action: onSettings)
             Section {
                 // Asks first when something was written.
                 Button(role: model.hasChanges ? .destructive : nil, action: onCancel) {
@@ -907,48 +954,6 @@ private struct HandwritingMoreMenu: View {
                 Label(String(localized: "Remove PDF", comment: "Handwriting editor: take a PDF's pages off the sheets"), systemImage: "doc.badge.ellipsis")
             }
         }
-    }
-}
-
-/// A pressure sensitivity of one's own, from 0 to 100.
-private struct HandwritingSensitivitySheet: View {
-    @Binding var sensitivity: Int
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 12) {
-                Text(sensitivity.formatted())
-                    .font(.title2.monospacedDigit())
-                Slider(
-                    value: Binding(get: { Double(sensitivity) }, set: { sensitivity = Int($0.rounded()) }),
-                    in: 0...100,
-                    step: 1
-                ) {
-                    Text(String(localized: "Pressure Sensitivity", comment: "Handwriting editor"))
-                } minimumValueLabel: {
-                    Text(String(localized: "Off", comment: "Handwriting pressure sensitivity"))
-                } maximumValueLabel: {
-                    Text(String(localized: "Maximum", comment: "Handwriting pressure sensitivity"))
-                }
-                Text(String(
-                    localized: "How much a pencil's pressure widens and narrows the pen. Strokes already written keep theirs.",
-                    comment: "Handwriting editor: what pressure sensitivity does"
-                ))
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            }
-            .padding()
-            .navigationTitle(String(localized: "Pressure Sensitivity", comment: "Handwriting editor"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(String(localized: "Done", comment: "Close the file outline")) { dismiss() }
-                }
-            }
-        }
-        .presentationDetents([.height(260)])
     }
 }
 
@@ -1049,6 +1054,8 @@ enum HandwritingToolNames {
         case .ruled: return String(localized: "Ruled", comment: "Handwriting paper")
         case .grid: return String(localized: "Grid", comment: "Handwriting paper")
         case .dots: return String(localized: "Dots", comment: "Handwriting paper")
+        case .isometricGrid: return String(localized: "Isometric Grid", comment: "Handwriting paper: lines that make triangles")
+        case .isometricDots: return String(localized: "Isometric Dots", comment: "Handwriting paper: dots at the corners of triangles")
         case .blank: return String(localized: "Blank", comment: "Handwriting paper")
         }
     }
@@ -1061,19 +1068,13 @@ enum HandwritingToolNames {
         ]
     }
 
-    /// The names of `InkEditorModel.sensitivityPresets`, in its order.
-    static var sensitivityNames: [String] {
-        [
-            String(localized: "Off", comment: "Handwriting pressure sensitivity"),
-            String(localized: "Low", comment: "Handwriting pressure sensitivity"),
-            String(localized: "Normal", comment: "Handwriting pressure sensitivity"),
-            String(localized: "High", comment: "Handwriting pressure sensitivity"),
-            String(localized: "Maximum", comment: "Handwriting pressure sensitivity"),
-        ]
+    /// A colour's name: Trilium's for its own colours, else its number.
+    static func name(ofColor hex: String) -> String {
+        HandwritingOptions.defaultColors.firstIndex(of: hex.lowercased()).map { colorNames[$0] } ?? hex.uppercased()
     }
 
-    /// The names of `InkEditorModel.palette`, in its order (Trilium's `HUE_NAMES`).
-    static var colorNames: [String] {
+    /// The names of `HandwritingOptions.defaultColors`, in its order (Trilium's `HUE_NAMES`).
+    private static var colorNames: [String] {
         [
             String(localized: "Red", comment: "Aside background colour"),
             String(localized: "Orange", comment: "Aside background colour"),

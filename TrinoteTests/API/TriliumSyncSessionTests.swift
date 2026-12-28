@@ -157,6 +157,7 @@ final class TriliumSyncSessionTests: XCTestCase {
         XCTAssertFalse(TriliumServerCompatibility.usesSyncV42(info(41)))
         XCTAssertFalse(TriliumServerCompatibility.usesSyncV42(info(nil)))
         XCTAssertFalse(TriliumServerCompatibility.usesSyncV42(nil))
+        XCTAssertFalse(TriliumServerCompatibility.usesV0109(info(42)), "Trilium's main branch before the release of v0.109")
         XCTAssertEqual(TriliumSyncProtocol.version, 42)
     }
 }

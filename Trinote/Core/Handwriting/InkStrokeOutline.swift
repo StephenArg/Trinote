@@ -1,8 +1,8 @@
 import CoreGraphics
 import Foundation
 
-/// How a handwriting stroke becomes the shape that is filled, ported from Trilium v0.108 (`ink_document.ts`:
-/// `StrokeBuilder`, `getStrokeOutline`, `outlineToPath`) and from perfect-freehand 1.2.0, the library it draws with
+/// How a handwriting stroke becomes the shape that is filled, ported from Trilium v0.109 (`ink_document.ts`:
+/// `StrokeBuilder`, `getStrokeOutline`, `outlineToPath`) and from perfect-freehand 1.2.3, the library it draws with
 /// (`getStrokePoints`, `getStrokeOutlinePoints`). The arithmetic follows theirs step by step, loops included, so a
 /// stroke has the same outline here as there.
 enum InkStrokeOutline {
@@ -47,6 +47,13 @@ enum InkStrokeOutline {
     /// How fast a simulated pressure follows the speed.
     static let pressureRate = 0.275
     private static let fixedPi = Double.pi + 0.0001
+    /// The spacing of the points along each side of an outline, as a fraction of the stroke's size (Trilium's
+    /// `SMOOTHING`): a light pressure draws a stroke much thinner than its size, whose curves a wider spacing cuts.
+    static let smoothing = 0.1
+    /// perfect-freehand has a few lengths that don't follow the stroke's size: it leaves the last 3 units off the
+    /// sides, puts a dot's second point 1 unit away and draws no radius under 0.01. Trilium outlines strokes at 1000
+    /// times their size, which shrinks those lengths to nothing; here they are divided by the same.
+    private static let outlineScale = 1000.0
 
     // MARK: Smoothing
 
@@ -99,7 +106,12 @@ enum InkStrokeOutline {
                 vector: Vector(x: (px - point.x) / distance, y: (py - point.y) / distance),
                 distance: distance, runningLength: length
             ))
-            if points.count == 2 { points[0].vector = points[1].vector }
+            if points.count == 2 {
+                // The first point joins the second across the start that is skipped, so it takes the second's pressure
+                // too: the pressure a pen reports as it touches down is only an estimate.
+                points[0].vector = points[1].vector
+                points[0].pressure = nextPressure
+            }
             runningLength = length
             pastStart = points.count > 1
             pressure = nextPressure
@@ -108,8 +120,7 @@ enum InkStrokeOutline {
 
     /// perfect-freehand's `getStrokePoints`, which Trilium uses only for a stroke of one or two raw points.
     static func shortStrokePoints(_ raw: [Double], size: Double) -> [StrokePoint] {
-        // `[x, y, pressure?]`: the points perfect-freehand interpolates between two have no pressure of their own.
-        var pts: [(x: Double, y: Double, pressure: Double?)] = []
+        var pts: [(x: Double, y: Double, pressure: Double)] = []
         var index = 0
         while index + 2 < raw.count {
             pts.append((raw[index], raw[index + 1], raw[index + 2]))
@@ -117,22 +128,23 @@ enum InkStrokeOutline {
         }
         guard !pts.isEmpty else { return [] }
         if pts.count == 2 {
-            let first = Vector(x: pts[0].x, y: pts[0].y)
-            let last = Vector(x: pts[1].x, y: pts[1].y)
+            // The points between two are filled in with their pressure, which perfect-freehand would leave at 0.5.
+            let first = pts[0]
+            let last = pts[1]
             pts.removeLast()
-            for step in 1..<5 {
-                let point = first.lerp(to: last, Double(step) / 4)
-                pts.append((point.x, point.y, nil))
+            for step in 1...4 {
+                let t = Double(step) / 4
+                pts.append((
+                    first.x + (last.x - first.x) * t, first.y + (last.y - first.y) * t,
+                    first.pressure + (last.pressure - first.pressure) * t
+                ))
             }
         }
         if pts.count == 1 {
-            pts.append((pts[0].x + 1, pts[0].y + 1, pts[0].pressure))
+            pts.append((pts[0].x + 1 / outlineScale, pts[0].y + 1 / outlineScale, pts[0].pressure))
         }
 
-        func pressure(_ value: Double?, fallback: Double) -> Double {
-            if let value, value >= 0 { return value }
-            return fallback
-        }
+        func pressure(_ value: Double, fallback: Double) -> Double { value >= 0 ? value : fallback }
         var strokePoints = [StrokePoint(
             point: Vector(x: pts[0].x, y: pts[0].y), pressure: pressure(pts[0].pressure, fallback: 0.25),
             vector: Vector(x: 1, y: 1), distance: 0, runningLength: 0
@@ -166,7 +178,7 @@ enum InkStrokeOutline {
 
     /// perfect-freehand's `getStrokeOutlinePoints`, without tapers and with round caps, which is how Trilium calls it.
     static func outline(
-        of points: [StrokePoint], size: Double, thinning: Double, smoothing: Double = 0.5, simulatePressure: Bool
+        of points: [StrokePoint], size: Double, thinning: Double, simulatePressure: Bool
     ) -> [Vector] {
         guard let lastPoint = points.last, size > 0 else { return [] }
         let totalLength = lastPoint.runningLength
@@ -199,7 +211,7 @@ enum InkStrokeOutline {
             let vector = points[i].vector
 
             // Removes noise from the end of the line.
-            if i < points.count - 1, totalLength - points[i].runningLength < 3 { continue }
+            if i < points.count - 1, totalLength - points[i].runningLength < 3 / outlineScale { continue }
 
             if thinning != 0 {
                 if simulatePressure {
@@ -212,7 +224,7 @@ enum InkStrokeOutline {
                 radius = size / 2
             }
             if firstRadius == nil { firstRadius = radius }
-            radius = max(0.01, radius)
+            radius = max(0.01 / outlineScale, radius)
 
             let nextVector = (i < points.count - 1 ? points[i + 1] : points[i]).vector
             let nextDot = i < points.count - 1 ? vector.dot(nextVector) : 1.0
@@ -324,6 +336,27 @@ enum InkStrokeOutline {
             points: stroke.points, size: stroke.size, isHighlighter: stroke.isHighlighter,
             simulatePressure: stroke.simulatePressure, sensitivity: stroke.sensitivity
         )
+    }
+
+    // MARK: The pen lifting
+
+    private static let liftOffSamples = 3
+    private static let liftOffWindow = 5
+
+    /// The raw points of a finished pen stroke without the samples of the pen leaving the screen: up to 3 at its end,
+    /// each pressed less than half as hard as the firmest of the 5 before it. A pen still reports them as it lifts,
+    /// turning aside or running on, and they would end the stroke in a hook or a ball (Trilium's `trimLiftOff`).
+    static func trimmingLiftOff(_ points: [Double]) -> [Double] {
+        var end = points.count / 3
+        let last = end - liftOffSamples
+        while end > max(last, liftOffWindow) {
+            let index = end - 1
+            var firmest = 0.0
+            for i in (index - liftOffWindow)..<index { firmest = max(firmest, points[i * 3 + 2]) }
+            if points[index * 3 + 2] >= firmest / 2 { break }
+            end = index
+        }
+        return end * 3 == points.count ? points : Array(points.prefix(end * 3))
     }
 
     // MARK: Path

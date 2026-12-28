@@ -578,7 +578,7 @@ enum LlmStreamChunk: Decodable, Equatable, Sendable {
             self = .usage(try c.decodeIfPresent(LlmUsage.self, forKey: .usage) ?? LlmUsage())
         case "error":
             self = .error(
-                message: try c.decodeIfPresent(String.self, forKey: .error) ?? "Unknown error",
+                message: try c.decodeIfPresent(String.self, forKey: .error) ?? String(localized: "Unknown error", comment: "AI chat: an error without a message"),
                 details: try c.decodeIfPresent(LlmErrorDetails.self, forKey: .errorDetails)
             )
         case "done":

@@ -91,14 +91,14 @@ struct LinkPreviewMetadata: Codable, Equatable, Sendable {
 /// understand which quirks (new note types, schema changes) might not be fully handled yet.
 enum TriliumServerCompatibility {
     /// Highest `MAX_MIGRATION_VERSION` (`dbVersion`) the iOS client was tested against.
-    /// 242 as of v0.107.0 and still in v0.108.0 (240 from v0.105.0 through v0.106.0).
-    static let testedMaxDbVersion: Int = 242
+    /// 249 as of v0.109.0 (242 in v0.107.0 and v0.108, 240 from v0.105.0 through v0.106.0).
+    static let testedMaxDbVersion: Int = 249
 
-    /// Highest `SYNC_VERSION` the iOS client was tested against. 41 as of v0.107.0 and still in v0.108.0.
-    static let testedMaxSyncVersion: Int = 41
+    /// Highest `SYNC_VERSION` the iOS client was tested against. 42 as of v0.109.0 (41 in v0.107.0 and v0.108).
+    static let testedMaxSyncVersion: Int = 42
 
     /// Human label used in the Settings banner when displaying the tested ceiling.
-    static let testedMaxAppVersion = "v0.108.0"
+    static let testedMaxAppVersion = "v0.109.0"
 
     /// Trilium release that introduced the `spreadsheet` note type (Univer Sheets).
     static let spreadsheetMinAppVersion = "0.103.0"
@@ -325,6 +325,17 @@ enum TriliumServerCompatibility {
     /// each heading in the document's preview (`/api/notes/:id/toc`, Trilium v0.108+).
     static func supportsFileOutlines(_ info: AppInfoResponse?) -> Bool {
         supportsAsides(info)
+    }
+
+    /// Trilium release that brought the Task List, due-date reminders, the list of reminders, code block options,
+    /// handwriting formats 3 and 4 and `trilium://` links. Builds of Trilium's main branch between 2026-12-06 and the
+    /// release have its sync version (42) and parts of it, but still report 0.108.0.
+    static let v0109MinAppVersion = "0.109.0"
+
+    /// `true` when `/api/app-info` reports Trilium v0.109.0 or newer.
+    static func usesV0109(_ info: AppInfoResponse?) -> Bool {
+        guard let info else { return false }
+        return isAppVersion(info.appVersion, atLeast: v0109MinAppVersion)
     }
 
     /// `true` when duplicating a note can leave its sub-notes out (`POST /api/notes/:id/duplicate/:parent` with
@@ -616,6 +627,35 @@ struct OwnedAttributeUpdate: Encodable, Equatable, Sendable {
     let name: String
     let value: String
     let isInheritable: Bool
+
+    static func label(_ name: String, _ value: String = "", isInheritable: Bool = false) -> OwnedAttributeUpdate {
+        OwnedAttributeUpdate(type: "label", name: name, value: value, isInheritable: isInheritable)
+    }
+}
+
+/// One entry of `PATCH /api/notes/:noteId/attributes` (Trilium v0.109).
+struct AttributeChange: Encodable, Equatable, Sendable {
+    let type: String
+    let name: String
+    /// `nil` removes the note's own attributes of this name.
+    let value: String?
+    /// The one to change where the note has several of the name. Without it, a value goes to the first one.
+    let attributeId: String?
+
+    static func label(_ name: String, _ value: String?, attributeId: String? = nil) -> AttributeChange {
+        AttributeChange(type: "label", name: name, value: value, attributeId: attributeId)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(type, forKey: .type)
+        try container.encode(name, forKey: .name)
+        // The server tells a removal by the `null`.
+        try container.encode(value, forKey: .value)
+        try container.encodeIfPresent(attributeId, forKey: .attributeId)
+    }
+
+    enum CodingKeys: String, CodingKey { case type, name, value, attributeId }
 }
 
 /// `PUT /api/notes/:noteId/attribute`: one attribute created (no `attributeId`) or updated, as desktop's
@@ -626,9 +666,11 @@ struct UpdateNoteAttributeRequest: Encodable, Equatable, Sendable {
     let type: String
     let name: String
     let value: String
+    /// Only for a new attribute; the server doesn't change it on an existing one.
+    var isInheritable: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case attributeId, type, name, value
+        case attributeId, type, name, value, isInheritable
     }
 }
 
@@ -932,6 +974,8 @@ struct CreateNoteRequest: Encodable {
     /// When set, the server applies the template atomically: copies content/type/mime/children
     /// and adds a `~template` relation. Matches Trilium desktop's `createNote` behaviour.
     let templateNoteId: String?
+    /// Saved together with the note, so nothing sees it without them.
+    var attributes: [OwnedAttributeUpdate]?
 }
 
 struct CreateNoteResponse: Decodable {

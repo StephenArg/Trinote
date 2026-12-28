@@ -50,6 +50,8 @@ struct NoteJumpTarget: Equatable, Sendable {
     var bookmark: String? = nil
     var page: Int? = nil
     var heading: String? = nil
+    /// An attachment of the note to show over it (a `trilium://` link with `viewMode=attachments`).
+    var attachmentId: String? = nil
 }
 
 /// A jump waiting for its note to open. Consumed once.

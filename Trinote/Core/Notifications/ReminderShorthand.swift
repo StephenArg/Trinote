@@ -226,6 +226,60 @@ struct ReminderShorthand: Equatable, Sendable {
     }
 
     var hasEnd: Bool { endDate?.nilIfEmpty != nil || endTime?.nilIfEmpty != nil }
+
+    // MARK: - Moving
+
+    /// A shorthand with its start moved to another date and time, and its end by as much; every other character stays
+    /// as it was written (Trilium's `moveEventDates` and `replaceShorthandDates`). Nil when it doesn't read.
+    static func moving(_ value: String, toDate date: String, time: String?) -> String? {
+        guard let reminder = read(value), let end = reminder.movedEnd(toDate: date, time: time) else { return nil }
+
+        // The start and end tokens come first, in this order.
+        let schedule = value.prefix { $0 != "|" }
+        let tokens = schedule.split(whereSeparator: \.isWhitespace)
+        guard let first = tokens.first else { return nil }
+        let isJoined = first.count > 10
+        let lastStart = !isJoined && reminder.startTime != nil && tokens.count > 1 ? tokens[1] : first
+        let start = [date, time?.nilIfEmpty].compactMap { $0 }.joined(separator: isJoined ? "T" : " ")
+        let endText = [end.date, end.time].compactMap { $0?.nilIfEmpty }.joined(separator: " ")
+
+        var rest = String(value[lastStart.endIndex...])
+        let arrow = tokens.firstIndex { ReminderIdentity.arrows.contains(String($0)) }
+        if reminder.hasEnd, let arrow {
+            let count = [reminder.endDate, reminder.endTime].compactMap { $0?.nilIfEmpty }.count
+            let endTokens = tokens[(arrow + 1)...].prefix(count)
+            guard let from = endTokens.first?.startIndex, let to = endTokens.last?.endIndex else { return nil }
+            rest = endText.isEmpty
+                ? String(value[to...])
+                : String(value[lastStart.endIndex..<from]) + endText + String(value[to...])
+        } else if !endText.isEmpty {
+            rest = " -> " + endText + rest
+        }
+        return String(value[..<first.startIndex]) + start + rest
+    }
+
+    /// The end after a move of the start: a timed end of a timed event moves by the minutes between the two starts, any
+    /// other end by the days between them. A start without a time takes no end time.
+    private func movedEnd(toDate date: String, time: String?) -> (date: String?, time: String?)? {
+        let time = time?.nilIfEmpty
+        guard let fromDay = ReminderIdentity.parseExistingDate(startDate), let toDay = ReminderIdentity.parseExistingDate(date) else { return nil }
+        let toTime = time.flatMap(ReminderIdentity.parseLocalTime)
+        if time != nil, toTime == nil { return nil }
+        let endDay = endDate?.nilIfEmpty.flatMap(ReminderIdentity.parseExistingDate)
+        guard hasEnd else { return (nil, nil) }
+        let perDay = ReminderIdentity.minutesPerDay
+        if let fromTime = startTime?.nilIfEmpty.flatMap(ReminderIdentity.parseLocalTime), let toTime,
+           let endMinutes = endTime?.nilIfEmpty.flatMap(ReminderIdentity.parseLocalTime) {
+            let fromStart = fromDay * perDay + fromTime
+            var end = (endDay ?? fromDay) * perDay + endMinutes
+            if end < fromStart { end += perDay }
+            let moved = end + toDay * perDay + toTime - fromStart
+            let movedDay = ReminderIdentity.floorDiv(moved, perDay)
+            let movedTime = String(ReminderIdentity.formatLocalDateTime(moved, hasTime: true).dropFirst(11))
+            return (endDay != nil || movedDay != toDay ? ReminderIdentity.formatLocalDate(movedDay) : nil, movedTime)
+        }
+        return (endDay.map { ReminderIdentity.formatLocalDate($0 + toDay - fromDay) }, time == nil ? nil : endTime)
+    }
 }
 
 /// A rule of recurrence a reminder supports (Trilium's `parseSimpleRule`, `recurrence_rules.ts`): one `RRULE:` line

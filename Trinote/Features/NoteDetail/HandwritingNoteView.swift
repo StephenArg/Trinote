@@ -27,6 +27,7 @@ struct HandwritingNoteView: View {
     }
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(AppState.self) private var appState
     @State private var document: InkDocument?
     @State private var scene: InkScene?
     @State private var sceneRevision = 0
@@ -99,8 +100,12 @@ struct HandwritingNoteView: View {
                     client: client,
                     // A note made offline isn't on the server yet, so nothing can be attached to it.
                     canUpload: viewModel.isOnline && !note.noteId.isOfflineLocalNoteId,
+                    keepsTurnedObjects: appState.serverIsV0109,
                     imageData: { await viewModel.loadImageBytes(routeType: "attachments", entityId: $0) },
-                    noteTitle: { viewModel.cachedNoteTitle($0) }
+                    noteTitle: { viewModel.cachedNoteTitle($0) },
+                    isAlwaysLight: note.isAlwaysLight,
+                    onSetAlwaysLight: appState.serverIsV0109 && viewModel.isOnline
+                        ? { await viewModel.setBooleanLabel(AlwaysLight.labelName, $0) } : nil
                 ) { json, thumbnailSVG in
                     viewModel.saveHandwritingContent(json: json, thumbnailSVG: thumbnailSVG)
                 }

@@ -44,6 +44,10 @@ final class NotificationPullTests: XCTestCase {
         XCTAssertTrue(touches("attributes", ["name": "endDate", "value": "2026-12-10"]))
         XCTAssertTrue(touches("attributes", ["name": "notificationGroup", "value": "Work"]))
         XCTAssertTrue(touches("notes", ["noteId": "n1", "isDeleted": 1]))
+        for name in ["due", "due:notifyBeforeStart", "dueDate", "dueTime", "taskRecurrence", "taskSeries", "taskState", "recurrence", "recurrenceException", "calendar:startDate"] {
+            XCTAssertTrue(touches("attributes", ["name": name, "value": ""]), name)
+        }
+        XCTAssertFalse(touches("attributes", ["name": "calendar:view", "value": "dayGridMonth"]))
         XCTAssertFalse(touches("attributes", ["name": "reminders"]))
         XCTAssertFalse(touches("attributes", ["name": "iconClass", "value": "bx bx-bell"]))
         XCTAssertFalse(touches("attributes", nil), "an erased row carries no name")

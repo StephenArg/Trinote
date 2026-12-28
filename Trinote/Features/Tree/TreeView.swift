@@ -72,6 +72,12 @@ private struct CopyToInstanceSheetContext: Identifiable {
     let note: NoteItem
 }
 
+private struct RemindersSheetContext: Identifiable {
+    var id: String { noteId }
+    let noteId: String
+    let title: String
+}
+
 private struct MoveNoteSheetContext: Identifiable {
     let id = UUID()
     let sourceBranchId: String
@@ -137,7 +143,7 @@ struct TreeView: View {
 
     init(
         parentNoteId: String = "root",
-        parentTitle: String = "Notes",
+        parentTitle: String = String(localized: "Notes", comment: "Notes tree title"),
         onPickParent: ((String, String, String) -> Void)? = nil,
         rootPlacementButtonTitle: String? = nil,
         showsNavigationToolbar: Bool = true,
@@ -201,6 +207,16 @@ struct TreeView: View {
     @State private var duplicateNoteRequest: DuplicateNoteRequest?
     @State private var treeSharingError: String?
     @State private var moveNoteSheetContext: MoveNoteSheetContext?
+    @State private var remindersSheetContext: RemindersSheetContext?
+    @State private var exportRequest: NoteExportRequest?
+    @State private var importRequest: NoteImportRequest?
+    /// What the Import sheet made, opened once the sheet is gone.
+    @State private var importedNote: NoteItem?
+    /// Export… and Import into Note… in the long-press menu (Settings → Import and Export).
+    @AppStorage(ImportExportMenus.enabledKey) private var showsImportExport = ImportExportMenus.enabledDefault
+    @State private var showsGlobalNoteMap = false
+    /// The note tapped in the global note map, opened once the map is gone.
+    @State private var globalNoteMapPick: String?
     @State private var moveNoteConfirmPayload: MoveNoteConfirmPayload?
     @State private var moveNoteError: String?
     /// Opens a note by id and title: tab bar taps, and today's journal note.
@@ -388,6 +404,9 @@ struct TreeView: View {
                         case .edit(let note):
                             // A note Create Note just made: opened in the editor, as a shared import is.
                             openSharedImportNote(noteId: note.noteId, title: note.title)
+                        case .search(let query):
+                            appState.pendingSearchQuery = query
+                            if goToTab != .search { presentFromOutside { goToTab = .search } }
                         case .failed(let message):
                             todaysJournalNoteError = message
                         }
@@ -410,6 +429,21 @@ struct TreeView: View {
     /// own layer over the type-erased alerts, so the chain above doesn't grow.
     private var treeViewSubtreeProtectionLayer: some View {
         AnyView(treeViewCommonSheetsAndAlertsContent)
+            .sheet(item: $remindersSheetContext) { NoteRemindersSheet(noteId: $0.noteId, title: $0.title) }
+            .sheet(item: $exportRequest) { NoteExportSheet(request: $0) }
+            .sheet(item: $importRequest, onDismiss: {
+                guard let note = importedNote else { return }
+                importedNote = nil
+                openNoteDetail(note)
+            }) { NoteImportSheet(request: $0) { importedNote = $0 } }
+            .sheet(isPresented: $showsGlobalNoteMap, onDismiss: {
+                guard let noteId = globalNoteMapPick else { return }
+                globalNoteMapPick = nil
+                openExternalNote(NoteNavItem(noteId: noteId, title: ""))
+            }) {
+                GlobalNoteMapSheet { globalNoteMapPick = $0 }
+                    .environment(appState)
+            }
             .alert(
                 SubtreeProtection.confirmationTitle(protect: pendingTreeSubtreeProtection?.protect ?? true),
                 isPresented: Binding(
@@ -999,12 +1033,7 @@ struct TreeView: View {
                 .disabled(isBulkDeleting)
             }
             ToolbarItem(placement: .principal) {
-                Text(
-                    String(
-                        format: String(localized: "%d selected", comment: "Tree select mode selected count"),
-                        selectedIds.count
-                    )
-                )
+                Text(String(localized: "\(selectedIds.count) selected", comment: "Tree select mode selected count"))
                 .font(.headline)
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -1103,6 +1132,15 @@ struct TreeView: View {
                                 )
                             }
                             .disabled(appState.activeProfile == nil)
+                        }
+
+                        Button {
+                            showsGlobalNoteMap = true
+                        } label: {
+                            Label(
+                                String(localized: "Note Map", comment: "Note menu item and screen title: a picture of the notes around a note"),
+                                systemImage: "point.3.connected.trianglepath.dotted"
+                            )
                         }
 
                         workspacesMenu
@@ -1482,6 +1520,17 @@ struct TreeView: View {
             await viewModel?.refresh()
         } catch {
             moveNoteError = APIError.from(error).localizedDescription
+        }
+    }
+
+    private func setArchived(_ isArchived: Bool, noteId: String) {
+        Task {
+            do {
+                try await NoteArchiving.setArchived(isArchived, noteId: noteId, appState: appState)
+                NotificationCenter.default.post(name: .trinoteTreeShouldRefresh, object: nil, userInfo: ["noteId": noteId])
+            } catch {
+                treeSharingError = APIError.from(error).localizedDescription
+            }
         }
     }
 
@@ -2308,6 +2357,23 @@ struct TreeView: View {
                     noteId: node.note.noteId,
                     protect: !node.note.isProtected
                 )
+            },
+            onSetReminder: appState.supportsNotifications && SubtreeProtection.canChange(noteId: node.note.noteId) ? {
+                remindersSheetContext = RemindersSheetContext(
+                    noteId: node.note.noteId,
+                    title: node.displayTitle(protectedSessionActive: appState.protectedSessionActive)
+                )
+            } : nil,
+            canSetReminder: appState.isOnline,
+            onSetArchived: SubtreeProtection.canChange(noteId: node.note.noteId) ? { isArchived in
+                setArchived(isArchived, noteId: node.note.noteId)
+            } : nil,
+            canSetArchived: appState.isOnline,
+            onExport: !showsImportExport || NoteExportFormat.formats(for: node.note, serverInfo: appState.serverAppInfo).isEmpty ? nil : {
+                exportRequest = NoteExportRequest(note: node.note, branchId: node.branch.branchId)
+            },
+            onImport: !showsImportExport || node.note.type == .search ? nil : {
+                importRequest = NoteImportRequest(parent: node.note)
             }
         )
     }
@@ -2496,6 +2562,7 @@ struct TreeNodeRow: View {
             trailingAccessory
         }
         .onHover { isHovering = $0 }
+        .onAppear { if appState.serverIsV0109 { appState.notificationCenter.treeIcons.show(node.note.noteId) } }
     }
 
     /// The "+" that makes a child note: always on iPhone, on pointer hover on iPad (the chevron until then).
@@ -2536,7 +2603,11 @@ struct TreeNodeRow: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
-            .accessibilityLabel(viewModel.isTreeParentCollapsed ? "Expand" : "Collapse")
+            .accessibilityLabel(
+                viewModel.isTreeParentCollapsed
+                    ? String(localized: "Expand", comment: "Notes tree: show the sub-notes")
+                    : String(localized: "Collapse", comment: "Notes tree: hide the sub-notes")
+            )
         } else if viewModel.showsExpandChevron(for: node.note) {
             Button {
                 if shouldDrillDown {
@@ -2563,7 +2634,13 @@ struct TreeNodeRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
-            .accessibilityLabel(shouldDrillDown ? "Open sub-notes" : (isExpanded ? "Collapse" : "Expand"))
+            .accessibilityLabel(
+                shouldDrillDown
+                    ? String(localized: "Open sub-notes", comment: "Notes tree: open a deep note's sub-notes on their own")
+                    : (isExpanded
+                        ? String(localized: "Collapse", comment: "Notes tree: hide the sub-notes")
+                        : String(localized: "Expand", comment: "Notes tree: show the sub-notes"))
+            )
         } else {
             Spacer()
                 .frame(width: 32)
@@ -2620,6 +2697,17 @@ struct TreeNodeRow: View {
                         ))
                 }
 
+                if node.note.hasOwnArchivedLabel {
+                    Image(systemName: "archivebox")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel(String(localized: "Archived", comment: "Tree row: the note is archived"))
+                }
+
+                if let status = appState.notificationCenter.treeIcons.statuses[node.note.noteId] {
+                    TreeReminderIcon(status: status)
+                }
+
                 Spacer()
 
                 Group {
@@ -2665,10 +2753,31 @@ struct TreeNodeRow: View {
         .buttonStyle(.borderless)
         .hoverEffect(.highlight)
         .accessibilityLabel(
-            isSelectMode
-                ? "\(displayTitle), \(isSelected ? "selected" : "not selected")"
-                : "\(displayTitle), \(node.note.uiNoteTypeDisplayName) note"
+            Text(verbatim: isSelectMode
+                ? "\(displayTitle), \(isSelected ? String(localized: "selected", comment: "VoiceOver: state of a note in the list") : String(localized: "not selected", comment: "VoiceOver: state of a note in the list"))"
+                : "\(displayTitle), \(String(localized: "\(node.note.uiNoteTypeDisplayName) Note", comment: "A note of a type, such as Text Note"))")
         )
+    }
+}
+
+/// Trilium's reminder icon beside a title: red once it is due, orange while it is snoozed.
+private struct TreeReminderIcon: View {
+    let status: ReminderNoteStatus
+
+    var body: some View {
+        Image(systemName: "alarm")
+            .font(.caption2)
+            .foregroundStyle(style)
+            .accessibilityLabel(status.text)
+    }
+
+    private var style: AnyShapeStyle {
+        switch status.status {
+        case "due": AnyShapeStyle(.red)
+        case "snoozed": AnyShapeStyle(.orange)
+        case "dismissed": AnyShapeStyle(.quaternary)
+        default: AnyShapeStyle(.secondary)
+        }
     }
 }
 
@@ -2721,6 +2830,7 @@ private struct CreateChildNoteFromTreeSheet: View {
                         supportsPresentation: supportsPresentationNoteType,
                         supportsAIChat: appState.showsAIEntryPoints,
                         supportsDashboard: TriliumServerCompatibility.supportsDashboardView(appState.serverAppInfo),
+                        supportsTasks: TriliumServerCompatibility.usesV0109(appState.serverAppInfo),
                         supportsHandwriting: TriliumServerCompatibility.supportsHandwriting(appState.serverAppInfo)
                     )
                     if newNoteKind == .type(.code) {

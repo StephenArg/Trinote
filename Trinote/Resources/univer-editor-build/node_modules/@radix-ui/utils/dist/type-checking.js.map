@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": ["../src/type-checking.ts"],
+  "sourcesContent": ["export function isFunction(value: any): value is Function {\n  return !(!value || '[object Function]' !== {}.toString.call(value));\n}\n\nexport function isPromiseLike(value: unknown): value is PromiseLike<unknown> {\n  return typeof value === 'object' && value !== null && 'then' in value;\n}\n"],
+  "mappings": ";;;;;;;;;;;;;;;;;;;AAAA;AAAA;AAAA;AAAA;AAAA;AAAA;AAAO,SAAS,WAAW,OAA+B;AACxD,SAAO,EAAE,CAAC,SAAS,wBAAwB,CAAC,EAAE,SAAS,KAAK,KAAK;AACnE;AAFgB;AAIT,SAAS,cAAc,OAA+C;AAC3E,SAAO,OAAO,UAAU,YAAY,UAAU,QAAQ,UAAU;AAClE;AAFgB;",
+  "names": []
+}

@@ -17,9 +17,11 @@ struct NotificationPanelView: View {
     @State private var dismissAnywayItem: TriliumNotificationItem?
     // Reminder cards.
     @State private var snoozeItem: TriliumNotificationItem?
+    @State private var markCard: ReminderMarkOffer.Card?
     @State private var rescheduleRequest: ReminderRescheduleRequest?
     @State private var answeringIds: Set<String> = []
     @State private var reminderError: String?
+    @State private var answerError: String?
 
     private var store: NotificationCenterStore { appState.notificationCenter }
 
@@ -29,7 +31,13 @@ struct NotificationPanelView: View {
             if !store.transients.isEmpty {
                 Section {
                     ForEach(store.transients) { transient in
-                        TransientNotificationRow(transient: transient, isSessionOpen: appState.protectedSessionActive)
+                        TransientNotificationRow(
+                            transient: transient,
+                            isSessionOpen: appState.protectedSessionActive,
+                            isOnline: appState.isOnline,
+                            openReleaseNotes: { openURL(TriliumNotificationConstants.releasesPage) },
+                            skipVersion: { version in skipUpdate(version) }
+                        )
                     }
                 }
             }
@@ -78,9 +86,10 @@ struct NotificationPanelView: View {
                 snooze: { duration in try await store.snoozeReminder(item, duration: duration) }
             )
         }
+        .sheet(item: $markCard) { ReminderMarkSheet(card: $0) }
         .sheet(item: $rescheduleRequest) { request in
-            ReminderRescheduleSheet(reschedule: request.reschedule) { start in
-                try await store.rescheduleReminder(request.reschedule, start: start)
+            ReminderRescheduleSheet(request: request) { start in
+                try await store.dismissReminder(request, movingTo: start)
             }
         }
         .alert(
@@ -89,6 +98,25 @@ struct NotificationPanelView: View {
             actions: { Button(String(localized: "OK", comment: "Dismiss alert"), role: .cancel) {} },
             message: { Text(reminderError ?? "") }
         )
+        .alert(
+            String(localized: "Error", comment: "Generic error alert title"),
+            isPresented: Binding(get: { answerError != nil }, set: { if !$0 { answerError = nil } }),
+            actions: { Button(String(localized: "OK", comment: "Dismiss alert"), role: .cancel) {} },
+            message: { Text(answerError ?? "") }
+        )
+    }
+
+    /// Skip This Version on the notice of a new Trilium release: the server takes the notice away on every device.
+    private func skipUpdate(_ version: String) {
+        guard let client = appState.client else { return }
+        Task {
+            do {
+                try await client.updateOptions([NotificationOptions.skippedUpdateName: version])
+                store.scheduleRefresh(after: 0)
+            } catch {
+                answerError = APIError.from(error).localizedDescription
+            }
+        }
     }
 
     private func dismissReminder(_ item: TriliumNotificationItem) {
@@ -96,8 +124,8 @@ struct NotificationPanelView: View {
         Task {
             defer { answeringIds.remove(item.listId) }
             do {
-                if let reschedule = try await store.dismissReminder(item) {
-                    rescheduleRequest = ReminderRescheduleRequest(reschedule: reschedule)
+                if let request = try await store.dismissReminder(item.ref) {
+                    rescheduleRequest = request
                 }
             } catch {
                 reminderError = ReminderSnoozeSheet.message(for: error)
@@ -168,6 +196,17 @@ struct NotificationPanelView: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
+        if appState.serverIsV0109 {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    // Where this list doesn't push notes itself, neither does the list of reminders.
+                    RemindersView(openNote: noteWorkspace != nil || opensNotesOnNotesTab ? { openNote($0, title: $1) } : nil)
+                } label: {
+                    Image(systemName: "alarm")
+                }
+                .accessibilityLabel(String(localized: "Reminders", comment: "Reminders list title"))
+            }
+        }
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 Button {
@@ -207,7 +246,8 @@ struct NotificationPanelView: View {
             isAnswering: answeringIds.contains(item.listId),
             onDismissAnyway: { dismissAnywayItem = item },
             onSnooze: { snoozeItem = item },
-            onDismissReminder: { dismissReminder(item) }
+            onDismissReminder: { dismissReminder(item) },
+            onMark: ReminderMarkOffer.Card(item).map { card in { markCard = card } }
         )
         .contentShape(Rectangle())
         .onTapGesture { open(item) }
@@ -314,8 +354,8 @@ struct NotificationPanelView: View {
         if !item.isReminderCard, let link = item.link?.nilIfEmpty {
             if let noteId = NotificationSource.noteId(fromLink: link) {
                 openNote(noteId)
-            } else if let url = URL(string: link), let scheme = url.scheme?.lowercased(), ["http", "https", "mailto"].contains(scheme) {
-                openURL(url)
+            } else if let url = URL(string: link) {
+                ExternalLink.open(url)
             }
             return
         }
@@ -325,7 +365,10 @@ struct NotificationPanelView: View {
     }
 
     private func openNote(_ noteId: String) {
-        let title = noteInfo[noteId]?.title ?? ""
+        openNote(noteId, title: noteInfo[noteId]?.title ?? "")
+    }
+
+    private func openNote(_ noteId: String, title: String) {
         if let noteWorkspace {
             noteWorkspace.open(NoteRoute(noteId: noteId, title: title))
             dismiss()
@@ -347,27 +390,28 @@ struct NotificationPanelView: View {
 
     private func loadNoteInfo() {
         guard let profileId = appState.activeProfile?.id else { return }
-        let ids = noteLookupKey.split(separator: ",").map(String.init)
-        guard !ids.isEmpty,
-              let notes = try? PersistenceManager.shared.fetchCachedNotes(ids: ids, serverProfileId: profileId)
-        else {
-            noteInfo = [:]
-            return
-        }
-        noteInfo = notes.mapValues {
-            NotificationNoteInfo(
-                title: $0.title,
-                isProtected: $0.isProtected,
-                iconClass: PersistenceManager.shared.cachedEffectiveNoteIconClass(noteId: $0.noteId, serverProfileId: profileId),
-                noteType: $0.parsedType
-            )
-        }
+        noteInfo = NotificationNoteInfo.cached(ids: noteLookupKey.split(separator: ",").map(String.init), profileId: profileId)
     }
 }
 
-struct ReminderRescheduleRequest: Identifiable {
+/// A Dismiss that waits for the new date its reminder asks for.
+struct ReminderRescheduleRequest: Identifiable, Equatable {
     let id = UUID()
-    let reschedule: ReminderDismissResponse.Reschedule
+    let ref: TriliumNotificationRef
+    /// The date to move from, `YYYY-MM-DD` or `YYYY-MM-DD HH:mm`.
+    let start: String
+    let isEntryDate: Bool
+    let isDueDate: Bool
+
+    /// Nil for a reminder that is dismissed without a date.
+    init?(ref: TriliumNotificationRef, prompt: ReminderPromptInfo) {
+        // Builds of Trilium from before the release of v0.109 name no start here.
+        guard prompt.asksForReschedule else { return nil }
+        self.ref = ref
+        start = prompt.start ?? ReminderStart.text(for: .now, hasTime: false)
+        isEntryDate = prompt.isEntryDate
+        isDueDate = prompt.reminderClass == TriliumNotificationConstants.dueReminderClass
+    }
 }
 
 struct NotificationNoteInfo: Equatable {
@@ -376,6 +420,20 @@ struct NotificationNoteInfo: Equatable {
     /// The note's own icon (`#iconClass`, also through a template), and its type for the default icon.
     var iconClass: String?
     var noteType: NoteType?
+
+    /// Those of `ids` that are on this device.
+    @MainActor
+    static func cached(ids: [String], profileId: String) -> [String: NotificationNoteInfo] {
+        guard !ids.isEmpty, let notes = try? PersistenceManager.shared.fetchCachedNotes(ids: ids, serverProfileId: profileId) else { return [:] }
+        return notes.mapValues {
+            NotificationNoteInfo(
+                title: $0.title,
+                isProtected: $0.isProtected,
+                iconClass: PersistenceManager.shared.cachedEffectiveNoteIconClass(noteId: $0.noteId, serverProfileId: profileId),
+                noteType: $0.parsedType
+            )
+        }
+    }
 }
 
 /// Marks a card seen once at least half of it has been on screen for a second while Trinote is in front, as
@@ -412,6 +470,7 @@ private struct NotificationCardRow: View {
     let onDismissAnyway: () -> Void
     let onSnooze: () -> Void
     let onDismissReminder: () -> Void
+    let onMark: (() -> Void)?
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -473,7 +532,8 @@ private struct NotificationCardRow: View {
                         isOnline: isOnline,
                         isAnswering: isAnswering,
                         onSnooze: onSnooze,
-                        onDismiss: onDismissReminder
+                        onDismiss: onDismissReminder,
+                        onMark: onMark
                     )
                 } else if item.isPersistent, !canRunHandler {
                     Button(role: .destructive, action: onDismissAnyway) {
@@ -494,6 +554,7 @@ private struct NotificationCardRow: View {
             if item.isReminderCard, isOnline, !isAnswering {
                 Button(String(localized: "Snooze", comment: "Reminder card: snooze button"), action: onSnooze)
                 Button(String(localized: "Dismiss", comment: "Reminder card: dismiss button (Trilium's wording)"), action: onDismissReminder)
+                if let onMark { Button(ReminderCardButtons.markCaption, action: onMark) }
             } else if item.isPersistent, !canRunHandler {
                 Button(String(localized: "Dismiss Anyway", comment: "Notifications: dismiss a notification that waits for its script (Trilium's wording)"), action: onDismissAnyway)
             }
@@ -514,6 +575,9 @@ private struct NotificationCardRow: View {
 private struct TransientNotificationRow: View {
     let transient: TriliumTransientNotification
     let isSessionOpen: Bool
+    let isOnline: Bool
+    let openReleaseNotes: () -> Void
+    let skipVersion: (String) -> Void
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -532,10 +596,23 @@ private struct TransientNotificationRow: View {
                 if let progress = transient.progress {
                     NotificationProgressView(progress: progress, label: transient.progressLabel)
                 }
+                if transient.isSoftwareUpdate {
+                    HStack(spacing: 8) {
+                        Button(String(localized: "Release Notes", comment: "Notice of a new Trilium release: open its release notes"), action: openReleaseNotes)
+                        if let version = transient.skippableVersion {
+                            Button(String(localized: "Skip This Version", comment: "Notice of a new Trilium release: don't mention this release again")) { skipVersion(version) }
+                                .disabled(!isOnline)
+                        }
+                    }
+                    .font(.footnote.weight(.medium))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .padding(.top, 2)
+                }
             }
         }
         .padding(.vertical, 2)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: transient.isSoftwareUpdate ? .contain : .combine)
     }
 
     private var title: String {

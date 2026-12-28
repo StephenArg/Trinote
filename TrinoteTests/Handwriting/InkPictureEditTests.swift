@@ -77,10 +77,10 @@ final class InkPictureEditTests: XCTestCase {
         let rect = CGRect(x: 100, y: 200, width: 400, height: 300)
         var turned = InkPictureEdit()
         turned.turnRight()
-        assertRect(turned.worldRect(from: rect), CGRect(x: 150, y: 150, width: 300, height: 400))
+        assertRect(turned.baked(into: Self.picture(at: rect)).rect, CGRect(x: 150, y: 150, width: 300, height: 400))
         let cut = InkPictureEdit(crop: CGRect(x: 0.5, y: 0, width: 0.5, height: 0.5))
-        assertRect(cut.worldRect(from: rect), CGRect(x: 300, y: 200, width: 200, height: 150))
-        XCTAssertEqual(InkPictureEdit().worldRect(from: rect), rect)
+        assertRect(cut.baked(into: Self.picture(at: rect)).rect, CGRect(x: 300, y: 200, width: 200, height: 150))
+        XCTAssertEqual(InkPictureEdit().baked(into: Self.picture(at: rect)).rect, rect)
     }
 
     func testDraggingTheFrameStaysOnThePictureAndKeepsItsSmallestSize() {
@@ -174,6 +174,10 @@ final class InkPictureEditTests: XCTestCase {
         XCTAssertEqual(InkDocument.imageFilename(fromURL: "api/attachments/att1/image/"), "")
     }
 
+    private static func picture(at rect: CGRect) -> InkImage {
+        InkImage(id: "i", url: "", attachmentId: "a", rect: rect)
+    }
+
     // MARK: On the note
 
     private static let withPicture = ##"{"version":2,"paper":"ruled","objects":[{"o":"image","id":"i1","at":1795889134672,"url":"api\/attachments\/old1\/image\/a.png","x":0,"y":0,"w":100,"h":50,"zz":1},{"id":"pen1","c":"#4d99e6","w":3,"p":[452,3355,20,10,10,3,5,-5,17]}]}"##
@@ -202,6 +206,51 @@ final class InkPictureEditTests: XCTestCase {
         model.undo()
         XCTAssertEqual(model.image(id: "i1")?.attachmentId, "old1")
         XCTAssertEqual(model.image(id: "i1")?.rect, CGRect(x: 0, y: 0, width: 100, height: 50))
+    }
+
+    func testCropAndTurnAreKeptWithThePictureOnANewerServer() throws {
+        let model = InkEditorModel(document: InkDocument(content: Self.withPicture), assets: InkAssetStore(), keepsTurnedObjects: true)
+        var edit = InkPictureEdit(showing: try XCTUnwrap(model.image(id: "i1")))
+        XCTAssertTrue(edit.isUnchanged)
+        edit.crop = CGRect(x: 0.5, y: 0, width: 0.5, height: 1)
+        model.editImage(id: "i1", with: edit)
+        var image = try XCTUnwrap(model.image(id: "i1"))
+        XCTAssertEqual(image.attachmentId, "old1", "the file stays as it is")
+        XCTAssertEqual(image.rect, CGRect(x: 50, y: 0, width: 50, height: 50))
+        XCTAssertEqual(image.crop, CGRect(x: 0.5, y: 0, width: 0.5, height: 1))
+
+        // Opened again it shows the crop, and a turn from there is around the part shown.
+        edit = InkPictureEdit(showing: image)
+        XCTAssertEqual(edit.crop, CGRect(x: 0.5, y: 0, width: 0.5, height: 1))
+        edit.turnRight()
+        model.editImage(id: "i1", with: edit)
+        image = try XCTUnwrap(model.image(id: "i1"))
+        XCTAssertEqual(image.rotation, 90)
+        XCTAssertEqual(image.rect.midX, 75, accuracy: 1e-6)
+        XCTAssertEqual(image.rect.midY, 25, accuracy: 1e-6)
+        let saved = model.document.serialized()
+        XCTAssertTrue(saved.contains(##""r":90"##) && saved.contains(##""c":[0.5,0,0.5,1]"##), saved)
+        XCTAssertTrue(saved.contains(##""zz":1"##))
+
+        // Reset shows the whole picture again, upright, where it was.
+        model.editImage(id: "i1", with: InkPictureEdit())
+        image = try XCTUnwrap(model.image(id: "i1"))
+        XCTAssertNil(image.crop)
+        XCTAssertEqual(image.rotation, 0)
+        XCTAssertEqual(image.rect.width, 100, accuracy: 1e-6)
+        XCTAssertEqual(image.rect.minX, 0, accuracy: 1e-6)
+    }
+
+    func testAPictureBakedForAnOlderServerLiesWhereItWas() {
+        var image = InkImage(id: "i", url: "", attachmentId: "a", rect: CGRect(x: 0, y: 0, width: 100, height: 50))
+        var edit = InkPictureEdit(crop: CGRect(x: 0, y: 0, width: 0.5, height: 1))
+        edit.turnRight()
+        XCTAssertEqual(edit.applied(to: image).shape.bounds.integral, edit.baked(into: image).rect.integral)
+        // A free turn stays with the picture, as only quarter turns go into the pixels.
+        image.rotation = 100
+        let baked = InkPictureEdit(showing: image).baked(into: image)
+        XCTAssertEqual(baked.rotation, 10, accuracy: 1e-9)
+        XCTAssertEqual(baked.rect.size, CGSize(width: 50, height: 100))
     }
 
     func testAMovedPictureKeepsItsURLAsWritten() {

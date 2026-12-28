@@ -66,6 +66,9 @@ final class NotificationSourceTests: XCTestCase {
         XCTAssertEqual(defaults.disabledCategories, [])
         XCTAssertNil(defaults.timeZone, "no zone until a device sets one")
         XCTAssertEqual(defaults.reminderDefaultSnooze, "10m")
+        XCTAssertEqual(defaults.hasDefaultSnooze, false, "Trilium v0.109 has no such option")
+        XCTAssertEqual(options.hasDefaultSnooze, true)
+        XCTAssertEqual(TriliumNotificationConstants.categories(isV0109: true), ["general", "reminder", "security"])
 
         XCTAssertNil(NotificationOptions(values: [NotificationOptions.reminderTimeZoneName: "Mars/Olympus"]).timeZone)
         XCTAssertEqual(NotificationOptions.categories(fromJSON: "not json"), [])

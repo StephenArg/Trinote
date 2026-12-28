@@ -328,6 +328,9 @@ final class PendingNoteBodyUpload {
     var queuedAt: Date
     /// Server `utcDateModified` when this offline edit was queued; used to detect remote changes before flush.
     var baseUtcDateModified: String
+    /// Trilium's blob id of the body the edit was written on, when known. The note's date also moves when it's renamed;
+    /// while the server still has this blob, there is no newer body to keep.
+    var baseBlobId: String? = nil
     /// A protected note's edit, stored encrypted with Trilium's data key (`readableBody` opens it).
     var isEncrypted: Bool = false
     /// Attachments that go up in the same save as the body (`NoteDataAttachmentRow`s as JSON): a handwriting note's

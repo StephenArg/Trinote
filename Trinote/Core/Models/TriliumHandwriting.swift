@@ -66,6 +66,7 @@ enum TriliumNotePicture {
         case "mermaid": return "mermaid-export.svg"
         case "mindMap": return "mindmap-export.svg"
         case "spreadsheet": return "spreadsheet-export.png"
+        case "plugin": return "plugin-export.svg"
         default: return nil
         }
     }

@@ -4,6 +4,7 @@ import UIKit
 struct MainTabView: View {
     @Environment(AppState.self) private var appState
     @State private var selectedTab: MainTab = .notes
+    @State private var notesTabPresence = NotesTabPresence()
     @AppStorage(MainTabPreferences.shownTabsKey) private var shownTabsRaw: String = ""
     @AppStorage(MainTabPreferences.customIconsKey) private var customIconsRaw: String = ""
     /// The tabs in the bar. Normally `configuredTabs`; a tab removed while it is selected stays until the user
@@ -73,12 +74,13 @@ struct MainTabView: View {
     }
 
     /// The tab bar's selection. A tap on the tab that is already selected still comes through the setter, which is
-    /// how tapping Notes again takes the notes stack back to the tree, like a navigation controller's tab.
+    /// how tapping Notes again takes the notes stack back to the tree, like a navigation controller's tab. Coming back to
+    /// Notes from the More screen looks the same here, and keeps the open note.
     private var tabSelection: Binding<MainTab> {
         Binding(
             get: { selectedTab },
             set: { newValue in
-                if newValue == selectedTab, newValue == .notes {
+                if newValue == selectedTab, newValue == .notes, notesTabPresence.wasShowing {
                     NotificationCenter.default.post(name: .trinoteNotesTabReselected, object: nil)
                 }
                 selectedTab = newValue
@@ -101,7 +103,7 @@ struct MainTabView: View {
         // iPhone): a tab that moves across keeps an empty placeholder screen, which showed as a black Search tab.
         // Building the tab view afresh at that point keeps every tab attached.
         .id(displayedTabs.count > Self.tabBarItemLimit)
-        .modifier(MainShellModifiers(onShareImportActivated: { selectedTab = .notes }))
+        .modifier(MainShellModifiers(onShareImportActivated: { show(.notes) }))
         .onChange(of: configuredTabs, initial: true) { _, _ in reconcileDisplayedTabs() }
         .onChange(of: selectedTab) { previous, current in
             // An action tab runs its action and gives the selection back, so the user never lands on it.
@@ -116,10 +118,10 @@ struct MainTabView: View {
             guard state.isPending else { return }
             if state.hasTab {
                 appState.pendingNotificationListOpen = false
-                selectedTab = .notifications
+                show(.notifications)
             } else if !MainTabPreferences.tabs(fromStored: shownTabsRaw).contains(.notifications) {
                 // The notes tree takes the request: its bell opens the list.
-                selectedTab = .notes
+                show(.notes)
             }
         }
         .task(id: appState.activeProfile?.id) { loadTabNotePreferences() }
@@ -156,6 +158,7 @@ struct MainTabView: View {
             // With Notes alone in the bar there is nothing to switch to, so the bar goes. The enforcer sits outside
             // the stack: a push inside Notes must not fire its viewWillDisappear, which would bring the bar back.
             .background { TabBarHiddenEnforcer(hidden: displayedTabs.count == 1) }
+            .modifier(NotesTabPresence.Reporter(presence: notesTabPresence))
         case .favorites:
             NavigationStack {
                 FavoritesView(onNoteDeleted: {
@@ -235,6 +238,12 @@ struct MainTabView: View {
             return pinnedNote.title
         }
         return tab.title
+    }
+
+    /// Goes to a tab to show something there, from the More screen as well (`MoreScreen`).
+    private func show(_ tab: MainTab) {
+        selectedTab = tab
+        if let index = displayedTabs.firstIndex(of: tab) { MoreScreen.leave(forTabAt: index) }
     }
 
     /// Keeps `displayedTabs` in step with the saved tabs. A tab removed while it is the selected one (Settings, from
@@ -441,6 +450,51 @@ struct MainShellModifiers: ViewModifier {
                     onShareImportActivated()
                 }
             }
+    }
+}
+
+/// iPhone's More screen, which holds the tabs past the fifth. It isn't a tab itself: while it shows, or a screen opened from
+/// it such as Settings, the selection stays on the tab that was open before, for iOS as for `MainTabView`.
+@MainActor
+enum MoreScreen {
+    /// Brings a tab forward when More covers it.
+    static func leave(forTabAt index: Int) {
+        guard let bar = NavigationControllerFinder.tabBarController(),
+              bar.moreNavigationController.viewIfLoaded?.window != nil,
+              bar.tabs.indices.contains(index)
+        else { return }
+        let tab = bar.tabs[index]
+        guard tab.viewController?.viewIfLoaded?.window == nil else { return }
+        // Selecting the tab the bar believes is selected does nothing, so another one goes first. Neither is drawn yet.
+        if bar.selectedTab === tab, let other = bar.tabs.first(where: { $0 !== tab }) { bar.selectedTab = other }
+        bar.selectedTab = tab
+    }
+}
+
+/// Whether the Notes tab was on screen when it is tapped; the selection can't tell (`MoreScreen`).
+@MainActor
+final class NotesTabPresence {
+    private var shownSince: [UUID: ContinuousClock.Instant] = [:]
+
+    /// False for the tap that brings the tab on screen, which makes it appear a moment before the tap is reported.
+    var wasShowing: Bool {
+        shownSince.values.contains { $0.duration(to: .now) > .milliseconds(400) }
+    }
+
+    func appeared(_ id: UUID, at instant: ContinuousClock.Instant = .now) { shownSince[id] = instant }
+    func disappeared(_ id: UUID) { shownSince[id] = nil }
+
+    /// Goes on the tab's content. Each instance counts for itself: when the tab view is built afresh, the new one can appear
+    /// before the old one goes.
+    struct Reporter: ViewModifier {
+        let presence: NotesTabPresence
+        @State private var id = UUID()
+
+        func body(content: Content) -> some View {
+            content
+                .onAppear { presence.appeared(id) }
+                .onDisappear { presence.disappeared(id) }
+        }
     }
 }
 

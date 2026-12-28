@@ -32,7 +32,7 @@ enum ReminderBannerActions {
             profileId: profileId,
             noteId: info[Key.noteId],
             ref: NotificationAlertCenter.ref(from: info),
-            cardIds: info[Key.boundCardId].map { [$0] },
+            cardIds: info[Key.boundCardId].map { [$0] } ?? info[Key.cardIds]?.split(separator: ",").map(String.init),
             keys: info[Key.keys]?.split(separator: ",").map(String.init),
             occurrenceTag: info[Key.occurrenceTag],
             title: info[Key.title],
@@ -100,8 +100,12 @@ enum ReminderBannerActions {
     /// The card of the entry's reminder in `items`.
     static func match(for entry: ReminderAnswerQueue.Entry, in items: [TriliumNotificationItem], options: NotificationOptions) -> ReminderIdentity.CardMatch {
         guard let noteId = entry.noteId, let occurrenceTag = entry.occurrenceTag else { return .none }
-        let ids = entry.cardIds.map(Set.init)
-            ?? ReminderIdentity.notificationIds(noteId: noteId, keys: entry.keys ?? [], occurrenceTag: occurrenceTag, options: options)
+        if let known = entry.cardIds, !known.isEmpty {
+            let match = ReminderIdentity.match(noteId: noteId, occurrenceTag: occurrenceTag, ids: Set(known), in: items)
+            if match != .none { return match }
+        }
+        // No card with an id the server gave: a change of the reminder zone or the all-day time changes every id.
+        let ids = ReminderIdentity.notificationIds(noteId: noteId, keys: entry.keys ?? [], occurrenceTag: occurrenceTag, options: options)
         guard !ids.isEmpty else { return .none }
         return ReminderIdentity.match(noteId: noteId, occurrenceTag: occurrenceTag, ids: ids, in: items)
     }
@@ -116,12 +120,14 @@ enum ReminderBannerActions {
             case .snooze:
                 try await client.snoozeReminder(ref, duration: entry.duration ?? NotificationOptions.defaultSnooze)
             case .dismiss:
-                let answer = try await client.dismissReminder(ref)
-                // A reminder that asks for a new date: Dismiss opened Trinote, which asks now.
-                if let reschedule = answer.reschedule, entry.asksForDate,
-                   let appState = AppState.current, appState.activeProfile?.id == entry.profileId {
-                    appState.pendingReminderReschedule = ReminderRescheduleRequest(reschedule: reschedule)
+                // A reminder that asks for a new date: Dismiss opened Trinote, which asks now, and the answer goes out
+                // with the date.
+                if entry.asksForDate, let appState = AppState.current, appState.activeProfile?.id == entry.profileId,
+                   let request = ReminderRescheduleRequest(ref: ref, prompt: try await client.getReminderPrompt(cardId: ref.id)) {
+                    appState.pendingReminderReschedule = request
+                    return
                 }
+                try await client.dismissReminder(ref, start: nil)
             }
             if let appState = AppState.current, appState.activeProfile?.id == entry.profileId {
                 appState.notificationCenter.scheduleRefresh(after: 0)
@@ -176,7 +182,8 @@ enum ReminderAnswerQueue {
         let noteId: String?
         /// The generation to answer, once known.
         var ref: TriliumNotificationRef?
-        /// The card's id when it is known (a snoozed card rings again), else computed from `keys`.
+        /// The ids of the card where the server told them, or of the snoozed card that rings again. With none in the
+        /// list, the ids computed from `keys` are looked for.
         var cardIds: [String]?
         var keys: [String]?
         /// `YYYYMMDD` or `YYYYMMDDTHHmm`.
@@ -189,7 +196,7 @@ enum ReminderAnswerQueue {
         var createdAt = Date()
 
         var canMatch: Bool {
-            ref != nil || (noteId != nil && occurrenceTag != nil && !(cardIds ?? keys ?? []).isEmpty)
+            ref != nil || (noteId != nil && occurrenceTag != nil && !((cardIds ?? []) + (keys ?? [])).isEmpty)
         }
     }
 

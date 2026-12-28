@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": ["../src/warning.ts"],
+  "sourcesContent": ["import { IS_DEVELOPMENT } from '@radix-ui/utils/is-development';\n\nexport function warning(condition: unknown, message: string): void {\n  if (IS_DEVELOPMENT) {\n    if (condition) {\n      return;\n    }\n\n    try {\n      console.warn(message);\n      throw new Error(message);\n    } catch {}\n  }\n}\n"],
+  "mappings": ";;;;;;;;;;;;;;;;;;;AAAA;AAAA;AAAA;AAAA;AAAA;AAAA,4BAA+B;AAExB,SAAS,QAAQ,WAAoB,SAAuB;AACjE,MAAI,sCAAgB;AAClB,QAAI,WAAW;AACb;AAAA,IACF;AAEA,QAAI;AACF,cAAQ,KAAK,OAAO;AACpB,YAAM,IAAI,MAAM,OAAO;AAAA,IACzB,QAAQ;AAAA,IAAC;AAAA,EACX;AACF;AAXgB;",
+  "names": []
+}

@@ -826,6 +826,14 @@ actor MockTriliumClient: TriliumClientProtocol {
         deleteAttributeCalls.append((noteId: noteId, attributeId: attributeId))
     }
 
+    func noteCreationDates(_ noteIds: [String]) async throws -> [String: Date] { [:] }
+
+    var changedAttributes: [(noteId: String, changes: [AttributeChange])] = []
+
+    func changeNoteAttributes(noteId: String, _ changes: [AttributeChange]) async throws {
+        changedAttributes.append((noteId, changes))
+    }
+
     func replaceOwnedAttributes(noteId: String, _ attributes: [OwnedAttributeUpdate]) async throws {
         replaceOwnedAttributesCalls.append((noteId: noteId, attributes: attributes))
         if let replaceOwnedAttributesError { throw replaceOwnedAttributesError }

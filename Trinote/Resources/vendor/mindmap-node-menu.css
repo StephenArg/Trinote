@@ -13,7 +13,7 @@
     right: 10px;
     z-index: 80;
     width: min(268px, calc(100% - 16px));
-    max-height: calc(100% - 130px);
+    max-height: calc(100% - 148px); /* above the app's Save button */
     overflow-x: hidden;
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
@@ -50,7 +50,7 @@
 }
 .nm-panel[hidden] { display: none !important; }
 .nm-panel input,
-.nm-panel textarea {
+.nm-panel .nm-note {
     -webkit-user-select: text;
     user-select: text;
     -webkit-touch-callout: default;
@@ -108,6 +108,7 @@
 
 .nm-section { margin-top: 12px; }
 .nm-label {
+    text-transform: uppercase;
     font-size: 11px;
     font-weight: 650;
     letter-spacing: 0.06em;
@@ -209,6 +210,7 @@
     font-size: 16px;
     line-height: 1;
 }
+.nm-icon-chip .tn-icon { font-size: 18px; }
 .nm-icon-chip button {
     border: none;
     background: transparent;
@@ -348,6 +350,12 @@
     .nm-field { background: #fff; }
 }
 .nm-field::placeholder { color: var(--nm-muted); }
+.nm-link-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nm-links { display: flex; flex-direction: column; gap: 6px; }
+.nm-linked-note { display: flex; align-items: center; gap: 6px; }
+.nm-linked-note .nm-link-btn { flex: 1; min-width: 0; color: var(--nm-fg); }
+.nm-links[hidden],
+.nm-linked-note[hidden] { display: none !important; }
 .nm-link-edit { display: flex; flex-direction: column; gap: 6px; }
 .nm-link-edit[hidden] { display: none !important; }
 .nm-link-actions { display: flex; gap: 6px; }
@@ -385,9 +393,10 @@
 }
 
 .nm-note {
+    position: relative;
     width: 100%;
     min-height: 140px;
-    resize: vertical;
+    outline: none;
     border: 1px solid var(--nm-border);
     background: var(--nm-fill);
     color: var(--nm-fg);
@@ -395,6 +404,11 @@
     padding: 8px 10px;
     line-height: 1.4;
 }
-.nm-note::placeholder { color: var(--nm-muted); }
+.nm-note.is-empty::before {
+    content: attr(data-placeholder);
+    position: absolute;
+    color: var(--nm-muted);
+    pointer-events: none;
+}
 .nm-pane[hidden] { display: none !important; }
 .nm-file { position: absolute; width: 0; height: 0; opacity: 0; pointer-events: none; }

@@ -96,6 +96,10 @@ final class NoteWorkspace {
     var showSettings = false
     /// The note on screen is in edit mode; the tab strip hides so switching tabs can't drop the edit.
     var isEditingNote = false
+    /// That editor is what the note opens in (Open Notes in the Editor), and saves when it's left: the tabs stay.
+    var editorKeepsTabs = false
+    /// Tabs are out of reach while the note is being edited.
+    var editorHidesTabs: Bool { isEditingNote && !editorKeepsTabs }
     /// The `NoteDetailView` on screen in the pane. Note commands go only to it, not to a note hidden
     /// under a pushed link.
     var visibleNoteInstanceId: UUID?
@@ -157,6 +161,7 @@ final class NoteWorkspace {
         route = nil
         visibleNoteId = nil
         isEditingNote = false
+        editorKeepsTabs = false
         visibleNoteInstanceId = nil
     }
 

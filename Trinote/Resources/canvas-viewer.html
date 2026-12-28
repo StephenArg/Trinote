@@ -17,12 +17,16 @@
 </style>
 </head>
 <body>
-<div id="status">Rendering canvas...</div>
+<div id="status"></div>
 <div id="canvas-svg" style="display:none;"></div>
 
 <script>
+  // The app's texts for this page (PageTexts.swift), or the English text itself.
+  function trinoteText(text) { return (window.trinotePageTexts && window.trinotePageTexts[text]) || text; }
+  document.getElementById('status').textContent = trinoteText('Rendering canvas…');
   window.EXCALIDRAW_ASSET_PATH = new URL("canvas-editor-assets/dist/prod/", window.location.href).toString();
 </script>
+<script src="canvas-note-cards.js"></script>
 <script src="canvas-editor-assets/excalidraw-bundle.js"></script>
 <script>
 window.canvasViewer = {
@@ -56,14 +60,15 @@ window.canvasViewer = {
 
             statusEl.style.display = 'none';
             svgEl.style.display = 'block';
-            svgEl.appendChild(svg);
+            svgEl.replaceChildren(svg);
+            window.canvasNoteCards.decorate(svg);
 
             requestAnimationFrame(() => {
                 const h = document.body.scrollHeight;
                 window.webkit.messageHandlers.canvasRendered.postMessage(String(h || 400));
             });
         } catch (e) {
-            statusEl.textContent = 'Could not render canvas: ' + e.message;
+            statusEl.textContent = trinoteText('Could not draw the canvas: %@').replace('%@', () => e.message);
             console.error(e);
         }
     }

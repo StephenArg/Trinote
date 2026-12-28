@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 
 /// What is being written on a handwriting note: the note, the tool in hand and its settings, what is selected, and
-/// what can be undone. Everything Trilium v0.108's handwriting toolbar offers, by the same rules (its
+/// what can be undone. Everything Trilium's handwriting toolbar offers, by the same rules (its
 /// `ink_surface.ts`, `InkRails.tsx`, `HandwritingToolbar.tsx`).
 @MainActor
 @Observable
@@ -20,26 +20,18 @@ final class InkEditorModel {
 
     enum Selection: Equatable {
         case none
-        /// Strokes and pictures, by id; Trilium selects these together.
+        /// Strokes, pictures, text boxes and note boxes, by id.
         case objects(Set<String>)
-        case textBox(String)
-        case noteBox(String)
 
         var isEmpty: Bool { self == .none }
     }
 
-    /// Trilium's ink colours (`DEFAULT_COLOR_PALETTE`); the pen also has the theme's text colour.
-    static let palette = [
-        "#e64d4d", "#e6994d", "#e5e64d", "#99e64d", "#4de64d", "#4de699", "#4de5e6", "#4d99e6", "#4d4de6", "#994de6", "#e64db3",
-    ]
     /// Fine, medium and bold, as Trilium's presets; the middle one is where Reset goes.
     static let penSizes: [Double] = [1.5, 3, 6]
     static let highlighterSizes: [Double] = [2, 4, 8]
-    static let minSize = 1.0
-    static let maxSize = 12.0
+    static let minSize = InkToolSettings.sizes.lowerBound
+    static let maxSize = InkToolSettings.sizes.upperBound
     static let sizeStep = 0.5
-    /// Trilium's pressure sensitivity presets: off, low, normal, high and maximum.
-    static let sensitivityPresets = [0, 30, 60, 80, 100]
     /// How near the eraser comes to a stroke to take it, and a tap to pick one, in screen points.
     static let eraserRadius: CGFloat = 8
     static let hitRadius: CGFloat = 6
@@ -57,15 +49,17 @@ final class InkEditorModel {
     private static let sensitivityKey = "handwritingPressureSensitivity"
     private static let fingerDrawingKey = "handwritingFingerDrawing"
     private static let eraserModeKey = "handwritingEraserMode"
+    private static let twoFingerUndoKey = "handwritingTwoFingerUndo"
 
     var tool = Tool.pen {
         didSet { if tool != .select { selection = .none } }
     }
-    /// `nil` is the theme's text colour.
-    var penColor: String?
-    var penSize = 3.0
-    var highlighterColor = "#e5e64d"
-    var highlighterSize = 4.0
+    /// The colour and thickness of the pen and the highlighter.
+    var ink: InkToolSettings {
+        didSet { if ink != oldValue { ink.save() } }
+    }
+    /// The colours to pick from and the hand that writes, as Trilium's options have them.
+    var options = HandwritingOptions.cache.active() ?? HandwritingOptions()
     /// How much a pencil's pressure widens and narrows the pen, from 0 to 100.
     var sensitivity: Int {
         didSet { UserDefaults.standard.set(sensitivity, forKey: Self.sensitivityKey) }
@@ -77,6 +71,12 @@ final class InkEditorModel {
     var eraserMode: EraserMode {
         didSet { UserDefaults.standard.set(eraserMode.rawValue, forKey: Self.eraserModeKey) }
     }
+    /// The note keeps light paper in the dark appearance.
+    var isAlwaysLight = false
+    /// A tap with two fingers undoes.
+    var twoFingerUndo: Bool {
+        didSet { UserDefaults.standard.set(twoFingerUndo, forKey: Self.twoFingerUndoKey) }
+    }
 
     private(set) var document: InkDocument
     private(set) var selection = Selection.none
@@ -86,6 +86,9 @@ final class InkEditorModel {
     /// The sheet in the middle of the view, counted from zero, while the note is laid out in pages.
     var visiblePage = 0
     @ObservationIgnored let assets: InkAssetStore
+    /// Whether the server's Trilium knows rotated objects, cropped pictures and isometric paper (v0.109). An older one
+    /// would only show the note, and draw it wrongly.
+    @ObservationIgnored let keepsTurnedObjects: Bool
     /// The title of a note a note box shows, when known.
     @ObservationIgnored var noteTitle: (String) -> String? = { _ in nil }
     /// The note changed: the part of the world to draw again, `nil` for all of it.
@@ -104,14 +107,17 @@ final class InkEditorModel {
     /// Whether this drag of the eraser has taken something yet: one drag is one step to undo.
     @ObservationIgnored private var erasingRecorded = false
 
-    init(document: InkDocument, assets: InkAssetStore) {
+    init(document: InkDocument, assets: InkAssetStore, keepsTurnedObjects: Bool = false) {
         self.document = document
         self.assets = assets
+        self.keepsTurnedObjects = keepsTurnedObjects || document.savedVersion > InkFormat.baseVersion
         let defaults = UserDefaults.standard
         sensitivity = (defaults.object(forKey: Self.sensitivityKey) as? Int).map { min(100, max(0, $0)) } ?? InkFormat.defaultSensitivity
         // Trilium leaves fingers to scroll; here they write unless turned off, as a phone has no pencil.
         fingerDrawing = defaults.object(forKey: Self.fingerDrawingKey) as? Bool ?? true
         eraserMode = EraserMode(rawValue: defaults.string(forKey: Self.eraserModeKey) ?? "") ?? .stroke
+        twoFingerUndo = defaults.object(forKey: Self.twoFingerUndoKey) as? Bool ?? true
+        ink = InkToolSettings.saved()
     }
 
     func scene(appearance: InkAppearance, excluding: Set<String> = []) -> InkScene {
@@ -129,16 +135,16 @@ final class InkEditorModel {
     /// The stroke the tool in hand would make, without its points.
     var strokeStyle: (isHighlighter: Bool, color: String?, size: Double, sensitivity: Int) {
         tool == .highlighter
-            ? (true, highlighterColor, highlighterSize * InkFormat.highlighterWidthFactor, 0)
-            : (false, penColor, penSize, sensitivity)
+            ? (true, ink.highlighterColor, ink.highlighterSize * InkFormat.highlighterWidthFactor, 0)
+            : (false, ink.penColor, ink.penSize, sensitivity)
     }
 
     /// The thickness of the tool in hand, which the toolbar shows and steps.
     var currentSize: Double {
-        get { tool == .highlighter ? highlighterSize : penSize }
+        get { tool == .highlighter ? ink.highlighterSize : ink.penSize }
         set {
             let size = min(Self.maxSize, max(Self.minSize, newValue))
-            if tool == .highlighter { highlighterSize = size } else { penSize = size }
+            if tool == .highlighter { ink.highlighterSize = size } else { ink.penSize = size }
         }
     }
 
@@ -323,11 +329,11 @@ final class InkEditorModel {
         }
         for entry in document.entries.reversed() {
             switch entry.kind {
-            case .text(let text) where (textBoxFrames[text.id] ?? textBoxRect(text)).contains(point):
-                add(.textBox(text.id))
-            case .note(let note) where note.rect.contains(point):
-                add(.noteBox(note.id))
-            case .image(let image) where image.rect.contains(point):
+            case .text(let text) where textBoxShape(text).contains(point):
+                add(.objects([text.id]))
+            case .note(let note) where note.shape.contains(point):
+                add(.objects([note.id]))
+            case .image(let image) where image.shape.contains(point):
                 add(.objects([image.id]))
             default:
                 continue
@@ -336,7 +342,7 @@ final class InkEditorModel {
         return found
     }
 
-    /// Selects the strokes and pictures a lasso (flat `x, y` pairs) holds most of.
+    /// Selects everything a lasso (flat `x, y` pairs) holds most of.
     func select(inLasso lasso: [Double]) {
         let bounds = InkGeometry.lassoBounds(lasso)
         var ids = Set<String>()
@@ -344,8 +350,12 @@ final class InkEditorModel {
             switch entry.kind {
             case .stroke(let stroke) where InkGeometry.isStrokeInLasso(stroke, lasso: lasso, bounds: bounds):
                 ids.insert(stroke.id)
-            case .image(let image) where InkGeometry.isRectInLasso(image.rect, lasso: lasso, bounds: bounds):
+            case .image(let image) where InkGeometry.isInLasso(image.shape, lasso: lasso, bounds: bounds):
                 ids.insert(image.id)
+            case .text(let text) where InkGeometry.isInLasso(textBoxShape(text), lasso: lasso, bounds: bounds):
+                ids.insert(text.id)
+            case .note(let note) where InkGeometry.isInLasso(note.shape, lasso: lasso, bounds: bounds):
+                ids.insert(note.id)
             default:
                 break
             }
@@ -355,13 +365,7 @@ final class InkEditorModel {
 
     func selectAll() {
         tool = .select
-        let ids = Set(document.entries.compactMap { entry -> String? in
-            switch entry.kind {
-            case .stroke(let stroke): return stroke.id
-            case .image(let image): return image.id
-            default: return nil
-            }
-        })
+        let ids = Set(document.entries.compactMap(InkDocument.id))
         setSelection(ids.isEmpty ? .none : .objects(ids))
     }
 
@@ -375,18 +379,19 @@ final class InkEditorModel {
         return ids.union(strokes.filter { $0.groupKey.map(keys.contains) ?? false }.map(\.id))
     }
 
-    /// A text box as it was last drawn, or a line high before it has been.
-    private func textBoxRect(_ text: InkTextBox) -> CGRect {
-        CGRect(x: text.x, y: text.y, width: text.width, height: 32)
+    /// A text box as high as it was last drawn, or a line high before it has been.
+    func textBoxShape(_ text: InkTextBox) -> InkTurnedRect {
+        text.shape(height: textBoxFrames[text.id].map { Double($0.height) } ?? 32)
     }
 
-    /// The selected ids, for whatever is selected.
+    /// The topmost text box under a point.
+    func textBox(at point: CGPoint) -> InkTextBox? {
+        document.texts.last { textBoxShape($0).contains(point) }
+    }
+
     var selectedIds: Set<String> {
-        switch selection {
-        case .none: return []
-        case .objects(let ids): return ids
-        case .textBox(let id), .noteBox(let id): return [id]
-        }
+        guard case .objects(let ids) = selection else { return [] }
+        return ids
     }
 
     /// Where the selection lies in the world.
@@ -397,9 +402,9 @@ final class InkEditorModel {
             let rect: CGRect
             switch entry.kind {
             case .stroke(let stroke): rect = stroke.bounds.rect
-            case .image(let image): rect = image.rect
-            case .text(let text): rect = textBoxFrames[text.id] ?? textBoxRect(text)
-            case .note(let note): rect = note.rect
+            case .image(let image): rect = image.shape.bounds
+            case .text(let text): rect = textBoxShape(text).bounds
+            case .note(let note): rect = note.shape.bounds
             case .opaque: continue
             }
             bounds = bounds?.union(rect) ?? rect
@@ -428,7 +433,7 @@ final class InkEditorModel {
         onChange?(dirty)
     }
 
-    /// Adds a copy of the selected strokes and pictures beside them, on top, and selects it.
+    /// Adds a copy of what is selected beside it, on top, and selects it.
     func duplicateSelection() {
         guard case .objects(let ids) = selection else { return }
         record()
@@ -456,8 +461,18 @@ final class InkEditorModel {
             case .image(let image) where ids.contains(image.id):
                 var copy = image
                 copy.id = InkFormat.newObjectId()
-                copy.rect = move.rect(image.rect)
+                copy.rect = image.rect.offsetBy(dx: move.dx, dy: move.dy)
                 document.insertImage(copy, at: at)
+                copies.insert(copy.id)
+            case .text(let text) where ids.contains(text.id):
+                var copy = Self.transformed(text, move)
+                copy.id = InkFormat.newObjectId()
+                document.appendTextBox(copy, at: at)
+                copies.insert(copy.id)
+            case .note(let note) where ids.contains(note.id):
+                var copy = Self.transformed(note, move)
+                copy.id = InkFormat.newObjectId()
+                document.appendNoteBox(copy, at: at)
                 copies.insert(copy.id)
             default:
                 break
@@ -486,7 +501,35 @@ final class InkEditorModel {
         onChange?(nil)
     }
 
-    /// Moves and scales the selected strokes and pictures, in one step to undo.
+    /// Whether the selection can be turned: strokes always, as only their points change; anything else on a server
+    /// that knows rotated objects.
+    var canTurnSelection: Bool {
+        guard case .objects(let ids) = selection else { return false }
+        return keepsTurnedObjects || document.entries.allSatisfy { entry in
+            guard let id = InkDocument.id(of: entry), ids.contains(id) else { return true }
+            if case .stroke = entry.kind { return true }
+            return false
+        }
+    }
+
+    /// How far the selection is turned already when it is one picture or box, in degrees; 0 for anything else.
+    var selectionRotation: Double {
+        guard case .objects(let ids) = selection, ids.count == 1, let id = ids.first else { return 0 }
+        switch document.entry(id: id)?.kind {
+        case .image(let image): return image.rotation
+        case .text(let text): return text.rotation
+        case .note(let note): return note.rotation
+        default: return 0
+        }
+    }
+
+    /// Turns the selection a quarter turn to the left around its middle.
+    func turnSelectionLeft() {
+        guard canTurnSelection, let bounds = selectionBounds else { return }
+        transformSelection(InkGeometry.Transform(origin: CGPoint(x: bounds.midX, y: bounds.midY), rotation: -90))
+    }
+
+    /// Moves, scales and turns what is selected, in one step to undo.
     func transformSelection(_ transform: InkGeometry.Transform) {
         guard case .objects(let ids) = selection, !transform.isIdentity else { return }
         record()
@@ -494,9 +537,12 @@ final class InkEditorModel {
             switch document.entries[index].kind {
             case .stroke(let stroke) where ids.contains(stroke.id):
                 document.update(.stroke(Self.transformed(stroke, transform)), at: index)
-            case .image(var image) where ids.contains(image.id):
-                image.rect = transform.rect(image.rect)
-                document.update(.image(image), at: index)
+            case .image(let image) where ids.contains(image.id):
+                document.update(.image(Self.transformed(image, transform)), at: index)
+            case .text(let text) where ids.contains(text.id):
+                document.update(.text(Self.transformed(text, transform)), at: index)
+            case .note(let note) where ids.contains(note.id):
+                document.update(.note(Self.transformed(note, transform)), at: index)
             default:
                 break
             }
@@ -505,40 +551,99 @@ final class InkEditorModel {
         onChange?(nil)
     }
 
-    /// A stroke moved and scaled, its width scaled too (Trilium's `transformStroke`).
+    /// A picture's middle follows the transform and the picture turns around it (Trilium's `transformImage`).
+    static func transformed(_ image: InkImage, _ transform: InkGeometry.Transform) -> InkImage {
+        var copy = image
+        let middle = transform.point(CGPoint(x: image.rect.midX, y: image.rect.midY))
+        let size = CGSize(width: image.rect.width * transform.scale, height: image.rect.height * transform.scale)
+        copy.rect = CGRect(x: middle.x - size.width / 2, y: middle.y - size.height / 2, width: size.width, height: size.height)
+        copy.rotation = InkTurnedRect.normalized(image.rotation + transform.rotation)
+        return copy
+    }
+
+    /// A box's top-left corner follows the transform and the box turns around it. Its text is scaled too, from the
+    /// size it is shown at when it has none of its own (Trilium's `transformTextBox`).
+    static func transformed(_ text: InkTextBox, _ transform: InkGeometry.Transform) -> InkTextBox {
+        var copy = text
+        let corner = transform.point(CGPoint(x: text.x, y: text.y))
+        copy.x = corner.x
+        copy.y = corner.y
+        copy.rotation = InkTurnedRect.normalized(text.rotation + transform.rotation)
+        guard transform.scale != 1 else { return copy }
+        copy.width = text.width * transform.scale
+        let size = InkDocument.round((text.fontSize ?? InkFormat.defaultFontSize) * transform.scale, 100)
+        copy.fontSize = min(InkFormat.fontSizes.upperBound, max(InkFormat.fontSizes.lowerBound, size))
+        return copy
+    }
+
+    static func transformed(_ note: InkNoteBox, _ transform: InkGeometry.Transform) -> InkNoteBox {
+        var copy = note
+        copy.rect = CGRect(
+            origin: transform.point(note.rect.origin),
+            size: CGSize(width: note.rect.width * transform.scale, height: note.rect.height * transform.scale)
+        )
+        copy.rotation = InkTurnedRect.normalized(note.rotation + transform.rotation)
+        return copy
+    }
+
+    /// A stroke moved, scaled and turned, its width scaled too (Trilium's `transformStroke`).
     static func transformed(_ stroke: InkStroke, _ transform: InkGeometry.Transform) -> InkStroke {
         var copy = stroke
         var index = 0
         while index + 1 < copy.points.count {
-            copy.points[index] = transform.x(copy.points[index])
-            copy.points[index + 1] = transform.y(copy.points[index + 1])
+            let point = transform.point(CGPoint(x: copy.points[index], y: copy.points[index + 1]))
+            copy.points[index] = point.x
+            copy.points[index + 1] = point.y
             index += 3
         }
         copy.size = transform.size(stroke.size)
         return copy
     }
 
-    /// Moves or resizes the selected text box or note box to `frame`. A text box keeps its height to its text, and
-    /// both keep their smallest size.
-    func setBoxFrame(_ frame: CGRect) {
-        switch selection {
-        case .textBox(let id):
-            guard let index = document.index(ofEntry: id), case .text(var text) = document.entries[index].kind else { return }
-            text.x = frame.minX
-            text.y = frame.minY
-            text.width = max(Self.minTextBoxWidth, frame.width)
-            record()
-            document.update(.text(text), at: index)
-        case .noteBox(let id):
-            guard let index = document.index(ofEntry: id), case .note(var note) = document.entries[index].kind else { return }
-            note.rect = CGRect(
-                x: frame.minX, y: frame.minY,
-                width: max(Self.minNoteBoxSize.width, frame.width), height: max(Self.minNoteBoxSize.height, frame.height)
+    /// The text box or note box that is the whole selection, which has a handle of its own to resize it with.
+    var soleBox: InkDocument.Entry.Kind? {
+        guard case .objects(let ids) = selection, ids.count == 1, let id = ids.first, let kind = document.entry(id: id)?.kind else { return nil }
+        switch kind {
+        case .text, .note: return kind
+        default: return nil
+        }
+    }
+
+    /// The size of the selected box once its handle is dragged by `dx`, `dy`: along the box's sides as it is turned.
+    /// A text box takes only the width, as its height follows its text (Trilium's `getBoxSize`).
+    func soleBoxSize(draggedBy dx: Double, _ dy: Double) -> CGSize? {
+        func along(_ rotation: Double) -> (x: Double, y: Double) {
+            let c = cos(rotation * .pi / 180)
+            let s = sin(rotation * .pi / 180)
+            return (dx * c + dy * s, dy * c - dx * s)
+        }
+        switch soleBox {
+        case .text(let text):
+            return CGSize(width: max(Self.minTextBoxWidth, text.width + along(text.rotation).x), height: textBoxShape(text).rect.height)
+        case .note(let note):
+            let moved = along(note.rotation)
+            return CGSize(
+                width: max(Self.minNoteBoxSize.width, note.rect.width + moved.x),
+                height: max(Self.minNoteBoxSize.height, note.rect.height + moved.y)
             )
-            record()
+        default:
+            return nil
+        }
+    }
+
+    /// Gives the selected text box or note box a size of its own, its top-left corner staying where it is.
+    func resizeSoleBox(to size: CGSize) {
+        guard let kind = soleBox, let id = selectedIds.first, let index = document.index(ofEntry: id) else { return }
+        record()
+        switch kind {
+        case .text(var text):
+            text.width = max(Self.minTextBoxWidth, size.width)
+            document.update(.text(text), at: index)
+        case .note(var note):
+            note.rect.size = CGSize(width: max(Self.minNoteBoxSize.width, size.width), height: max(Self.minNoteBoxSize.height, size.height))
             document.update(.note(note), at: index)
         default:
-            return
+            break
         }
         onSelectionChange?()
         onChange?(nil)
@@ -555,6 +660,17 @@ final class InkEditorModel {
     func noteBox(id: String) -> InkNoteBox? {
         guard let entry = document.entry(id: id), case .note(let note) = entry.kind else { return nil }
         return note
+    }
+
+    /// Adds pasted text as a text box in the middle of the view, and selects it so it can be moved.
+    func pasteText(_ text: String) {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let view = visibleWorldRect()
+        addTextBox(at: CGPoint(x: view.midX - Self.textBoxWidth / 2, y: view.midY), html: HandwritingText.html(fromPlainText: text), fontSize: nil)
+        tool = .select
+        if let id = document.entries.last(where: { if case .text = $0.kind { true } else { false } }).flatMap(InkDocument.id(of:)) {
+            setSelection(.objects([id]))
+        }
     }
 
     /// Adds a text box with its top-left corner at `point`.
@@ -601,7 +717,7 @@ final class InkEditorModel {
             last = note.id
         }
         tool = .select
-        if let last { setSelection(.noteBox(last)) }
+        if let last { setSelection(.objects([last])) }
         onChange?(nil)
     }
 
@@ -645,19 +761,30 @@ final class InkEditorModel {
     }
 
     /// Puts the picture with `edit` (uploaded as the attachment `attachmentId` at `url`) in place of the picture `id`,
-    /// in one step to undo. It keeps its id, its place among the others and when it was made, as Trilium keeps them
-    /// for a moved picture, and lies where `edit` puts the picture as it is now. Nothing happens when the picture is
-    /// gone.
+    /// in one step to undo, for a server before v0.109. It keeps its id, its place among the others and when it was
+    /// made, as Trilium keeps them for a moved picture, and lies where `edit` puts the picture as it is now. Nothing
+    /// happens when the picture is gone.
     func replaceImage(id: String, with edit: InkPictureEdit, url: String, attachmentId: String) {
-        guard let index = document.index(ofEntry: id), case .image(var image) = document.entries[index].kind else { return }
-        let dirty = image.rect
-        record()
+        guard let old = image(id: id) else { return }
+        var image = edit.baked(into: old)
         image.url = url
         image.attachmentId = attachmentId
-        image.rect = edit.worldRect(from: image.rect)
+        change(old, to: image)
+    }
+
+    /// Crops and turns the picture `id` as `edit` shows it, kept with the picture on the note (Trilium v0.109), in one
+    /// step to undo.
+    func editImage(id: String, with edit: InkPictureEdit) {
+        guard let old = image(id: id) else { return }
+        change(old, to: edit.applied(to: old))
+    }
+
+    private func change(_ old: InkImage, to image: InkImage) {
+        guard let index = document.index(ofEntry: old.id) else { return }
+        record()
         document.update(.image(image), at: index)
         onSelectionChange?()
-        onChange?(dirty.union(image.rect))
+        onChange?(old.shape.bounds.union(image.shape.bounds))
     }
 
     /// The PDFs whose pages lie on the note's sheets.
@@ -713,6 +840,11 @@ final class InkEditorModel {
     }
 
     // MARK: Paper and layout
+
+    /// The papers to choose from: an older Trilium draws an isometric one as ruled.
+    var papers: [InkDocument.Paper] {
+        InkDocument.Paper.allCases.filter { !$0.isIsometric || keepsTurnedObjects || $0 == document.paper }
+    }
 
     func setPaper(_ paper: InkDocument.Paper) {
         guard paper != document.paper else { return }

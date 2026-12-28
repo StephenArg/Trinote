@@ -7,6 +7,8 @@ struct ScriptAPIBridge {
     let client: any TriliumClientProtocol
     /// The script note that was run (Trilium's `startNote`).
     let startNoteId: String
+    /// Trilium runs frontend scripts in strict mode since v0.109.
+    var isStrict = false
     /// A pull, so what a script changed on the server shows here.
     var sync: () async -> Void
 
@@ -26,6 +28,7 @@ struct ScriptAPIBridge {
             "notes": .object(notes),
             "startNote": Self.noteJSON(startNote),
             "options": .object(switches),
+            "isStrict": .bool(isStrict),
         ]
         if let notePath { context["notePath"] = .string(notePath) }
         return .object(context)
@@ -141,6 +144,89 @@ struct ScriptAPIBridge {
             let note = try await client.getNote(found.noteId)
             return Self.noteJSON(NoteItem(from: note))
 
+        case "changeAttribute":
+            let noteId = args["noteId"]?.stringValue ?? ""
+            let type = args["type"]?.stringValue ?? "label"
+            let name = args["name"]?.stringValue ?? ""
+            let value = args["value"]?.stringValue
+            if args["isRemoved"]?.boolValue == true {
+                if let value {
+                    let matching = try await client.getNote(noteId).attributes.filter {
+                        $0.noteId == noteId && $0.type == type && $0.name == name && $0.value == value
+                    }
+                    for attribute in matching {
+                        try await client.deleteAttribute(noteId: noteId, attributeId: attribute.attributeId)
+                    }
+                } else {
+                    try await client.changeNoteAttributes(noteId: noteId, [AttributeChange(type: type, name: name, value: nil, attributeId: nil)])
+                }
+            } else {
+                try await client.changeNoteAttributes(noteId: noteId, [AttributeChange(type: type, name: name, value: value ?? "", attributeId: nil)])
+            }
+            session.serverChangedNotes()
+            return Self.noteJSON(NoteItem(from: try await client.getNote(noteId)))
+
+        case "createReminder":
+            let created = try await route("POST", "/api/reminders/create", .object([
+                "noteId": args["noteId"] ?? .null, "reminder": args["reminder"] ?? .null,
+            ]))
+            session.serverChangedNotes()
+            return created
+
+        case "searchForReminders":
+            return try await route("POST", "/api/reminders/search", .object([
+                "range": args["range"] ?? .null, "params": args["params"] ?? .null,
+            ]))
+
+        case "getReminders":
+            return try await route("GET", "/api/reminders/note/\(Self.pathSegment(args["noteId"]))")
+
+        case "removeReminder":
+            let answer = try await route("POST", "/api/reminders/remove", .object(["definition": args["definition"] ?? .null]))
+            session.serverChangedNotes()
+            return answer["isRemoved"] ?? .bool(false)
+
+        case "createNotification":
+            let answer = try await route("POST", "/api/notifications", args["input"] ?? .null, nilFor: ["category-off"])
+            return answer["notification"] ?? .null
+
+        case "updateNotification":
+            var body: [String: JSONValue] = ["patch": args["patch"] ?? .null]
+            if let revision = args["revision"]?.stringValue { body["expected"] = .string(revision) }
+            let answer = try await route(
+                "PATCH", "/api/notifications/\(Self.pathSegment(args["id"]))", .object(body), nilFor: ["stale-revision", "not-found"]
+            )
+            return answer["notification"] ?? .null
+
+        case "dismissNotification":
+            guard let id = args["id"]?.stringValue else { return .null }
+            var raisedAt = args["raisedAt"]?.stringValue
+            if raisedAt == nil {
+                raisedAt = try await notifications { $0["id"]?.stringValue == id }.first?["raisedAt"]?.stringValue
+            }
+            guard let raisedAt else { return .null }
+            return try await route("POST", "/api/notifications/dismiss", .object([
+                "refs": .array([.object(["id": .string(id), "raisedAt": .string(raisedAt)])]), "reason": .string("handler"),
+            ]))
+
+        case "getNotifications":
+            if let id = args["id"]?.stringValue {
+                return .array(try await notifications { $0["id"]?.stringValue == id })
+            }
+            let tag = args["tag"]?.stringValue
+            return .array(try await notifications { $0["tag"]?.stringValue == tag })
+
+        case "putTransientNotification":
+            var body: [String: JSONValue] = ["notification": args["notification"] ?? .null]
+            if let token = args["token"]?.stringValue { body["token"] = .string(token) }
+            let answer = try await route("PUT", "/api/notifications/transient/\(Self.pathSegment(args["id"]))", .object(body))
+            return answer["token"] ?? .null
+
+        case "dismissTransientNotification":
+            return try await route(
+                "DELETE", "/api/notifications/transient/\(Self.pathSegment(args["id"]))", .object(["token": args["token"] ?? .null])
+            )
+
         case "sync":
             await sync()
             return .null
@@ -148,6 +234,37 @@ struct ScriptAPIBridge {
         default:
             throw ScriptAPIError(message: String(localized: "api.\(name) isn’t available in Trinote", comment: "Run sheet: a frontend script called an api function Trinote doesn't offer; the placeholder is its name"))
         }
+    }
+
+    /// One reminder or notification route. A refusal reaches the script as Trilium's own code (`date-passed`), which
+    /// scripts compare; the codes in `nilFor` mean there is nothing to give back.
+    private func route(
+        _ method: String, _ path: String, _ body: JSONValue? = nil, query: [String: String]? = nil, nilFor codes: Set<String> = []
+    ) async throws -> JSONValue {
+        do {
+            return try await client.scriptRoute(method: method, path: path, query: query, body: body, scriptNoteId: startNoteId)
+        } catch let refusal as TriliumNotificationAPIError {
+            if codes.contains(refusal.code) { return .null }
+            throw ScriptAPIError(message: refusal.code)
+        }
+    }
+
+    /// The stored notifications that match, newest first.
+    private func notifications(where matches: (JSONValue) -> Bool) async throws -> [JSONValue] {
+        var found: [JSONValue] = []
+        var cursor: String?
+        // Trilium stores at most about a thousand, 200 to a page.
+        for _ in 0..<20 {
+            let page = try await route("GET", "/api/notifications", query: cursor.map { ["after": $0] })
+            found += (page["notifications"]?.arrayValue ?? []).filter(matches)
+            cursor = page["next"]?.stringValue
+            if cursor == nil { break }
+        }
+        return found
+    }
+
+    nonisolated private static func pathSegment(_ value: JSONValue?) -> String {
+        (value?.stringValue ?? "").addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_"))) ?? ""
     }
 
     /// A note as the worker's note objects read it: Trilium's field names, with inherited attributes included (as

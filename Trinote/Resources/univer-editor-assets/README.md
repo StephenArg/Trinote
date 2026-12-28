@@ -7,7 +7,7 @@ them via relative paths.
 
 Spreadsheet notes are Univer Sheets workbooks (Trilium v0.103+) stored as JSON
 wrapped in a `{ version: 1, workbook: <IWorkbookData> }` envelope. The editor
-uses Trilium v0.107's **preset stack** at **1.3.1**, with desktop UI shells
+uses Trilium v0.109's **preset stack** at **1.6.3**, with desktop UI shells
 swapped for mobile variants (`toMobilePresets`) so dragging scrolls the viewport
 instead of selecting cells.
 
@@ -15,14 +15,15 @@ instead of selecting cells.
 
 | Trilium release | Univer version | Source |
 |-----------------|----------------|--------|
+| v0.109.x        | 1.6.3          | `@univerjs/presets` + preset-sheets-* 1.6.3 |
 | v0.107.x        | 1.3.1          | `@univerjs/presets` + preset-sheets-* 1.3.1 |
 | v0.105.x        | 0.25.1         | `@univerjs/presets` + preset-sheets-* 0.25.1 |
 | v0.103.x        | 0.22.1         | `npm @univerjs/* 0.22.1` (legacy) |
 
 Reference implementation: Trilium
-`apps/client/src/widgets/type_widgets/spreadsheet/Spreadsheet.tsx` (v0.107).
+`apps/client/src/widgets/type_widgets/spreadsheet/Spreadsheet.tsx` (v0.109).
 
-## Registered presets (v1.3.1)
+## Registered presets (v1.6.3)
 
 | Preset | Feature |
 |--------|---------|
@@ -43,11 +44,23 @@ mobile variants for filter, conditional formatting, and data validation UI.
 
 ```bash
 cd Trinote/Resources/univer-editor-build
-npm install
+npm ci --ignore-scripts
 npm run build
 ```
 
-Output lands in this directory (~13 MB `univer-bundle.js` as of 1.3.1).
+Output lands in this directory: `univer-bundle.js` (~13 MB), `univer-bundle.css`
+and one `texts-<language>.js` per language Univer is translated into.
+
+## Languages
+
+`texts-<language>.js` holds what differs from the English texts in the bundle.
+`univer-editor.html` loads the one for `window.trinoteLanguage`
+(`PageTexts.languageScript`) before the bundle, which lays it over the English
+texts. The locale itself stays `EN_US`, because it also decides how numbers and
+dates are read and shown, and the native cell bar writes them the English way.
+Univer has no Hindi, Hungarian or Czech, so its own menus are English there.
+The function descriptions make up most of each file; Univer's function list
+shows them. The emoji names are left out (`build.mjs`).
 
 `trinote-mobile-selection-handles.js` and `trinote-mobile-drawing-touch.js` reach into Univer's internals, so an upgrade
 can break them without a build error. 1.x renamed `getRenderById` to `getRenderUnitById`, the mobile selection's
@@ -62,8 +75,19 @@ changed the mobile selection in two ways that broke dragging a selection's corne
   Copy cell / Fill series chip). Trinote's fill handles run `AutoFillCommand` themselves, along one axis only, and
   `registerMobileAutoFill` adds the chip's controller.
 
-After an upgrade, run `UniverEditorSmokeTests`. It opens the real page, checks that the handles are installed, and drags
-the resize and fill handles with touch pointer events (`testDraggingASelectionsCornersResizesAndFillsIt`).
+1.6 kept those names. Trinote adds three things around it (`univer-editor-app.js`):
+
+- `createWorkbook` runs inside React's `flushSync`. Univer's layout reads its "ready" outside React's state, so an
+  unrelated update of the layout at that moment could make React skip the effect that mounts the sheet. It stayed blank,
+  Univer never reached its Rendered stage, and no formula was calculated (about one opening in five in a tight loop, on
+  1.3.1 as well).
+- `stopArrowKeysAtTheEdge` and `leavePastedFontsBehind`, which Trilium v0.109 does too.
+- A tap that opens the cell bar's keyboard is a quick press on the sheet's canvas (`lastTapAt`), so Univer's buttons,
+  menus and long press don't bring up the keyboard.
+
+After an upgrade, run `UniverEditorSmokeTests`. It opens the real page, checks that the sheet is drawn and
+the handles are installed, drags the resize and fill handles with touch pointer events
+(`testDraggingASelectionsCornersResizesAndFillsIt`), and opens the page in German.
 
 ## Bridge contract
 
@@ -95,7 +119,7 @@ Outgoing WKScriptMessageHandler names:
 
 ## Device QA (manual)
 
-After rebuilding, verify on a physical device against a Trilium v0.107 server:
+After rebuilding, verify on a physical device against a Trilium v0.109 server:
 
 - Editor boots without blank screen; no immediate save chip on open
 - One-finger drag scrolls; tap selects cell; the cell bar under the sheet shows

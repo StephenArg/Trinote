@@ -24,3 +24,24 @@ enum ServerReachabilityMemory {
         defaults.removeObject(forKey: key(profileId: profileId))
     }
 }
+
+/// The version each server last reported, so what a server's version decides (which note formats it knows, which
+/// screens to show) is the same when Trinote starts without a connection.
+enum ServerVersionMemory {
+    private static func key(profileId: String) -> String {
+        "trinote.serverVersion." + profileId
+    }
+
+    static func version(profileId: String, defaults: UserDefaults = .standard) -> String? {
+        defaults.string(forKey: key(profileId: profileId))
+    }
+
+    static func remember(_ version: String, profileId: String, defaults: UserDefaults = .standard) {
+        guard !version.isEmpty, defaults.string(forKey: key(profileId: profileId)) != version else { return }
+        defaults.set(version, forKey: key(profileId: profileId))
+    }
+
+    static func forget(profileId: String, defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: key(profileId: profileId))
+    }
+}

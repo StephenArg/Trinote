@@ -324,7 +324,7 @@ enum CollectionNoteModels {
         case .book, .collection, .calendar, .kanban, .presentation: return "bx bx-book"
         case .noteMap: return "bx bxs-network-chart"
         case .relationMap: return "bx bx-shape-polygon"
-        case .render: return "bx bx-extension"
+        case .render: return "bx bx-detail"
         case .canvas: return "bx bx-chalkboard"
         case .webView: return "bx bx-globe-alt"
         case .shortcut, .launcher: return "bx bx-link"

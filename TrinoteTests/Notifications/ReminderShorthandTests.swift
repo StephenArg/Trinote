@@ -270,7 +270,7 @@ final class ReminderShorthandTests: XCTestCase {
         XCTAssertEqual(try written("2027-03-16 10:00 -> 11:30") { $0.hasEnd = false }, "2027-03-16 10:00")
         XCTAssertEqual(try written("2027-03-16 10:00") { $0.start += 30; $0.hasEnd = true; $0.end = $0.start + 90 }, "2027-03-16 10:30 -> 12:00")
 
-        let new = Fields.new(now: try XCTUnwrap(ReminderIdentity.localMinutes(date: "2027-03-16", time: "10:20")))
+        let new = Fields.new(.reminder, now: try XCTUnwrap(ReminderIdentity.localMinutes(date: "2027-03-16", time: "10:20")))
         XCTAssertEqual(ReminderWallClock.timeText(new.start), "11:00")
         XCTAssertFalse(new.isAllDay)
         XCTAssertFalse(new.hasEnd)

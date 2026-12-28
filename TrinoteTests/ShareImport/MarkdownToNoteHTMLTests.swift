@@ -99,8 +99,34 @@ final class MarkdownToNoteHTMLTests: XCTestCase {
         ```
         """
         let html = MarkdownToNoteHTML.convert(md)
-        XCTAssertTrue(html.contains("<pre><code class=\"language-js\">"))
+        XCTAssertTrue(html.contains("<pre><code class=\"language-text-javascript\">"))
         XCTAssertTrue(html.contains("var foo = 1;"))
+    }
+
+    func testCodeBlocksCarryTriliumsLanguageNames() {
+        func language(_ fence: String) -> String? {
+            let html = MarkdownToNoteHTML.convert("```\(fence)\na\n```")
+            return html.components(separatedBy: "class=\"language-").dropFirst().first?.components(separatedBy: "\"").first
+        }
+        XCTAssertEqual(language("python"), "text-x-python")
+        XCTAssertEqual(language("Python title=x"), "text-x-python")
+        XCTAssertEqual(language("cpp"), "text-x-c-src")
+        XCTAssertEqual(language("sh"), "text-x-sh")
+        XCTAssertEqual(language("regexp"), "text-x-regex", "an alias")
+        XCTAssertEqual(language("nothing\"known"), "text-x-trilium-auto")
+        XCTAssertEqual(language(""), "text-x-trilium-auto")
+        XCTAssertEqual(language("mermaid"), "mermaid")
+    }
+
+    func testNoteLinksInDoubleBrackets() {
+        let source = "See [[abc123]] and [[root/par/def456?block=b1]], not `[[code]]` or [[]]."
+        XCTAssertEqual(MarkdownToNoteHTML.wikiLinkNoteIds(in: source), ["abc123", "def456", "code"])
+        let html = MarkdownToNoteHTML.convert(source, options: .markdownNote(taskStates: TaskStateCatalog.defaults, noteTitles: ["abc123": "Soup & bread"]))
+        XCTAssertTrue(html.contains("<a class=\"reference-link\" href=\"#root/abc123\">Soup &amp; bread</a>"), html)
+        XCTAssertTrue(html.contains("<a class=\"reference-link\" href=\"#root/par/def456?block=b1\">root/par/def456?block=b1</a>"), html)
+        XCTAssertTrue(html.contains("<code>[[code]]</code>"), html)
+        XCTAssertTrue(html.contains("[[]]"), html)
+        XCTAssertFalse(MarkdownToNoteHTML.convert(source).contains("reference-link"), "a file shared to Trinote keeps its text")
     }
 
     func testIndentedCodeBlock() {

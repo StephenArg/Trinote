@@ -1,8 +1,18 @@
 import SwiftUI
 
-/// The Attributes sheet's Notifications form: every option of a Trilium reminder (sync 42+) as controls, saved as the
-/// note's `#reminder` label in Trilium's shorthand, and the note's `#notificationGroup`. Times are wall-clock times in
-/// Trilium's reminder time zone, as the label stores them.
+/// What the reminder form edits.
+enum ReminderSource: Hashable {
+    case new(ReminderClass)
+    /// A `#reminder` or `#due` label with the whole reminder in its value.
+    case label(attributeId: String)
+    /// The date of a task or calendar entry, in labels of its own.
+    case longhand(ReminderClass)
+}
+
+/// Every option of a Trilium reminder (sync 42+) as controls, saved as the note's `#reminder` label in Trilium's
+/// shorthand, or `#due` for a due date (v0.109+), and the note's `#notificationGroup`. A task's `#dueDate` and a
+/// calendar entry's `#startDate` are edited in the same form (`LonghandReminder`). Times are wall-clock times in
+/// Trilium's reminder time zone, as the labels store them.
 struct ReminderForm: View {
     let model: NoteAttributesModel
 
@@ -11,6 +21,8 @@ struct ReminderForm: View {
 
     /// What the form opened with, kept while the sheet's list changes under it (a save gives the label a new id).
     @State private var existing: AttributeItem?
+    @State private var longhand: LonghandReminder?
+    @State private var kind: ReminderClass
     @State private var original: ReminderShorthand?
     @State private var initialDates: DateFields
     @State private var initialRepeat: ReminderRepeat?
@@ -31,16 +43,32 @@ struct ReminderForm: View {
     @State private var group: String
     @State private var confirmsDelete = false
 
-    init(model: NoteAttributesModel, attributeId: String?, options: NotificationOptions) {
+    init(model: NoteAttributesModel, source: ReminderSource, options: NotificationOptions) {
         self.model = model
-        let existing = attributeId.flatMap { id in model.owned.first { $0.attributeId == id } }
-        let original = existing.flatMap { ReminderShorthand.read($0.value) }
+        var existing: AttributeItem?
+        var longhand: LonghandReminder?
+        var original: ReminderShorthand?
+        var kind = ReminderClass.reminder
+        switch source {
+        case .new(let new):
+            kind = new
+        case .label(let attributeId):
+            existing = model.owned.first { $0.attributeId == attributeId }
+            original = existing.flatMap { ReminderShorthand.read($0.value) }
+            kind = existing.flatMap { ReminderClass(rawValue: $0.name) } ?? .reminder
+        case .longhand(let written):
+            kind = written
+            longhand = model.longhand(written)
+            original = longhand?.reminder
+        }
         let zone = options.timeZone ?? .current
         let dates = original.flatMap(DateFields.init(reading:))
-            ?? DateFields.new(now: ReminderWallClock.minutes(of: Date(), in: zone))
+            ?? DateFields.new(kind, now: ReminderWallClock.minutes(of: Date(), in: zone))
         let rule = original?.recurrence.flatMap(ReminderRepeat.parse)
         let ownedGroup = model.owned.first { $0.type == .label && $0.name == ReminderShorthand.groupLabelName }
         _existing = State(initialValue: existing)
+        _longhand = State(initialValue: longhand)
+        _kind = State(initialValue: kind)
         _original = State(initialValue: original)
         _initialDates = State(initialValue: dates)
         _initialRepeat = State(initialValue: rule)
@@ -57,10 +85,17 @@ struct ReminderForm: View {
         _group = State(initialValue: ownedGroup?.value ?? "")
     }
 
-    /// Whether `attribute` is a `#reminder` this form edits: a shorthand it reads.
-    static func opens(_ attribute: AttributeItem) -> Bool {
-        attribute.type == .label && attribute.name == ReminderShorthand.labelName
-            && ReminderShorthand.read(attribute.value) != nil
+    /// Whether `attribute` is a `#reminder` or `#due` this form edits: a shorthand it reads. A due date has no end.
+    static func opens(_ attribute: AttributeItem, isV0109: Bool) -> Bool {
+        guard attribute.type == .label, let kind = ReminderClass(rawValue: attribute.name), kind == .reminder || isV0109,
+              let reminder = ReminderShorthand.read(attribute.value)
+        else { return false }
+        return kind.hasEnd || !reminder.hasEnd
+    }
+
+    static func opens(_ source: ReminderSource, model: NoteAttributesModel) -> Bool {
+        guard case .label(let attributeId) = source else { return true }
+        return model.owned.first { $0.attributeId == attributeId }.map { opens($0, isV0109: true) } ?? false
     }
 
     // MARK: - The dates
@@ -94,8 +129,12 @@ struct ReminderForm: View {
             }
         }
 
-        /// A new reminder: at the next whole hour.
-        static func new(now: Int) -> DateFields {
+        /// A new reminder: at the next whole hour. A new due date: tomorrow, without a time.
+        static func new(_ kind: ReminderClass, now: Int) -> DateFields {
+            if kind == .due {
+                let tomorrow = (ReminderWallClock.day(now) + 1) * ReminderIdentity.minutesPerDay
+                return DateFields(isAllDay: true, start: tomorrow, hasEnd: false, end: tomorrow)
+            }
             let start = (ReminderIdentity.floorDiv(now, 60) + 1) * 60
             return DateFields(isAllDay: false, start: start, hasEnd: false, end: start + 60)
         }
@@ -165,6 +204,12 @@ struct ReminderForm: View {
         return reminder
     }
 
+    /// A rule the Repeat rows can't show, as a calendar entry can have one.
+    private var customRule: String? {
+        guard repeatRule == nil, initialRepeat == nil else { return nil }
+        return original?.recurrence
+    }
+
     private enum Problem {
         case duration, dates, noNotification, tooLong, unreadable
     }
@@ -172,6 +217,8 @@ struct ReminderForm: View {
     private var problem: Problem? {
         guard let reminder = built else { return .duration }
         if reminder.eventTimes == nil { return .dates }
+        // The date of a task or event stays without a notification too, and its labels have no length to keep to.
+        if longhand != nil { return nil }
         if reminder.notifyBeforeStart == .off, reminder.notifyBeforeEnd == .off { return .noNotification }
         if reminder.value.utf16.count > ReminderShorthand.maxLength { return .tooLong }
         // What Trilium reads back must be what the form wrote.
@@ -195,14 +242,23 @@ struct ReminderForm: View {
 
     var body: some View {
         Form {
+            if case .new = sourceKind, appState.serverIsV0109 { kindSection }
             whenSection
-            repeatSection
+            if let customRule {
+                Section {
+                    LabeledContent(String(localized: "Repeats", comment: "A repeating task"), value: customRule)
+                } footer: {
+                    Text(String(localized: "Reminders support only the rules that the fields of Repeats can set.", comment: "Reminder form: a rule Trilium's reminders don't support (Trilium's wording)"))
+                }
+            } else {
+                RepeatRuleSection(rule: $repeatRule, initialRule: initialRepeat, start: dates.start, zone: zone)
+            }
             noticeSection
             prioritySection
             snoozeSection
             textSection
             labelSection
-            if existing != nil {
+            if existing != nil || longhand?.isOn == true {
                 Section {
                     Button(String(localized: "Delete Reminder", comment: "Reminder form: delete the #reminder label"), role: .destructive) {
                         confirmsDelete = true
@@ -212,13 +268,11 @@ struct ReminderForm: View {
         }
         .environment(\.timeZone, zone)
         .disabled(!model.canEdit || model.isSaving)
-        .navigationTitle(existing == nil
-            ? String(localized: "New Reminder", comment: "Reminder form title for a new reminder")
-            : String(localized: "Reminder", comment: "Reminder form title"))
+        .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button(existing == nil
+                Button(isNew
                     ? String(localized: "Add", comment: "Add button")
                     : String(localized: "Save", comment: "Save")) {
                     Task { await save() }
@@ -234,7 +288,7 @@ struct ReminderForm: View {
         .alert(
             String(
                 format: String(localized: "Delete %@?", comment: "Attributes sheet: confirm deleting an attribute"),
-                "#" + ReminderShorthand.labelName
+                "#" + kind.labelName
             ),
             isPresented: $confirmsDelete
         ) {
@@ -243,7 +297,9 @@ struct ReminderForm: View {
             }
             Button(String(localized: "Cancel", comment: "Dismiss sheet"), role: .cancel) {}
         } message: {
-            Text(String(localized: "Trilium will remove it from this note.", comment: "Attributes: deleting an attribute"))
+            Text(longhand == nil
+                ? String(localized: "Trilium will remove it from this note.", comment: "Attributes: deleting an attribute")
+                : String(localized: "The date stays on the note.", comment: "Reminder form: deleting the reminder of a task's due date or of a calendar event"))
         }
         .onAppear {
             // Back from Edit as Label after a save there: the label this form opened with is gone.
@@ -258,33 +314,77 @@ struct ReminderForm: View {
         }
     }
 
+    private enum SourceKind { case new, label, longhand }
+
+    private var sourceKind: SourceKind {
+        longhand != nil ? .longhand : existing != nil ? .label : .new
+    }
+
+    private var isNew: Bool { sourceKind == .new }
+
+    private var title: String {
+        switch (kind, isNew) {
+        case (.reminder, true): String(localized: "New Reminder", comment: "Reminder form title for a new reminder")
+        case (.reminder, false): String(localized: "Reminder", comment: "Reminder form title")
+        case (.due, true): String(localized: "New Due Date", comment: "Reminder form title for a new due date (Trilium's wording)")
+        case (.due, false): String(localized: "Due Date", comment: "The due date of a task")
+        }
+    }
+
+    // MARK: Kind
+
+    private var kindSection: some View {
+        Section {
+            Picker(String(localized: "Type", comment: "Reminder form: a reminder or a due date"), selection: kindBinding) {
+                Text(String(localized: "Reminder", comment: "Reminder form title")).tag(ReminderClass.reminder)
+                Text(String(localized: "Due Date", comment: "The due date of a task")).tag(ReminderClass.due)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+        }
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets())
+    }
+
+    private var kindBinding: Binding<ReminderClass> {
+        Binding(
+            get: { kind },
+            set: { new in
+                guard new != kind else { return }
+                // A date nobody changed becomes the other type's own.
+                if dates == initialDates {
+                    dates = .new(new, now: ReminderWallClock.minutes(of: Date(), in: zone))
+                    initialDates = dates
+                }
+                if !new.hasEnd {
+                    dates.hasEnd = false
+                    endLead = .off
+                }
+                kind = new
+            }
+        )
+    }
+
     // MARK: When
 
     private var whenSection: some View {
         Section {
-            Toggle(String(localized: "All Day", comment: "Reminder form: a reminder without a time"), isOn: allDayBinding)
-            DatePicker(
-                String(localized: "Starts", comment: "Reminder form: the start of the event"),
-                selection: startBinding,
-                displayedComponents: dates.isAllDay ? [.date] : [.date, .hourAndMinute]
+            EventDateRows(
+                dates: $dates,
+                startTitle: kind == .due
+                    ? String(localized: "Due Date", comment: "The due date of a task")
+                    : String(localized: "Starts", comment: "Reminder form: the start of the event"),
+                canHaveEnd: kind.hasEnd, timeOfDay: allDayTime, zone: zone
             )
-            Toggle(String(localized: "Ends", comment: "Reminder form: whether the event has an end"), isOn: hasEndBinding)
-            if dates.hasEnd {
-                HStack {
-                    Spacer()
-                    DatePicker(
-                        String(localized: "Ends", comment: "Reminder form: whether the event has an end"),
-                        selection: endBinding,
-                        in: ReminderWallClock.date(minutes: dates.start, in: zone)...,
-                        displayedComponents: dates.isAllDay ? [.date] : [.date, .hourAndMinute]
-                    )
-                    .labelsHidden()
-                }
-            }
         } header: {
             Text(String(localized: "Date", comment: "Reminder form section: when the event is"))
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
+                if longhand != nil {
+                    Text(kind == .due
+                        ? String(localized: "Changing the date and time will also change the due date of the task.", comment: "Reminder form: a task's own due date (Trilium's wording)")
+                        : String(localized: "Changing the date and time will also move the calendar event to the new date.", comment: "Reminder form: a calendar event's own date (Trilium's wording)"))
+                }
                 if dates.isAllDay {
                     Text(String(
                         format: String(localized: "An all-day reminder notifies at %@, the time set in Settings → Notifications.", comment: "Reminder form: when an all-day reminder rings; %@ is a time such as 09:00"),
@@ -301,249 +401,6 @@ struct ReminderForm: View {
         }
     }
 
-    private var allDayBinding: Binding<Bool> {
-        Binding(
-            get: { dates.isAllDay },
-            set: { allDay in
-                guard allDay != dates.isAllDay else { return }
-                let startDay = ReminderWallClock.day(dates.start)
-                let endDay = max(ReminderWallClock.day(dates.end), startDay)
-                if allDay {
-                    dates.start = startDay * ReminderIdentity.minutesPerDay
-                    dates.end = endDay * ReminderIdentity.minutesPerDay
-                } else {
-                    dates.start = startDay * ReminderIdentity.minutesPerDay + allDayTime
-                    dates.end = endDay > startDay ? endDay * ReminderIdentity.minutesPerDay + allDayTime : dates.start + 60
-                }
-                dates.isAllDay = allDay
-            }
-        )
-    }
-
-    private var startBinding: Binding<Date> {
-        Binding(
-            get: { ReminderWallClock.date(minutes: dates.start, in: zone) },
-            set: { date in
-                var minutes = ReminderWallClock.minutes(of: date, in: zone)
-                if dates.isAllDay { minutes = ReminderWallClock.day(minutes) * ReminderIdentity.minutesPerDay }
-                // The end moves with the start, as in Calendar.
-                dates.end += minutes - dates.start
-                dates.start = minutes
-            }
-        )
-    }
-
-    private var endBinding: Binding<Date> {
-        Binding(
-            get: { ReminderWallClock.date(minutes: dates.end, in: zone) },
-            set: { date in
-                var minutes = ReminderWallClock.minutes(of: date, in: zone)
-                if dates.isAllDay { minutes = ReminderWallClock.day(minutes) * ReminderIdentity.minutesPerDay }
-                dates.end = max(minutes, dates.start)
-            }
-        )
-    }
-
-    private var hasEndBinding: Binding<Bool> {
-        Binding(
-            get: { dates.hasEnd },
-            set: { hasEnd in
-                if hasEnd, dates.end <= dates.start {
-                    // A whole day ends the next day, so its end can have a notification.
-                    dates.end = dates.start + (dates.isAllDay ? ReminderIdentity.minutesPerDay : 60)
-                }
-                dates.hasEnd = hasEnd
-            }
-        )
-    }
-
-    // MARK: Repeat
-
-    private var repeatSection: some View {
-        Section {
-            Picker(String(localized: "Repeat", comment: "Reminder form: how the reminder repeats"), selection: frequencyBinding) {
-                Text(String(localized: "Never", comment: "Reminder form: doesn't repeat / repeat never ends"))
-                    .tag(ReminderRepeat.Frequency?.none)
-                ForEach(ReminderRepeat.Frequency.allCases, id: \.self) { frequency in
-                    Text(Self.title(of: frequency)).tag(Optional(frequency))
-                }
-            }
-            if let rule = repeatRule {
-                Stepper(value: intervalBinding, in: 1...ReminderRepeat.maxInterval) {
-                    LabeledContent(
-                        String(localized: "Every", comment: "Reminder form: repeat interval, followed by e.g. 2 weeks"),
-                        value: Self.intervalText(rule)
-                    )
-                }
-                if rule.frequency == .weekly {
-                    WeekdayChips(selected: Set(effectiveWeekdays(rule))) { toggle($0) }
-                }
-                Picker(String(localized: "End Repeat", comment: "Reminder form: when a repeating reminder stops"), selection: repeatEndBinding) {
-                    Text(String(localized: "Never", comment: "Reminder form: doesn't repeat / repeat never ends")).tag(RepeatEnd.never)
-                    Text(String(localized: "On Date", comment: "Reminder form: the repeat ends on a date")).tag(RepeatEnd.onDate)
-                    Text(String(localized: "After a Number of Times", comment: "Reminder form: the repeat ends after a count")).tag(RepeatEnd.afterCount)
-                }
-                switch rule.end {
-                case .never:
-                    EmptyView()
-                case .until:
-                    HStack {
-                        Spacer()
-                        DatePicker(
-                            String(localized: "End Repeat", comment: "Reminder form: when a repeating reminder stops"),
-                            selection: untilBinding,
-                            in: ReminderWallClock.date(minutes: dates.start, in: zone)...,
-                            displayedComponents: [.date]
-                        )
-                        .labelsHidden()
-                    }
-                case .count(let count):
-                    Stepper(value: countBinding, in: 1...ReminderRepeat.maxCount) {
-                        LabeledContent(
-                            String(localized: "Number of Times", comment: "Reminder form: how many times a repeating reminder comes"),
-                            value: count.formatted()
-                        )
-                    }
-                }
-            }
-        } footer: {
-            if let rule = repeatRule {
-                if rule.frequency == .weekly, rule.weekdays.isEmpty {
-                    Text(String(localized: "Repeats on the weekday of the start.", comment: "Reminder form: a weekly repeat without chosen days"))
-                } else if rule.frequency == .monthly || rule.frequency == .yearly, dayOfMonth(dates.start) > 28 {
-                    Text(String(localized: "Months without this day are skipped.", comment: "Reminder form: a monthly or yearly repeat on the 29th, 30th or 31st"))
-                }
-            }
-        }
-    }
-
-    static func title(of frequency: ReminderRepeat.Frequency) -> String {
-        switch frequency {
-        case .daily: return String(localized: "Daily", comment: "Reminder form: repeat frequency")
-        case .weekly: return String(localized: "Weekly", comment: "Reminder form: repeat frequency")
-        case .monthly: return String(localized: "Monthly", comment: "Reminder form: repeat frequency")
-        case .yearly: return String(localized: "Yearly", comment: "Reminder form: repeat frequency")
-        }
-    }
-
-    /// "2 weeks", "1 day", in this device's language.
-    static func intervalText(_ rule: ReminderRepeat) -> String {
-        var components = DateComponents()
-        switch rule.frequency {
-        case .daily: components.day = rule.interval
-        case .weekly: components.weekOfMonth = rule.interval
-        case .monthly: components.month = rule.interval
-        case .yearly: components.year = rule.interval
-        }
-        let formatter = DateComponentsFormatter()
-        formatter.unitsStyle = .full
-        formatter.allowedUnits = [.day, .weekOfMonth, .month, .year]
-        return formatter.string(from: components) ?? "\(rule.interval)"
-    }
-
-    private enum RepeatEnd: Hashable { case never, onDate, afterCount }
-
-    private var frequencyBinding: Binding<ReminderRepeat.Frequency?> {
-        Binding(
-            get: { repeatRule?.frequency },
-            set: { frequency in
-                guard let frequency else {
-                    repeatRule = nil
-                    return
-                }
-                if var rule = repeatRule {
-                    rule.frequency = frequency
-                    if frequency != .weekly { rule.weekdays = [] }
-                    repeatRule = rule
-                } else if let initialRepeat, initialRepeat.frequency == frequency {
-                    repeatRule = initialRepeat
-                } else {
-                    repeatRule = ReminderRepeat(frequency: frequency)
-                }
-            }
-        )
-    }
-
-    private var intervalBinding: Binding<Int> {
-        Binding(get: { repeatRule?.interval ?? 1 }, set: { repeatRule?.interval = $0 })
-    }
-
-    private var repeatEndBinding: Binding<RepeatEnd> {
-        Binding(
-            get: {
-                switch repeatRule?.end {
-                case .until?: return .onDate
-                case .count?: return .afterCount
-                default: return .never
-                }
-            },
-            set: { kind in
-                switch kind {
-                case .never:
-                    repeatRule?.end = .never
-                case .onDate:
-                    if case .until? = repeatRule?.end { return }
-                    repeatRule?.end = .until(ReminderRepeat.untilText(endOfDay: ReminderWallClock.day(dates.start) + 30))
-                case .afterCount:
-                    if case .count? = repeatRule?.end { return }
-                    repeatRule?.end = .count(10)
-                }
-            }
-        )
-    }
-
-    private var untilBinding: Binding<Date> {
-        Binding(
-            get: {
-                guard case .until(let text)? = repeatRule?.end, let day = ReminderRepeat.untilDay(text) else {
-                    return ReminderWallClock.date(minutes: dates.start, in: zone)
-                }
-                return ReminderWallClock.date(minutes: day * ReminderIdentity.minutesPerDay, in: zone)
-            },
-            set: { date in
-                let day = ReminderWallClock.day(ReminderWallClock.minutes(of: date, in: zone))
-                repeatRule?.end = .until(ReminderRepeat.untilText(endOfDay: day))
-            }
-        )
-    }
-
-    private var countBinding: Binding<Int> {
-        Binding(
-            get: {
-                if case .count(let count)? = repeatRule?.end { return count }
-                return 1
-            },
-            set: { repeatRule?.end = .count($0) }
-        )
-    }
-
-    private var startWeekday: ReminderRepeat.Weekday {
-        ReminderRepeat.Weekday(calendarWeekday: ReminderWallClock.calendarWeekday(day: ReminderWallClock.day(dates.start))) ?? .monday
-    }
-
-    /// The days a weekly rule comes on: its own, or the start's when it names none.
-    private func effectiveWeekdays(_ rule: ReminderRepeat) -> [ReminderRepeat.Weekday] {
-        rule.weekdays.isEmpty ? [startWeekday] : rule.weekdays
-    }
-
-    private func toggle(_ weekday: ReminderRepeat.Weekday) {
-        guard let rule = repeatRule else { return }
-        var days = effectiveWeekdays(rule)
-        if let index = days.firstIndex(of: weekday) {
-            // At least one day stays.
-            guard days.count > 1 else { return }
-            days.remove(at: index)
-        } else {
-            days.append(weekday)
-        }
-        let ordered = ReminderRepeat.Weekday.allCases.filter(days.contains)
-        repeatRule?.weekdays = ordered == [startWeekday] ? [] : ordered
-    }
-
-    private func dayOfMonth(_ minutes: Int) -> Int {
-        Int(ReminderIdentity.formatLocalDate(ReminderWallClock.day(minutes)).suffix(2)) ?? 1
-    }
-
     // MARK: Notifications
 
     private var leadPresets: [ReminderDuration] {
@@ -556,10 +413,15 @@ struct ReminderForm: View {
         let hasEndAnchor = scheduled.hasEndAnchor
         return Section {
             leadPicker(
-                String(localized: "Start", comment: "Reminder form: the notification about the start"),
-                atEdge: String(localized: "At Start", comment: "Reminder form: notify at the start of the event"),
+                kind == .due
+                    ? String(localized: "Notify", comment: "Reminder form: when the notification about a due date comes (Trilium's wording)")
+                    : String(localized: "Start", comment: "Reminder form: the notification about the start"),
+                atEdge: kind == .due
+                    ? String(localized: "When Due", comment: "Reminder form: notify when the task is due (Trilium's wording)")
+                    : String(localized: "At Start", comment: "Reminder form: notify at the start of the event"),
                 selection: $startLead
             )
+            .disabled(isFixed(longhand?.startEdge, isOn: startLead != .off))
             if startLead == .custom {
                 durationField($startCustom)
             }
@@ -569,7 +431,7 @@ struct ReminderForm: View {
                     atEdge: String(localized: "At End", comment: "Reminder form: notify at the end of the event"),
                     selection: $endLead
                 )
-                .disabled(!hasEndAnchor)
+                .disabled(!hasEndAnchor || isFixed(longhand?.endEdge, isOn: endLead != .off))
                 if endLead == .custom, hasEndAnchor {
                     durationField($endCustom)
                 }
@@ -581,9 +443,31 @@ struct ReminderForm: View {
         }
     }
 
+    /// Whether labels from another note, or several of them, decide when this notification comes.
+    private func isFixed(_ edge: LonghandReminder.Edge?, isOn: Bool) -> Bool {
+        guard let edge else { return false }
+        return edge.lock != nil || (edge.isOffElsewhere && !isOn)
+    }
+
+    private var fixedHint: String? {
+        guard let longhand else { return nil }
+        let edges = dates.hasEnd ? [longhand.startEdge, longhand.endEdge] : [longhand.startEdge]
+        if edges.contains(where: \.isOffElsewhere) {
+            return String(localized: "This notification is turned off by a label that the note inherits, for example from its task list or calendar.", comment: "Reminder form: a notification that can't be switched on here (Trilium's wording)")
+        }
+        if edges.contains(where: { $0.lock == .inherited }) {
+            return String(localized: "This time is set by a label that the note inherits, for example from its task list or calendar.", comment: "Reminder form: a lead time that can't be changed here (Trilium's wording)")
+        }
+        if edges.contains(where: { $0.lock == .several }) {
+            return String(localized: "This note has several notification times. To change them, edit the attributes of the note.", comment: "Reminder form: a lead time that can't be changed here (Trilium's wording)")
+        }
+        return nil
+    }
+
     @ViewBuilder
     private func noticeFooter(hasEndAnchor: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
+            if let fixedHint { Text(fixedHint) }
             if dates.hasEnd, !hasEndAnchor {
                 Text(String(
                     localized: "For a notification about the end, an all-day reminder needs an end date after its start date.",
@@ -620,7 +504,9 @@ struct ReminderForm: View {
             }()
             if let startAt {
                 Text(String(
-                    format: String(localized: "About the start: %@", comment: "Reminder form: when the notification about the start comes; %@ is a date and time"),
+                    format: kind == .due
+                        ? String(localized: "Notification: %@", comment: "Reminder form: when the notification about a due date comes; %@ is a date and time")
+                        : String(localized: "About the start: %@", comment: "Reminder form: when the notification about the start comes; %@ is a date and time"),
                     ReminderScheduler.localText(startAt, hasTime: true)
                 ))
             }
@@ -783,9 +669,9 @@ struct ReminderForm: View {
 
     @ViewBuilder
     private var labelSection: some View {
-        if let built {
+        if longhand == nil, let built {
             Section {
-                Text(verbatim: "#\(ReminderShorthand.labelName)=\"\(built.value)\"")
+                Text(verbatim: "#\(kind.labelName)=\"\(built.value)\"")
                     .font(.footnote.monospaced())
                     .textSelection(.enabled)
                 if !trimmedGroup.isEmpty {
@@ -814,7 +700,9 @@ struct ReminderForm: View {
     private func save() async {
         guard let built, problem == nil else { return }
         var edits: [OwnedAttributeEdit] = []
-        if let existing {
+        if let longhand {
+            edits += longhand.edits(to: built)
+        } else if let existing {
             if built != original {
                 edits.append(.update(
                     attributeId: existing.attributeId,
@@ -822,7 +710,7 @@ struct ReminderForm: View {
                 ))
             }
         } else {
-            edits.append(.add(AttributeDraft(type: .label, name: ReminderShorthand.labelName, value: built.value)))
+            edits.append(.add(AttributeDraft(type: .label, name: kind.labelName, value: built.value)))
         }
         if groupChanged {
             if let ownedGroup {
@@ -843,8 +731,9 @@ struct ReminderForm: View {
     }
 
     private func delete() async {
-        guard let existing else { return }
-        if await model.save(.delete(attributeId: existing.attributeId)) {
+        if let longhand {
+            if await model.save(.batch(longhand.removalEdits)) { dismiss() }
+        } else if let existing, await model.save(.delete(attributeId: existing.attributeId)) {
             dismiss()
         }
     }
@@ -879,64 +768,23 @@ enum SnoozeChoice: Hashable {
     case custom
 }
 
-/// The days of a weekly repeat, in this device's week order.
-private struct WeekdayChips: View {
-    let selected: Set<ReminderRepeat.Weekday>
-    let toggle: (ReminderRepeat.Weekday) -> Void
-
-    var body: some View {
-        let calendar = Calendar.current
-        let order = (0..<7).map { (calendar.firstWeekday - 1 + $0) % 7 + 1 }
-        HStack(spacing: 6) {
-            ForEach(order, id: \.self) { number in
-                if let weekday = ReminderRepeat.Weekday(calendarWeekday: number) {
-                    let isOn = selected.contains(weekday)
-                    Button {
-                        toggle(weekday)
-                    } label: {
-                        Text(calendar.veryShortStandaloneWeekdaySymbols[number - 1])
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(isOn ? Color.white : Color.primary)
-                            .frame(maxWidth: .infinity, minHeight: 36)
-                            .background(Circle().fill(isOn ? Color.accentColor : Color(.tertiarySystemFill)))
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel(calendar.standaloneWeekdaySymbols[number - 1])
-                    .accessibilityAddTraits(isOn ? .isSelected : [])
-                }
-            }
-        }
-        .padding(.vertical, 2)
-    }
-}
-
-/// The note's reminders, when it has more than one or one the form can't read: each opens in the form, or as a plain
-/// label when it isn't a shorthand the form reads (the longhand `#reminder` of a calendar event, `off`, a rule Trilium
-/// doesn't support yet).
+/// The note's reminders, when it has more than one or one the form can't read: the due date of a task and the date of a
+/// calendar event, then the labels that hold a whole reminder. Each opens in the form, or as a plain label when the form
+/// can't read it (a rule Trilium doesn't support yet, `off`, or an empty `#reminder` without a date).
 struct ReminderChooser: View {
     let model: NoteAttributesModel
 
-    private var labels: [AttributeItem] {
-        model.owned.filter { $0.type == .label && $0.name == ReminderShorthand.labelName }
-    }
+    @Environment(AppState.self) private var appState
 
     var body: some View {
+        let sources = model.reminderSources(isV0109: appState.serverIsV0109)
         List {
-            if !labels.isEmpty {
+            AttributesReadOnlyNotice(model: model)
+            if !sources.isEmpty {
                 Section {
-                    ForEach(labels) { attribute in
-                        if ReminderForm.opens(attribute), let reminder = ReminderShorthand.read(attribute.value) {
-                            NavigationLink(value: AttributeRoute.reminder(attributeId: attribute.attributeId)) {
-                                row(reminder, value: attribute.value)
-                            }
-                        } else {
-                            NavigationLink(value: AttributeRoute.edit(attribute)) {
-                                AttributeRowLabel(attribute: attribute)
-                            }
-                        }
-                    }
+                    ForEach(sources, id: \.self) { row($0) }
                 } footer: {
-                    if labels.contains(where: { ReminderShorthand.read($0.value) == nil }) {
+                    if sources.contains(where: { !ReminderForm.opens($0, model: model) }) {
                         Text(String(
                             localized: "A reminder written another way opens as its label.",
                             comment: "Reminders list: a #reminder label the form can't read"
@@ -945,30 +793,61 @@ struct ReminderChooser: View {
                 }
             }
             Section {
-                NavigationLink(value: AttributeRoute.reminder(attributeId: nil)) {
+                NavigationLink(value: AttributeRoute.reminder(.new(.reminder))) {
                     Label(String(localized: "New Reminder", comment: "Reminder form title for a new reminder"), systemImage: "plus")
                 }
+                .disabled(!model.canEdit)
             }
         }
         .navigationTitle(String(localized: "Reminders", comment: "Reminders list title"))
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func row(_ reminder: ReminderShorthand, value: String) -> some View {
+    @ViewBuilder
+    private func row(_ source: ReminderSource) -> some View {
+        switch source {
+        case .longhand(let kind):
+            let longhand = model.longhand(kind)
+            if let reminder = longhand.reminder {
+                NavigationLink(value: AttributeRoute.reminder(source)) {
+                    row(reminder, kind: kind, isOn: longhand.isOn, detail: longhand.isOn ? nil : String(localized: "Off", comment: "Generic off value"))
+                }
+            }
+        case .label(let attributeId):
+            if let attribute = model.owned.first(where: { $0.attributeId == attributeId }) {
+                if ReminderForm.opens(source, model: model), let reminder = ReminderShorthand.read(attribute.value) {
+                    NavigationLink(value: AttributeRoute.reminder(source)) {
+                        row(reminder, kind: ReminderClass(rawValue: attribute.name) ?? .reminder, isOn: true, detail: attribute.value)
+                    }
+                } else {
+                    NavigationLink(value: AttributeRoute.edit(attribute)) {
+                        AttributeRowLabel(attribute: attribute)
+                    }
+                }
+            }
+        case .new:
+            EmptyView()
+        }
+    }
+
+    private func row(_ reminder: ReminderShorthand, kind: ReminderClass, isOn: Bool, detail: String?) -> some View {
         let times = reminder.eventTimes
-        let when = times.map { ReminderScheduler.localText($0.start, hasTime: !$0.isAllDay) } ?? reminder.startDate
+        var when = times.map { ReminderScheduler.localText($0.start, hasTime: !$0.isAllDay) } ?? reminder.startDate
+        if kind == .due { when = String(localized: "Due Date", comment: "The due date of a task") + ": " + when }
         return HStack(spacing: 10) {
-            Image(systemName: reminder.recurrence == nil ? "bell" : "repeat")
+            Image(systemName: !isOn ? "bell.slash" : reminder.recurrence != nil ? "repeat" : kind == .due ? "calendar" : "bell")
                 .foregroundStyle(.secondary)
                 .frame(width: 18)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(reminder.description ?? when)
                     .lineLimit(1)
-                Text(verbatim: reminder.description == nil ? value : when)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                if let second = reminder.description == nil ? detail : when {
+                    Text(verbatim: second)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
         }
     }

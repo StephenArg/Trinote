@@ -1227,6 +1227,9 @@ final class PersistenceManager {
         if TriliumHandwriting.isHandwriting(serverType: cachedNote?.noteType, mime: cachedNote?.mime) {
             return TriliumHandwriting.iconClass
         }
+        if PluginNotes.isPlugin(serverType: cachedNote?.noteType) {
+            return PluginNotes.kind(mime: cachedNote?.mime)?.iconClass ?? PluginNotes.defaultIconClass
+        }
         let isTextNote = cachedNote?.noteType == NoteType.text.rawValue
         let fileMime = cachedNote?.noteType == NoteType.file.rawValue ? cachedNote?.mime : nil
         return NoteIconClassResolver.defaultIconClass(isTextNote: isTextNote, fileMime: fileMime) { name in
@@ -2313,6 +2316,7 @@ final class PersistenceManager {
         mime: String,
         serverProfileId: String,
         baseUtcDateModified: String? = nil,
+        baseBlobId: String? = nil,
         attachments: [NoteDataAttachmentRow] = []
     ) throws {
         let rowId = "\(serverProfileId):\(noteId)"
@@ -2357,6 +2361,7 @@ final class PersistenceManager {
                 mime: mime,
                 baseUtcDateModified: base
             )
+            row.baseBlobId = baseBlobId
             row.isEncrypted = isEncrypted
             row.attachmentRows = storedAttachments
             context.insert(row)
@@ -2431,15 +2436,19 @@ final class PersistenceManager {
         }
     }
 
-    /// Updates the `baseUtcDateModified` on a pending body upload row (if it still exists).
+    /// Updates the version a pending body upload row (if it still exists) was written on.
     /// Called after a successful server upload so that a surviving row (new local save arrived
-    /// mid-flight) uses the fresh server timestamp for its next conflict check.
-    func updatePendingBodyUploadBase(noteId: String, serverProfileId: String, newBase: String) throws {
+    /// mid-flight) uses the fresh server version for its next conflict check.
+    /// - Parameters:
+    ///   - newBase: The server's `utcDateModified`; empty when it couldn't be asked for, which keeps the row's date.
+    ///   - newBlobId: The blob id of the body the server has now.
+    func updatePendingBodyUploadBase(noteId: String, serverProfileId: String, newBase: String, newBlobId: String?) throws {
         let rowId = "\(serverProfileId):\(noteId)"
         var descriptor = FetchDescriptor<PendingNoteBodyUpload>(predicate: #Predicate { $0.id == rowId })
         descriptor.fetchLimit = 1
         if let existing = try context.fetch(descriptor).first {
-            existing.baseUtcDateModified = newBase
+            if !newBase.isEmpty { existing.baseUtcDateModified = newBase }
+            existing.baseBlobId = newBlobId
             try context.save()
         }
     }

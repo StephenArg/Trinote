@@ -41,6 +41,12 @@ enum PresentationModels {
         let link: String
         /// `--r-background` stops, for the themes that paint a radial gradient over the background color.
         var radialGradient: [String]? = nil
+
+        /// Whether light text goes on the background: diagrams and drawings on a slide follow it, not the app's theme.
+        var isDark: Bool {
+            guard let value = Int(background.dropFirst(), radix: 16) else { return false }
+            return 299 * (value >> 16 & 255) + 587 * (value >> 8 & 255) + 114 * (value & 255) < 128_000
+        }
     }
 
     static let themeStyles: [String: ThemeStyle] = [

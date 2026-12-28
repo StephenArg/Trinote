@@ -139,7 +139,7 @@ struct ChatTranscriptWebView: UIViewRepresentable {
                     onEvent?(.openNote(noteId))
                 }
             case "externalLink":
-                if let url = URL(string: strings["href"] ?? ""), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+                if let url = URL(string: strings["href"] ?? "") {
                     onEvent?(.openURL(url))
                 }
             case "imageOpen":

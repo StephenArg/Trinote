@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": ["../src/math.ts"],
+  "sourcesContent": ["/**\n * Returns whether 2 rects are equal in values\n */\nexport function rectEquals(rect1: DOMRect, rect2: DOMRect): boolean {\n  return (\n    rect1.width === rect2.width &&\n    rect1.height === rect2.height &&\n    rect1.top === rect2.top &&\n    rect1.right === rect2.right &&\n    rect1.bottom === rect2.bottom &&\n    rect1.left === rect2.left\n  );\n}\n\nexport function clamp(value: number, [min, max]: [number, number]): number {\n  return Math.min(max, Math.max(min, value));\n}\n"],
+  "mappings": ";;;;AAGO,SAAS,WAAW,OAAgB,OAAyB;AAClE,SACE,MAAM,UAAU,MAAM,SACtB,MAAM,WAAW,MAAM,UACvB,MAAM,QAAQ,MAAM,OACpB,MAAM,UAAU,MAAM,SACtB,MAAM,WAAW,MAAM,UACvB,MAAM,SAAS,MAAM;AAEzB;AATgB;AAWT,SAAS,MAAM,OAAe,CAAC,KAAK,GAAG,GAA6B;AACzE,SAAO,KAAK,IAAI,KAAK,KAAK,IAAI,KAAK,KAAK,CAAC;AAC3C;AAFgB;",
+  "names": []
+}

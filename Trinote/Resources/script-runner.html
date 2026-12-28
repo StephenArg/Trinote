@@ -454,6 +454,9 @@ function workerMain() {
         return fail;
     }
 
+    /// Requests a script started without waiting for them; the run ends once they are through.
+    const unfinishedWork = new Set();
+
     async function runTriliumFrontend(request) {
         installConsole();
         pageHint = "Trilium frontend scripts run here without Trilium's page: no document, window, jQuery or widgets.";
@@ -462,7 +465,8 @@ function workerMain() {
         const options = context.options || {};
 
         class TriliumNote {
-            constructor(data) {
+            constructor(data) { this.load(data); }
+            load(data) {
                 this.noteId = data.noteId;
                 this.title = data.title;
                 this.type = data.type;
@@ -520,10 +524,124 @@ function workerMain() {
             toString() { return 'Note(noteId=' + this.noteId + ', title=' + this.title + ')'; }
         }
 
-        const toNote = (data) => (data ? new TriliumNote(data) : null);
+        // One object per note, as in Trilium: a script that changes a label reads the new value from the note it holds.
+        const knownNotes = new Map();
+        const toNote = (data) => {
+            if (!data) return null;
+            const known = knownNotes.get(data.noteId);
+            if (known) {
+                known.load(data);
+                return known;
+            }
+            const note = new TriliumNote(data);
+            knownNotes.set(note.noteId, note);
+            return note;
+        };
+        const optionalText = (value) => (value === undefined || value === null ? null : String(value));
+        async function changeAttribute(noteId, type, name, change) {
+            if (typeof name !== 'string' || !name || /^[#~]/.test(name)) {
+                throw new Error("Invalid attribute name '" + name + "': write it without '#' or '~'");
+            }
+            toNote(await callNative('changeAttribute', { noteId: String(noteId || ''), type, name, ...change }));
+        }
+        const setAttribute = (noteId, type, name, value) => changeAttribute(noteId, type, name, { value: String(value) });
+        const removeAttribute = (noteId, type, name, value) =>
+            changeAttribute(noteId, type, name, { isRemoved: true, value: optionalText(value) });
         const notes = {};
         for (const [noteId, data] of Object.entries(context.notes || {})) notes[noteId] = toNote(data);
         const startNote = notes[bundle.noteId] || toNote(context.startNote);
+
+        const actionHandlers = new Map();
+        let saidWhereActionsRun = false;
+        const scriptNotifications = {
+            create: async (input) => await callNative('createNotification', { input: input || {} }),
+            update: async (notification, patch) => await callNative('updateNotification', {
+                id: optionalText(notification && typeof notification === 'object' ? notification.id : notification),
+                revision: notification && typeof notification === 'object' ? optionalText(notification.revision) : null,
+                patch: patch || {},
+            }),
+            dismiss: async (notification) => {
+                await callNative('dismissNotification', {
+                    id: optionalText(notification && typeof notification === 'object' ? notification.id : notification),
+                    raisedAt: notification && typeof notification === 'object' ? optionalText(notification.raisedAt) : null,
+                });
+            },
+            getById: async (id) => (await callNative('getNotifications', { id: String(id) }))[0] || null,
+            getByTag: async (tag) => await callNative('getNotifications', { tag: String(tag) }),
+            createTransientNotification: (input, notificationOptions) => createTransient(input || {}, notificationOptions || {}),
+            registerActionHandler: (name, handler) => {
+                actionHandlers.set(String(name), handler);
+                if (saidWhereActionsRun) return;
+                saidWhereActionsRun = true;
+                emit('message', 'The buttons of this notification work only in Trilium, where the script stays loaded.\n');
+            },
+            getActionHandler: (name) => actionHandlers.get(name),
+        };
+
+        // A notification of something in progress. The server drops it a minute after its last update, so it is sent
+        // again while the script runs; changes in quick succession go out together.
+        function createTransient(input, notificationOptions) {
+            const id = randomString(16);
+            const state = { ...input };
+            if (notificationOptions.scope === 'window') {
+                const text = [input.title, input.description].filter(Boolean).map(String).join(': ');
+                if (text) emit('message', text + '\n');
+            }
+            const isSent = notificationOptions.scope !== 'window';
+            let token = null;
+            let isDismissed = false;
+            let isDirty = isSent;
+            let sending = null;
+            const keepAlive = isSent ? setIntervalOriginal(() => { isDirty = true; send(); }, 20000) : null;
+            function send() {
+                if (!isSent || sending || isDismissed) return;
+                const work = (async () => {
+                    while (isDirty && !isDismissed) {
+                        isDirty = false;
+                        try {
+                            token = (await callNative('putTransientNotification', { id, notification: state, token })) || token;
+                        } catch (e) {
+                            emit('stderr', 'api.notifications: ' + e.message + '\n');
+                            return;
+                        }
+                        if (isDirty) await new Promise((resolve) => setTimeoutOriginal(resolve, 250));
+                    }
+                })();
+                sending = work;
+                unfinishedWork.add(work);
+                work.finally(() => { sending = null; unfinishedWork.delete(work); });
+            }
+            const change = (field) => (value) => {
+                if (isDismissed) return;
+                state[field] = value;
+                isDirty = isSent;
+                send();
+            };
+            send();
+            return {
+                id,
+                setTitle: change('title'),
+                setDescription: change('description'),
+                setProtectedTitle: change('protectedTitle'),
+                setProtectedDescription: change('protectedDescription'),
+                setIcon: change('icon'),
+                setProgress: change('progress'),
+                setProgressLabel: change('progressLabel'),
+                setActions: change('actions'),
+                dismiss: () => {
+                    if (isDismissed) return;
+                    isDismissed = true;
+                    if (!isSent) return;
+                    clearIntervalOriginal(keepAlive);
+                    const work = (async () => {
+                        await sending;
+                        if (token) await callNative('dismissTransientNotification', { id, token }).catch(() => {});
+                    })();
+                    unfinishedWork.add(work);
+                    work.finally(() => unfinishedWork.delete(work));
+                },
+            };
+        }
 
         function makeApi(currentNote) {
             const target = {
@@ -582,6 +700,19 @@ function workerMain() {
                     });
                     return { note: toNote(created), branch: undefined };
                 },
+                setLabel: async (noteId, name, value = '') => { await setAttribute(noteId, 'label', name, value); },
+                removeLabel: async (noteId, name, value) => { await removeAttribute(noteId, 'label', name, value); },
+                setRelation: async (noteId, name, targetNoteId) => { await setAttribute(noteId, 'relation', name, targetNoteId); },
+                removeRelation: async (noteId, name, targetNoteId) => { await removeAttribute(noteId, 'relation', name, targetNoteId); },
+                createReminder: async (noteId, reminder) =>
+                    await callNative('createReminder', { noteId: String(noteId || ''), reminder: reminder || {} }),
+                searchForReminders: async (range, params) =>
+                    await callNative('searchForReminders', { range: String(range), params: params || {} }),
+                getReminders: async (noteId) => await callNative('getReminders', { noteId: String(noteId || '') }),
+                removeReminder: async (reminder) => await callNative('removeReminder', {
+                    definition: optionalText(reminder && typeof reminder === 'object' ? reminder.definition : reminder),
+                }),
+                notifications: scriptNotifications,
                 getTodayNote: async () => toNote(await callNative('dateNote', { kind: 'day', date: formatDateISO(new Date()) })),
                 getDayNote: async (date) => toNote(await callNative('dateNote', { kind: 'day', date: String(date) })),
                 getWeekFirstDayNote: async (date) => toNote(await callNative('dateNote', { kind: 'weekFirstDay', date: String(date) })),
@@ -637,7 +768,7 @@ function workerMain() {
         const api = apiContext.apis[startNote ? startNote.noteId : ''] || makeApi(startNote);
 
         self.$ = self.jQuery = unsupported('jQuery');
-        const run = (0, eval)('(function () { const apiContext = this; return (async function () {' + bundle.script + '\r\n})(); })');
+        const run = (0, eval)('(function () { ' + (context.isStrict ? '"use strict"; ' : '') + 'const apiContext = this; return (async function () {' + bundle.script + '\r\n})(); })');
         const value = await run.call(apiContext);
         // Without a `return`, the bundle hands back the root note's (usually empty) module exports: no result.
         const rootModule = apiContext.modules[bundle.noteId];
@@ -664,6 +795,7 @@ function workerMain() {
                 default: throw new Error('Unknown language ' + message.request.language);
             }
             await timersDone();
+            while (unfinishedWork.size) await Promise.allSettled([...unfinishedWork]);
             postMessage({ type: 'done', value: value === undefined ? null : describe(value, true) });
         } catch (e) {
             const text = e && e.isPython ? e.message : describeError(e);

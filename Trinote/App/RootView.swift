@@ -47,6 +47,7 @@ struct RootView: View {
             }
         }
         .shortcutUnlockPrompt()
+        .undoNoticeOverlay()
         // After signing in to a server: one more two-factor code for its sync secret (sync 42+), then what to keep
         // offline before its first sync. One sheet for both, so neither waits for the other to close (two sheets
         // asked for at once show only one), and here rather than in `MainTabView` so wide iPad windows get it too.
@@ -57,13 +58,13 @@ struct RootView: View {
             ServerSetupSheet()
                 .environment(appState)
         }
-        // A reminder dismissed from its banner that asks for a new date.
+        // Dismiss on the banner of a reminder that asks for a new date.
         .sheet(item: Binding(
             get: { appState.isAuthenticated ? appState.pendingReminderReschedule : nil },
             set: { if $0 == nil { appState.pendingReminderReschedule = nil } }
         )) { request in
-            ReminderRescheduleSheet(reschedule: request.reschedule) { start in
-                try await appState.notificationCenter.rescheduleReminder(request.reschedule, start: start)
+            ReminderRescheduleSheet(request: request) { start in
+                try await appState.notificationCenter.dismissReminder(request, movingTo: start)
             }
         }
         .alert(

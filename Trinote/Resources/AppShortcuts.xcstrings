@@ -1,0 +1,634 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "Add to my journal in ${applicationName}" : {
+      "comment" : "What people say to Siri. ${applicationName} is the app’s name and must stay.",
+      "extractionState" : "stale",
+      "localizations" : {
+        "ar" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "أضف إلى يومياتي في ${applicationName}",
+              "أضف إلى يوميات اليوم في ${applicationName}",
+              "اكتب في يومياتي على ${applicationName}"
+            ]
+          }
+        },
+        "cs" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Přidat do mého deníku v ${applicationName}",
+              "Přidat do dnešního deníku v ${applicationName}",
+              "Zapsat do mého deníku v ${applicationName}"
+            ]
+          }
+        },
+        "de" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Füge etwas zu meinem Journal in ${applicationName} hinzu",
+              "Füge etwas zum heutigen Journal in ${applicationName} hinzu",
+              "Schreib in mein ${applicationName} Journal"
+            ]
+          }
+        },
+        "en" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Add to my journal in ${applicationName}",
+              "Add to today's journal in ${applicationName}",
+              "Write in my ${applicationName} journal"
+            ]
+          }
+        },
+        "es" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Añadir a mi diario en ${applicationName}",
+              "Añade al diario de hoy en ${applicationName}",
+              "Escribe en mi diario de ${applicationName}"
+            ]
+          }
+        },
+        "fr" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Ajoute à mon journal dans ${applicationName}",
+              "Ajoute au journal d’aujourd’hui dans ${applicationName}",
+              "Écris dans mon journal ${applicationName}"
+            ]
+          }
+        },
+        "hi" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "${applicationName} में मेरे जर्नल में जोड़ो",
+              "${applicationName} में आज के जर्नल में जोड़ो",
+              "मेरे ${applicationName} जर्नल में लिखो"
+            ]
+          }
+        },
+        "hu" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Hozzáadás a naplómhoz a ${applicationName} alkalmazásban",
+              "Add hozzá a mai naplóhoz a ${applicationName} alkalmazásban",
+              "Írj a ${applicationName} naplómba"
+            ]
+          }
+        },
+        "it" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Aggiungi al mio diario in ${applicationName}",
+              "Aggiungi al diario di oggi in ${applicationName}",
+              "Scrivi nel mio diario di ${applicationName}"
+            ]
+          }
+        },
+        "pl" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Dodaj do mojego dziennika w ${applicationName}",
+              "Dodaj do dzisiejszego dziennika w ${applicationName}",
+              "Zapisz w moim dzienniku ${applicationName}"
+            ]
+          }
+        },
+        "ru" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Добавь в мой журнал в ${applicationName}",
+              "Добавь в сегодняшний журнал в ${applicationName}",
+              "Запиши в мой журнал ${applicationName}"
+            ]
+          }
+        },
+        "zh-Hans" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "在 ${applicationName} 中添加到我的日志",
+              "在 ${applicationName} 中添加到今日日志",
+              "在我的 ${applicationName} 日志里写点东西"
+            ]
+          }
+        },
+        "zh-Hant" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "在 ${applicationName} 中新增到我的日誌",
+              "在 ${applicationName} 中新增到今日日誌",
+              "在我的 ${applicationName} 日誌寫點東西"
+            ]
+          }
+        }
+      }
+    },
+    "Append to a note in ${applicationName}" : {
+      "comment" : "What people say to Siri. ${applicationName} is the app’s name and must stay.",
+      "extractionState" : "stale",
+      "localizations" : {
+        "ar" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "ألحِق بملاحظة في ${applicationName}",
+              "أضف إلى ملاحظة في ${applicationName}"
+            ]
+          }
+        },
+        "cs" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Připojit k poznámce v ${applicationName}",
+              "Přidat k poznámce v ${applicationName}"
+            ]
+          }
+        },
+        "de" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Hänge etwas an eine Notiz in ${applicationName} an",
+              "Ergänze eine ${applicationName} Notiz"
+            ]
+          }
+        },
+        "en" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Append to a note in ${applicationName}",
+              "Add to a ${applicationName} note"
+            ]
+          }
+        },
+        "es" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Añadir a una nota en ${applicationName}",
+              "Añade a una nota de ${applicationName}"
+            ]
+          }
+        },
+        "fr" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Ajoute à une note dans ${applicationName}",
+              "Complète une note ${applicationName}"
+            ]
+          }
+        },
+        "hi" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "${applicationName} में किसी नोट के अंत में जोड़ो",
+              "${applicationName} के किसी नोट में जोड़ो"
+            ]
+          }
+        },
+        "hu" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Hozzáfűzés egy jegyzethez a ${applicationName} alkalmazásban",
+              "Add hozzá egy ${applicationName} jegyzethez"
+            ]
+          }
+        },
+        "it" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Aggiungi a una nota in ${applicationName}",
+              "Aggiungi a una nota di ${applicationName}"
+            ]
+          }
+        },
+        "pl" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Dopisz do notatki w ${applicationName}",
+              "Dodaj do notatki ${applicationName}"
+            ]
+          }
+        },
+        "ru" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Допиши в заметку в ${applicationName}",
+              "Добавь в заметку ${applicationName}"
+            ]
+          }
+        },
+        "zh-Hans" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "在 ${applicationName} 中向笔记追加内容",
+              "给 ${applicationName} 笔记添加内容"
+            ]
+          }
+        },
+        "zh-Hant" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "在 ${applicationName} 中將內容附加到筆記",
+              "幫 ${applicationName} 筆記加入內容"
+            ]
+          }
+        }
+      }
+    },
+    "Create a note in ${applicationName}" : {
+      "comment" : "What people say to Siri. ${applicationName} is the app’s name and must stay.",
+      "extractionState" : "stale",
+      "localizations" : {
+        "ar" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "أنشئ ملاحظة في ${applicationName}",
+              "ملاحظة جديدة في ${applicationName}"
+            ]
+          }
+        },
+        "cs" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Vytvořit poznámku v ${applicationName}",
+              "Nová poznámka v ${applicationName}"
+            ]
+          }
+        },
+        "de" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Erstelle eine Notiz in ${applicationName}",
+              "Neue ${applicationName} Notiz"
+            ]
+          }
+        },
+        "en" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Create a note in ${applicationName}",
+              "New ${applicationName} note"
+            ]
+          }
+        },
+        "es" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Crear una nota en ${applicationName}",
+              "Nueva nota en ${applicationName}"
+            ]
+          }
+        },
+        "fr" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Crée une note dans ${applicationName}",
+              "Nouvelle note ${applicationName}"
+            ]
+          }
+        },
+        "hi" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "${applicationName} में नोट बनाओ",
+              "नया ${applicationName} नोट"
+            ]
+          }
+        },
+        "hu" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Jegyzet létrehozása a ${applicationName} alkalmazásban",
+              "Új ${applicationName} jegyzet"
+            ]
+          }
+        },
+        "it" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Crea una nota in ${applicationName}",
+              "Nuova nota in ${applicationName}"
+            ]
+          }
+        },
+        "pl" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Utwórz notatkę w ${applicationName}",
+              "Nowa notatka ${applicationName}"
+            ]
+          }
+        },
+        "ru" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Создай заметку в ${applicationName}",
+              "Новая заметка ${applicationName}"
+            ]
+          }
+        },
+        "zh-Hans" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "在 ${applicationName} 中创建笔记",
+              "新建 ${applicationName} 笔记"
+            ]
+          }
+        },
+        "zh-Hant" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "在 ${applicationName} 中建立筆記",
+              "新增 ${applicationName} 筆記"
+            ]
+          }
+        }
+      }
+    },
+    "Open a note in ${applicationName}" : {
+      "comment" : "What people say to Siri. ${applicationName} is the app’s name and must stay.",
+      "extractionState" : "stale",
+      "localizations" : {
+        "ar" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "افتح ملاحظة في ${applicationName}",
+              "اعرض ملاحظة من ${applicationName}"
+            ]
+          }
+        },
+        "cs" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Otevřít poznámku v ${applicationName}",
+              "Ukázat poznámku v ${applicationName}"
+            ]
+          }
+        },
+        "de" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Öffne eine Notiz in ${applicationName}",
+              "Zeig eine ${applicationName} Notiz"
+            ]
+          }
+        },
+        "en" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Open a note in ${applicationName}",
+              "Show a ${applicationName} note"
+            ]
+          }
+        },
+        "es" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Abrir una nota en ${applicationName}",
+              "Muéstrame una nota de ${applicationName}"
+            ]
+          }
+        },
+        "fr" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Ouvre une note dans ${applicationName}",
+              "Montre-moi une note ${applicationName}"
+            ]
+          }
+        },
+        "hi" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "${applicationName} में कोई नोट खोलो",
+              "${applicationName} का कोई नोट दिखाओ"
+            ]
+          }
+        },
+        "hu" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Jegyzet megnyitása a ${applicationName} alkalmazásban",
+              "Mutass egy ${applicationName} jegyzetet"
+            ]
+          }
+        },
+        "it" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Apri una nota in ${applicationName}",
+              "Mostrami una nota di ${applicationName}"
+            ]
+          }
+        },
+        "pl" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Otwórz notatkę w ${applicationName}",
+              "Pokaż notatkę ${applicationName}"
+            ]
+          }
+        },
+        "ru" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Открой заметку в ${applicationName}",
+              "Покажи заметку ${applicationName}"
+            ]
+          }
+        },
+        "zh-Hans" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "在 ${applicationName} 中打开笔记",
+              "显示一条 ${applicationName} 笔记"
+            ]
+          }
+        },
+        "zh-Hant" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "在 ${applicationName} 中開啟筆記",
+              "顯示 ${applicationName} 筆記"
+            ]
+          }
+        }
+      }
+    },
+    "Open today's journal in ${applicationName}" : {
+      "comment" : "What people say to Siri. ${applicationName} is the app’s name and must stay.",
+      "extractionState" : "stale",
+      "localizations" : {
+        "ar" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "افتح يوميات اليوم في ${applicationName}",
+              "اعرض يومياتي في ${applicationName}"
+            ]
+          }
+        },
+        "cs" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Otevřít dnešní deník v ${applicationName}",
+              "Ukázat můj deník v ${applicationName}"
+            ]
+          }
+        },
+        "de" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Öffne das heutige Journal in ${applicationName}",
+              "Zeig mein ${applicationName} Journal"
+            ]
+          }
+        },
+        "en" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Open today's journal in ${applicationName}",
+              "Show my ${applicationName} journal"
+            ]
+          }
+        },
+        "es" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Abrir el diario de hoy en ${applicationName}",
+              "Muestra mi diario de ${applicationName}"
+            ]
+          }
+        },
+        "fr" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Ouvre le journal d’aujourd’hui dans ${applicationName}",
+              "Montre-moi mon journal ${applicationName}"
+            ]
+          }
+        },
+        "hi" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "${applicationName} में आज का जर्नल खोलो",
+              "मेरा ${applicationName} जर्नल दिखाओ"
+            ]
+          }
+        },
+        "hu" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Mai napló megnyitása a ${applicationName} alkalmazásban",
+              "Mutasd a ${applicationName} naplómat"
+            ]
+          }
+        },
+        "it" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Apri il diario di oggi in ${applicationName}",
+              "Mostra il mio diario di ${applicationName}"
+            ]
+          }
+        },
+        "pl" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Otwórz dzisiejszy dziennik w ${applicationName}",
+              "Pokaż mój dziennik ${applicationName}"
+            ]
+          }
+        },
+        "ru" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "Открой сегодняшний журнал в ${applicationName}",
+              "Покажи мой журнал ${applicationName}"
+            ]
+          }
+        },
+        "zh-Hans" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "在 ${applicationName} 中打开今日日志",
+              "显示我的 ${applicationName} 日志"
+            ]
+          }
+        },
+        "zh-Hant" : {
+          "stringSet" : {
+            "state" : "translated",
+            "values" : [
+              "在 ${applicationName} 中開啟今日日誌",
+              "顯示我的 ${applicationName} 日誌"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

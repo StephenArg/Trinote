@@ -17,6 +17,7 @@ desktop / web client.
 
 | Trilium release | Mermaid version | Source URL |
 |-----------------|-----------------|------------|
+| v0.109.0        | 12.4.1          | `https://cdn.jsdelivr.net/npm/mermaid@12.4.1/dist/mermaid.min.js` |
 | v0.107.0        | 12.3.0          | `https://cdn.jsdelivr.net/npm/mermaid@12.3.0/dist/mermaid.min.js` |
 | v0.106.0        | 12.0.0          | `https://cdn.jsdelivr.net/npm/mermaid@12.0.0/dist/mermaid.min.js` |
 | v0.105.0        | 11.16.1         | `https://cdn.jsdelivr.net/npm/mermaid@11.16.1/dist/mermaid.min.js` |
@@ -42,35 +43,40 @@ deployment target is iOS 17.4.
 
 ## `MindElixir.iife.js` / `MindElixir.css`
 
-Vendored MindElixir runtime for mind-map notes (`mindmap-editor.html`,
-`mindmap-viewer.html`). The IIFE and CSS must be bumped together.
+The Mind Elixir library that draws mind-map notes (`mindmap-editor.html`, `mindmap-viewer.html`), in the version the
+latest tested Trilium release uses. The script and the CSS must be bumped together.
 
-| Trilium release | MindElixir version | Source URL |
-|-----------------|--------------------|------------|
-| v0.105.0        | 5.15.1             | `https://cdn.jsdelivr.net/npm/mind-elixir@5.15.1/dist/MindElixir.iife.js` |
-| v0.103.x        | 5.10.0             | `https://cdn.jsdelivr.net/npm/mind-elixir@5.10.0/dist/MindElixir.iife.js` |
-
-To upgrade (IIFE + CSS):
+| Trilium release | Mind Elixir version |
+|-----------------|---------------------|
+| v0.109.0        | 6.0.3               |
+| v0.105.0        | 5.15.1              |
+| v0.103.x        | 5.10.0              |
 
 ```bash
-Scripts/bump_vendor.sh mind-elixir <VERSION>
+Scripts/bump_vendor.sh mind-elixir <VERSION>   # needs canvas-editor-build's esbuild (npm install there)
 ```
 
-The IIFE assigns `MindElixir.default` (constructor) plus `DARK_THEME` /
-`SIDE`. Editor/viewer HTML uses `mind.container`, `mind.move(dx, dy)`,
-`mind.getData()`, and `mind.bus`. Node photos from Trilium desktop are
-relative `api/attachments|images/{id}/…` URLs; both HTML shells pass
-`imageProxy: trinoteMindMapImageProxy` (in `mindmap-gestures.js`) so
-`<img src>` becomes `trinote-img://…` without rewriting saved JSON.
+Version 6 is published as ES modules only, which WKWebView doesn't run on `file://` pages, so the script bundles the
+npm package into one classic script. It sets `MindElixir` with the constructor as `MindElixir.default`.
+
+After an upgrade, check: a map with icons, tags, links, a remark, a picture, an arrow and a summary in light and dark
+mode; a long press on a node, an arrow and a summary; a double tap to rename; undo; and what is saved
+(`MindMapPageTests` covers most of it).
+
+## `mindmap-common.js` / `mindmap-common.css` / `mindmap-gestures.js`
+
+What the mind-map editor and reader share (`window.trinoteMindMap`): reading and writing the note's JSON without losing
+what Mind Elixir doesn't know, only harmless HTML in nodes, the light and dark theme (the stored one isn't used, as in
+Trilium), icons of the app's icon packs, links that open in the app, and undo for remarks. `MindMapPageHost.swift` is
+the app's side. `mindmap-gestures.js` zooms and moves the map from the second finger until the last one is gone, in place
+of the library's own pinch, and loads pictures stored in Trilium (`api/attachments|images/{id}/…`) through
+`trinote-img://` without changing the saved JSON.
 
 ## `mindmap-node-menu.js` / `mindmap-node-menu.css`
 
-Custom node panel for `mindmap-editor.html`. MindElixir 5’s `nodeMenu`
-constructor flag does nothing without `@mind-elixir/node-menu`; this
-panel is the iOS stand-in (size, text/background/branch color, icons,
-image, link, tags, note) and writes the same NodeObj fields Trilium
-v0.105 stores. Installed via `installMindMapNodeMenu(mind)` after
-`mind.init()`.
+The panel for the selected node in `mindmap-editor.html`: size, colors, icons, picture, link to a page or a note, tags
+and a remark, stored in the same fields as Trilium v0.109's panel (`installMindMapNodeMenu(mind, changed)`, after
+`trinoteMindMap.create`).
 
 ## `leaflet.js` / `leaflet.css` (removed)
 
@@ -115,6 +121,24 @@ cp /tmp/package/dist/fonts/* Trinote/Resources/vendor/katex/fonts/
 KaTeX 0.18 prefixes its internal CSS classes; Trinote only styles `.katex`
 and `.katex-display`, which keep their names.
 
+## `rrule.min.js`
+
+rrule 2.8.1 (BSD, license at the top of the file), the version Trilium v0.109 uses. `RecurrenceRuleEngine` runs it in
+JavaScriptCore for calendar events whose rule Trinote doesn't read itself, such as the last Friday of a month.
+
+```bash
+Scripts/bump_vendor.sh rrule <VERSION>
+```
+
+## `force-graph.min.js`
+
+force-graph 1.52.1 (MIT, license at the top of the file), the version Trilium v0.109 uses. `note-map.html` lays out and draws
+note maps with it.
+
+```bash
+Scripts/bump_vendor.sh force-graph <VERSION>
+```
+
 ## `script-runtimes/`
 
 Interpreters for the Run button on code notes. `script-runner.html` runs each script in a fresh Web Worker, so
@@ -145,6 +169,18 @@ Scripts/bump_vendor.sh dayjs <VERSION>
 
 After an upgrade, run `ScriptRunnerTests` (they run Python, Lua and JavaScript in a real web view).
 
+## `code-view.js`, `code-themes.json`
+
+Colours code with CodeMirror's grammars and the themes Trilium offers, and draws
+the code blocks of the reading view. Built from `../code-view-build`:
+
+```sh
+cd Trinote/Resources/code-view-build && npm install && npm run build
+```
+
+The library versions in its `package.json` are the ones Trilium uses. After an
+upgrade, run `CodeBlockReadingTests` and `CodeSyntaxHighlighterTests`.
+
 ## `images/`
 
 Static images used by HTML viewers (placeholders, fallbacks).
@@ -171,5 +207,9 @@ READMEs.
   on iOS keeps the original URL (MindElixir `imageProxy` + `trinote-img://`)
 - A desktop-edited styled node renders on iOS
 - Tapping a node opens the style panel; X closes it; canvas tap dismisses it
-- Pinch/pan (including pinch+pan via `mindmap-gestures.js`), context menu,
-  arrow-link removal, and the save chip still work
+- Holding a node opens its menu; moving on with the finger down closes the menu
+  and drags the node, and dropping it opens nothing
+- Two fingers via `mindmap-gestures.js`: zoom and move at once, put the second
+  finger down while moving, lift one after zooming and go on moving; none of it
+  may make the map jump
+- Context menu, arrow-link removal, and the save chip still work

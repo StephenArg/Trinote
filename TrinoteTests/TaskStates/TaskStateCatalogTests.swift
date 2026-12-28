@@ -79,12 +79,12 @@ final class TaskStateCatalogTests: XCTestCase {
 
         let (valid, errors) = TaskStateCatalog.validate(states)
 
-        XCTAssertEqual(valid.map(\.name), ["none", "doing", "done"])
+        XCTAssertEqual(valid.map(\.name), ["none", "doing", "untitled", "done"], "a state without a title counts")
         XCTAssertEqual(errors.map(\.reason), [
-            .undefinedName, .invalidName, .duplicateName, .missingTitle, .missingIcon, .invalidSymbol, .duplicateSymbol,
+            .undefinedName, .invalidName, .duplicateName, .missingIcon, .invalidSymbol, .duplicateSymbol,
             .duplicateName,
         ])
-        XCTAssertEqual(errors.map(\.noteId), ["b", "c", "d", "e", "f", "g", "h", "i"])
+        XCTAssertEqual(errors.map(\.noteId), ["b", "c", "d", "f", "g", "h", "i"])
     }
 
     func testEditFormChecksAgainstEveryOtherState() {

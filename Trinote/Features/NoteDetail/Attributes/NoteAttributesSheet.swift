@@ -48,18 +48,43 @@ enum AttributeRoute: Hashable {
     case add(AttributeFormKind)
     case edit(AttributeItem)
     case inherited(AttributeItem)
-    /// The reminder form (Trilium sync 42+): a `#reminder` label by id, or a new one.
-    case reminder(attributeId: String?)
+    /// The reminder form (Trilium sync 42+).
+    case reminder(ReminderSource)
     /// The note's reminders, to choose one or add another.
     case reminders
+}
+
+/// The screen of a route, for every sheet that edits attributes or reminders.
+struct AttributeRouteDestination: View {
+    let route: AttributeRoute
+    let model: NoteAttributesModel
+
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
+        switch route {
+        case .add(let kind):
+            NoteAttributeForm(model: model, kind: kind, existing: nil)
+        case .edit(let attribute):
+            NoteAttributeForm(model: model, kind: AttributeFormKind(attribute), existing: attribute)
+        case .inherited(let attribute):
+            InheritedAttributeDetail(attribute: attribute, model: model)
+        case .reminder(let source):
+            ReminderForm(
+                model: model,
+                source: source,
+                options: NotificationOptions.cached(profileId: appState.activeProfile?.id ?? "")
+            )
+        case .reminders:
+            ReminderChooser(model: model)
+        }
+    }
 }
 
 /// Desktop's Owned and Inherited attributes tabs as a sheet: own attributes to add, edit, reorder and delete, and the
 /// ones the note inherits from parents and templates, read-only.
 struct NoteAttributesSheet: View {
     let viewModel: NoteDetailViewModel
-    /// Opens straight onto a new attribute of this kind (the iPad menu bar's Add Label / Add Relation).
-    var startAdding: AttributeFormKind? = nil
 
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
@@ -81,7 +106,7 @@ struct NoteAttributesSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: AttributeRoute.self) { route in
                 if let model {
-                    destination(route, model: model)
+                    AttributeRouteDestination(route: route, model: model)
                 }
             }
         }
@@ -89,9 +114,6 @@ struct NoteAttributesSheet: View {
             if model == nil {
                 let created = NoteAttributesModel(viewModel: viewModel, appState: appState)
                 model = created
-                if let startAdding, created.canEdit {
-                    path = [.add(startAdding)]
-                }
                 await created.loadTitles()
             }
         }
@@ -103,17 +125,7 @@ struct NoteAttributesSheet: View {
     @ViewBuilder
     private func list(_ model: NoteAttributesModel) -> some View {
         List {
-            if !model.canEdit {
-                Section {
-                    Label(
-                        model.isProtectedNoteLocked
-                            ? String(localized: "Unlock this protected note to change its attributes.", comment: "Attributes sheet: protected note locked")
-                            : String(localized: "Connect to your server to change attributes.", comment: "Attributes sheet offline"),
-                        systemImage: model.isProtectedNoteLocked ? "lock.fill" : "wifi.slash"
-                    )
-                    .foregroundStyle(.secondary)
-                }
-            }
+            AttributesReadOnlyNotice(model: model)
 
             Section {
                 if model.owned.isEmpty {
@@ -234,42 +246,19 @@ struct NoteAttributesSheet: View {
         }
     }
 
-    @ViewBuilder
-    private func destination(_ route: AttributeRoute, model: NoteAttributesModel) -> some View {
-        switch route {
-        case .add(let kind):
-            NoteAttributeForm(model: model, kind: kind, existing: nil)
-        case .edit(let attribute):
-            NoteAttributeForm(model: model, kind: AttributeFormKind(attribute), existing: attribute)
-        case .inherited(let attribute):
-            InheritedAttributeDetail(attribute: attribute, model: model)
-        case .reminder(let attributeId):
-            ReminderForm(
-                model: model,
-                attributeId: attributeId,
-                options: NotificationOptions.cached(profileId: appState.activeProfile?.id ?? "")
-            )
-        case .reminders:
-            ReminderChooser(model: model)
-        }
-    }
-
     /// The + menu's Notifications: a new reminder, the note's one reminder, or its list when it has several (or one
     /// the form can't read).
     private func reminderRoute(_ model: NoteAttributesModel) -> AttributeRoute {
-        let labels = model.owned.filter { $0.type == .label && $0.name == ReminderShorthand.labelName }
-        guard let first = labels.first else { return .reminder(attributeId: nil) }
-        if labels.count == 1, ReminderForm.opens(first) {
-            return .reminder(attributeId: first.attributeId)
-        }
-        return .reminders
+        let sources = model.reminderSources(isV0109: appState.serverIsV0109)
+        guard let first = sources.first else { return .reminder(.new(.reminder)) }
+        return sources.count == 1 && ReminderForm.opens(first, model: model) ? .reminder(first) : .reminders
     }
 
-    /// A `#reminder` the reminder form reads opens in it (on servers with reminders); any other attribute in the
-    /// attribute editor.
+    /// A `#reminder` or `#due` the reminder form reads opens in it (on servers with reminders); any other attribute in
+    /// the attribute editor.
     private func route(for attribute: AttributeItem) -> AttributeRoute {
-        appState.supportsNotifications && ReminderForm.opens(attribute)
-            ? .reminder(attributeId: attribute.attributeId)
+        appState.supportsNotifications && ReminderForm.opens(attribute, isV0109: appState.serverIsV0109)
+            ? .reminder(.label(attributeId: attribute.attributeId))
             : .edit(attribute)
     }
 
@@ -311,6 +300,25 @@ struct NoteAttributesSheet: View {
             )
         }
         return String(localized: "Trilium will remove it from this note.", comment: "Attributes: deleting an attribute")
+    }
+}
+
+/// Why the note's attributes and reminders can't be changed now.
+struct AttributesReadOnlyNotice: View {
+    let model: NoteAttributesModel
+
+    var body: some View {
+        if !model.canEdit {
+            Section {
+                Label(
+                    model.isProtectedNoteLocked
+                        ? String(localized: "Unlock this protected note to change its attributes.", comment: "Attributes sheet: protected note locked")
+                        : String(localized: "Connect to your server to change attributes.", comment: "Attributes sheet offline"),
+                    systemImage: model.isProtectedNoteLocked ? "lock.fill" : "wifi.slash"
+                )
+                .foregroundStyle(.secondary)
+            }
+        }
     }
 }
 

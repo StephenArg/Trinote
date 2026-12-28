@@ -76,33 +76,33 @@ enum NoteType: String, Codable, CaseIterable, Sendable {
 
     var displayName: String {
         switch self {
-        case .text: return "Text"
-        case .code: return "Code"
-        case .markdown: return "Markdown"
-        case .handwriting: return "Handwriting"
-        case .file: return "File"
-        case .image: return "Image"
-        case .search: return "Search"
-        case .book: return "Book"
-        case .collection: return "Collection"
-        case .noteMap: return "Note Map"
-        case .relationMap: return "Relation Map"
-        case .render: return "Render"
-        case .canvas: return "Canvas"
-        case .webView: return "Web View"
-        case .shortcut: return "Shortcut"
-        case .doc: return "Doc"
-        case .contentWidget: return "Content Widget"
-        case .launcher: return "Launcher"
-        case .mermaid: return "Mermaid"
-        case .geoMap: return "Geo Map"
-        case .mindMap: return "Mind Map"
-        case .spreadsheet: return "Spreadsheet"
-        case .llmChat: return "AI Chat"
-        case .calendar: return "Calendar"
-        case .kanban: return "Kanban Board"
-        case .presentation: return "Presentation"
-        case .unsupported: return "Unsupported"
+        case .text: return String(localized: "Text", comment: "Note type")
+        case .code: return String(localized: "Code", comment: "Note type")
+        case .markdown: return String(localized: "Markdown", comment: "Note type")
+        case .handwriting: return TriliumHandwriting.displayName
+        case .file: return String(localized: "File", comment: "Note type")
+        case .image: return String(localized: "Image", comment: "Note type")
+        case .search: return String(localized: "Search", comment: "Note type: a saved search")
+        case .book: return String(localized: "Book", comment: "Note type: a note that lists its sub-notes")
+        case .collection: return String(localized: "Collection", comment: "Note type")
+        case .noteMap: return String(localized: "Note Map", comment: "Note menu item and screen title: a picture of the notes around a note")
+        case .relationMap: return String(localized: "Relation Map", comment: "Note type")
+        case .render: return String(localized: "Render", comment: "Note type: shows what a script note draws")
+        case .canvas: return String(localized: "Canvas", comment: "Note type")
+        case .webView: return String(localized: "Web View", comment: "Note type")
+        case .shortcut: return String(localized: "Shortcut", comment: "Note type")
+        case .doc: return String(localized: "Doc", comment: "Note type: a help page of Trilium")
+        case .contentWidget: return String(localized: "Content Widget", comment: "Note type of Trilium itself")
+        case .launcher: return String(localized: "Launcher", comment: "Note type of Trilium itself: an entry of its launch bar")
+        case .mermaid: return String(localized: "Mermaid", comment: "Note type")
+        case .geoMap: return String(localized: "Geo Map", comment: "Note type")
+        case .mindMap: return String(localized: "Mind Map", comment: "Note type")
+        case .spreadsheet: return String(localized: "Spreadsheet", comment: "Note type")
+        case .llmChat: return String(localized: "AI Chat", comment: "Note type")
+        case .calendar: return String(localized: "Calendar", comment: "Note type")
+        case .kanban: return String(localized: "Kanban Board", comment: "Note type")
+        case .presentation: return String(localized: "Presentation", comment: "Note type")
+        case .unsupported: return String(localized: "Unsupported", comment: "Note type Trinote does not know")
         }
     }
 
@@ -174,7 +174,11 @@ enum NoteType: String, Codable, CaseIterable, Sendable {
     static let emptyCanvasNoteJSON = "{\"type\":\"excalidraw\",\"version\":2,\"elements\":[],\"files\":{},\"appState\":{}}"
 
     /// Minimal MindElixir JSON for an empty mind map note.
-    static let emptyMindMapJSON = "{\"nodeData\":{\"id\":\"root\",\"topic\":\"New Mind Map\",\"root\":true,\"children\":[]}}"
+    static let emptyMindMapJSON: String = {
+        let title = String(localized: "New Mind Map", comment: "Mind map: title of the first node of a new map")
+        let topic = (try? JSONEncoder().encode(title)).map { String(decoding: $0, as: UTF8.self) } ?? "\"\""
+        return "{\"nodeData\":{\"id\":\"root\",\"topic\":\(topic),\"root\":true,\"children\":[]}}"
+    }()
 
     /// Minimal Univer Sheets workbook JSON for an empty spreadsheet note.
     /// Wrapped in Trilium's `{ version, workbook }` envelope (matches
@@ -190,7 +194,7 @@ enum NoteType: String, Codable, CaseIterable, Sendable {
         case .handwriting: return TriliumHandwriting.mime
         case .file: return "application/octet-stream"
         case .canvas, .mindMap, .spreadsheet, .llmChat: return "application/json"
-        case .geoMap, .kanban, .presentation: return ""
+        case .geoMap, .kanban, .presentation, .noteMap: return ""
         default: return "text/html"
         }
     }

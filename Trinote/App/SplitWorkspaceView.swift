@@ -221,7 +221,7 @@ struct SplitWorkspaceView: View {
 
     /// ⌃Tab / ⌃⇧Tab, wrapping around like Trilium. Not while editing: the strip is hidden then.
     private func selectAdjacentTab(offset: Int) {
-        guard showNoteTabsBar, !workspace.isEditingNote else { return }
+        guard showNoteTabsBar, !workspace.editorHidesTabs else { return }
         let tabs = openTabs
         guard !tabs.isEmpty else { return }
         let current = tabs.firstIndex(where: { $0.id == activeOpenTabId }) ?? (offset > 0 ? -1 : tabs.count)
@@ -231,7 +231,7 @@ struct SplitWorkspaceView: View {
 
     /// ⌘W closes the tab on screen (or the note, when tabs are off).
     private func closeActiveTab() {
-        guard !workspace.isEditingNote else { return }
+        guard !workspace.editorHidesTabs else { return }
         guard showNoteTabsBar,
               let profileId = appState.activeProfile?.id,
               let tab = openTabs.first(where: { $0.id == activeOpenTabId })
@@ -251,7 +251,7 @@ struct SplitWorkspaceView: View {
     /// Tab row above the note, like Trilium's. Hidden while editing so a tab switch can't drop the edit.
     private var notePane: some View {
         VStack(spacing: 0) {
-            if showNoteTabsBar, !workspace.isEditingNote {
+            if showNoteTabsBar, !workspace.editorHidesTabs {
                 NoteTabsBar(
                     currentOpenTabId: activeOpenTabId.isEmpty ? nil : activeOpenTabId,
                     onSelect: selectOpenTab,
@@ -264,7 +264,7 @@ struct SplitWorkspaceView: View {
             }
             noteStack
         }
-        .animation(.easeInOut(duration: 0.2), value: workspace.isEditingNote)
+        .animation(.easeInOut(duration: 0.2), value: workspace.editorHidesTabs)
         .onAppear {
             activeOpenTabId = LastActiveOpenTabStore.get(profileId: appState.activeProfile?.id)
         }

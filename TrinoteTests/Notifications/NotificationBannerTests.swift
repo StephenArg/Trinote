@@ -60,6 +60,8 @@ final class NotificationBannerTests: XCTestCase {
         XCTAssertFalse(rang(reminderCard, [("a", start, "20261216T2138", 0)]), "another occurrence")
         XCTAssertFalse(rang(reminderCard, [("b", start, "20261209T2138", 0)]))
         XCTAssertFalse(rang(card(), [("a", start, "20261209T2138", 0)]), "a card without a reminder tag")
+        let named = NotificationAlertCenter.LocalReminder(noteId: "a", keys: [], occurrenceTag: "20261209T2138", date: raised, cardIds: [reminderCard.id])
+        XCTAssertTrue(NotificationAlertCenter.reminderAlreadyRang(reminderCard, rung: [named]), "the id the server gave")
         var withoutNote = reminderCard
         withoutNote.noteId = nil
         XCTAssertFalse(rang(withoutNote, [("a", start, "20261209T2138", 0)]))
@@ -299,6 +301,24 @@ final class NotificationBannerTests: XCTestCase {
         trip.notifyBefore = "start"
         XCTAssertEqual(ReminderScheduler.body(for: trip, occurrence: tripDay, hasEndNotification: true),
                        "Starts on \(ReminderScheduler.localText(minutes(2027, 3, 10), hasTime: false)).")
+    }
+
+    func testADueDateLeadsWithItsDate() {
+        var task = ReminderInfo(noteId: "a", definition: "due:a", startDate: "2026-12-25")
+        task.reminderClass = "due"
+        let occurrence = ReminderOccurrenceInfo(date: "2026-12-25", time: nil, notifyDate: "2026-12-25", notifyTime: "09:00", isDismissed: false)
+        let date = ReminderScheduler.localText(ReminderIdentity.localMinutes(date: "2026-12-25", time: nil)!, hasTime: false)
+        XCTAssertEqual(ReminderScheduler.body(for: task, occurrence: occurrence, hasEndNotification: false), "Due on \(date).")
+        task.description = "Bring the papers"
+        XCTAssertEqual(ReminderScheduler.body(for: task, occurrence: occurrence, hasEndNotification: false), "Due on \(date).\nBring the papers")
+    }
+
+    func testDueDateCardsAreReminderCards() {
+        var due = card()
+        due.handler = "trilium:reminders:due"
+        XCTAssertTrue(due.isReminderCard)
+        due.handler = "trilium:reminders-other"
+        XCTAssertFalse(due.isReminderCard)
     }
 
     func testWritesWallClockTimesInTheDevicesLanguage() {

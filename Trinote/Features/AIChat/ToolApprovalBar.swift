@@ -19,8 +19,8 @@ struct ToolApprovalBar: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(String(localized: "Allow this tool call?", comment: "AI chat: a tool call waits for the user's approval"))
                         .font(.subheadline.weight(.semibold))
-                    Text(call.toolName)
-                        .font(.footnote.monospaced())
+                    Text(AIToolNames.title(for: call.toolName))
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
@@ -62,7 +62,7 @@ struct ToolApprovalBar: View {
         String(
             format: String(localized: "Always allow %@ for this chat", comment: "AI chat: let a tool run without asking for the rest of the chat; %@ is the tool's name"),
             locale: .current,
-            call.toolName
+            AIToolNames.title(for: call.toolName)
         )
     }
 }

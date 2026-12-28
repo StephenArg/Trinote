@@ -10,6 +10,7 @@ final class MainTabViewTabContentTests: XCTestCase {
     private let key = MainTabPreferences.shownTabsKey
     private var savedTabs: String?
     private var window: UIWindow?
+    private var appState: AppState?
 
     override func setUp() async throws {
         try await super.setUp()
@@ -19,6 +20,7 @@ final class MainTabViewTabContentTests: XCTestCase {
     override func tearDown() async throws {
         window?.isHidden = true
         window = nil
+        appState = nil
         if let savedTabs {
             UserDefaults.standard.set(savedTabs, forKey: key)
         } else {
@@ -34,6 +36,7 @@ final class MainTabViewTabContentTests: XCTestCase {
         }
         try XCTSkipUnless(PersistenceManager.isInitialized, "the test host hasn't created the shared store")
         let appState = AppState()
+        self.appState = appState
         appState.activeProfile = ServerProfile(id: "tab-content-test-server", name: "Test", baseURL: "https://example.invalid")
         appState.isAuthenticated = true
         appState.isLoading = false
@@ -95,5 +98,51 @@ final class MainTabViewTabContentTests: XCTestCase {
         let tabs = try currentTabBar()
         try await assertTabHasContent("Search", in: tabs)
         try await assertTabHasContent("Recents", in: tabs)
+    }
+
+    // MARK: The More screen
+
+    /// Settings opened from iPhone's More list, as a finger does it.
+    private func openSettingsUnderMore(_ bar: UITabBarController) async throws {
+        bar.selectedViewController = bar.moreNavigationController
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let list = try XCTUnwrap(bar.moreNavigationController.viewControllers.first?.view as? UITableView)
+        list.delegate?.tableView?(list, didSelectRowAt: IndexPath(row: 0, section: 0))
+        try await Task.sleep(nanoseconds: 800_000_000)
+    }
+
+    private func tabsOnScreen(_ bar: UITabBarController) -> [String] {
+        bar.tabs.filter { $0.viewController?.viewIfLoaded?.window != nil }.map(\.title)
+    }
+
+    /// A link, a widget or a reminder opens its note on the Notes tab. With Settings open under More the selection still
+    /// said Notes, so nothing seemed to happen.
+    func testANoteOpenedFromOutsideComesForwardOverSettingsUnderMore() async throws {
+        UserDefaults.standard.set("notes,recents,search,addNote,settings,favorites", forKey: key)
+        let bar = try await showTabBar()
+        try await openSettingsUnderMore(bar)
+        XCTAssertEqual(tabsOnScreen(bar), ["Settings"])
+
+        appState?.pendingExternalOpen = .note(NoteNavItem(noteId: "tabContentTestNote", title: "Linked"))
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        XCTAssertEqual(tabsOnScreen(bar), ["Notes"])
+        XCTAssertEqual(bar.selectedTab?.title, "Notes")
+    }
+
+    /// Tapping Notes takes the tree back, unless the tap is what brought Notes on screen (from More, where the selection
+    /// didn't change either).
+    func testOnlyATapOnTheShowingNotesTabCountsAsASecondTap() {
+        let presence = NotesTabPresence()
+        let tab = UUID(), rebuilt = UUID()
+        XCTAssertFalse(presence.wasShowing)
+        presence.appeared(tab)
+        XCTAssertFalse(presence.wasShowing, "it came on screen with this tap")
+        presence.appeared(tab, at: .now - .seconds(2))
+        XCTAssertTrue(presence.wasShowing)
+        presence.appeared(rebuilt, at: .now - .seconds(1))
+        presence.disappeared(tab)
+        XCTAssertTrue(presence.wasShowing, "the old tab view going away doesn't hide the new one")
+        presence.disappeared(rebuilt)
+        XCTAssertFalse(presence.wasShowing)
     }
 }

@@ -334,7 +334,7 @@ final class TreeViewModel {
         }
 
         guard client != nil else {
-            if rootChildren.isEmpty { error = "Not connected" }
+            if rootChildren.isEmpty { error = String(localized: "Not connected", comment: "Notes list without a server connection") }
             return
         }
 
@@ -352,7 +352,7 @@ final class TreeViewModel {
     /// Loads root children from the server, updates the in-memory tree, and persists to SwiftData.
     private func loadFreshTreeFromServer() async {
         guard let client else {
-            if rootChildren.isEmpty { error = "Not connected" }
+            if rootChildren.isEmpty { error = String(localized: "Not connected", comment: "Notes list without a server connection") }
             return
         }
 
@@ -405,7 +405,7 @@ final class TreeViewModel {
             }
 
             if let profileId = serverProfileId {
-                try? persistence.recordSyncError(domain: "tree", error: apiError.localizedDescription ?? "Unknown", serverProfileId: profileId)
+                try? persistence.recordSyncError(domain: "tree", error: apiError.localizedDescription ?? String(localized: "Unknown error", comment: "AI chat: an error without a message"), serverProfileId: profileId)
             }
         }
     }
@@ -1161,7 +1161,7 @@ final class TreeViewModel {
         }
 
         if currentId == "root" {
-            crumbs.insert(BreadcrumbItem(noteId: "root", title: "Root", branchId: nil), at: 0)
+            crumbs.insert(BreadcrumbItem(noteId: "root", title: String(localized: "Root", comment: "The top note of the notes tree"), branchId: nil), at: 0)
         }
 
         return crumbs

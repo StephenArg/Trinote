@@ -123,7 +123,7 @@ final class UniverEditorSmokeTests: XCTestCase {
     }
 
     /// Opens the real page in the app's window and waits for Univer to start.
-    private func openPage() async throws {
+    private func openPage(language: String = "en") async throws {
         recorder = Recorder()
         let window = try XCTUnwrap(
             UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).first,
@@ -145,6 +145,7 @@ final class UniverEditorSmokeTests: XCTestCase {
               });
             })();
             """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        controller.addUserScript(PageTexts.languageScript(language))
         let configuration = WKWebViewConfiguration()
         configuration.userContentController = controller
         web = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 700), configuration: configuration)
@@ -169,12 +170,23 @@ final class UniverEditorSmokeTests: XCTestCase {
         }
     }
 
-    private func checkWorkbook() async throws {
+    /// Opens a workbook the moment the page says it's ready, as the app does, and waits until its sheet is drawn. Now and
+    /// then Univer never got that far: the sheet stayed blank and no formula was calculated.
+    private func openWorkbook(_ json: String) async throws {
+        _ = try await call("await window.univerBridge.loadWorkbook(json); return 1", ["json": json])
+        try await until("the sheet to be drawn", seconds: 10) {
+            try await self.call("""
+                return !!window.univerAPI.getActiveWorkbook()
+                  && window.univerAPI.getCurrentLifecycleStage() >= window.univerAPI.Enum.LifecycleStages.Rendered
+                """) as? Bool == true
+        }
+    }
 
+    private func checkWorkbook() async throws {
         let workbook = #"""
         {"version":1,"workbook":{"id":"wb1","name":"Test","appVersion":"0.25.1","locale":"enUS","styles":{"s1":{"bl":1}},"sheetOrder":["sheet1"],"sheets":{"sheet1":{"id":"sheet1","name":"First","rowCount":20,"columnCount":10,"mergeData":[{"startRow":3,"endRow":3,"startColumn":0,"endColumn":1}],"cellData":{"0":{"0":{"v":"Hello","s":"s1"},"1":{"v":3,"f":"=1+2"}},"1":{"0":{"v":42}}}}}}}
         """#
-        _ = try await call("await window.univerBridge.loadWorkbook(json); return 1", ["json": workbook])
+        try await openWorkbook(workbook)
 
         var saved: [String: Any] = [:]
         try await until("the workbook to open") {
@@ -247,8 +259,18 @@ final class UniverEditorSmokeTests: XCTestCase {
         try await until("the report held back until the finger lifted", seconds: 5) {
             recorder.cells.last.map { $0.contains(#""address":"A2""#) } == true
         }
-        XCTAssertTrue(recorder.cells.last?.contains(#""fromTap":true"#) == true, "a lifted finger counts as a tap: \(recorder.cells.last ?? "")")
+        XCTAssertTrue(recorder.cells.last?.contains(#""fromTap":false"#) == true, "that finger wasn't on the sheet: \(recorder.cells.last ?? "")")
         XCTAssertFalse(selected.fromTap == true, "Trinote's own selecting isn't a tap")
+
+        // Only a quick tap on the sheet itself counts as one, which opens the keyboard. A long press opens Univer's menu.
+        try await press(milliseconds: 60)
+        try await until("the tapped cell to be reported", seconds: 5) {
+            recorder.cells.last.map { !$0.contains(#""address":"A2""#) } == true
+        }
+        XCTAssertTrue(recorder.cells.last?.contains(#""fromTap":true"#) == true, "a tap on a cell: \(recorder.cells.last ?? "")")
+        try await press(milliseconds: 450)
+        let held = try await call("return window.univerBridge.activeCell()") as? String ?? ""
+        XCTAssertTrue(held.contains(#""fromTap":false"#), "a long press isn't a tap: \(held)")
 
         _ = try await call("""
             window.univerBridge.setCellInput('sheet1', 6, 0, '12');
@@ -310,6 +332,73 @@ final class UniverEditorSmokeTests: XCTestCase {
         XCTAssertEqual(restored, "12", "one undo brings the whole selection back")
     }
 
+    /// A finger down and up again on a cell in the middle of the sheet.
+    private func press(milliseconds: Int) async throws {
+        let target = try await call("""
+            const x = 200, y = 330;
+            const target = document.elementFromPoint(x, y);
+            const fire = (type, buttons) => target.dispatchEvent(new PointerEvent(type, {
+              pointerId: 9, pointerType: 'touch', isPrimary: true, clientX: x, clientY: y,
+              button: 0, buttons, bubbles: true, cancelable: true, composed: true
+            }));
+            fire('pointerdown', 1);
+            await new Promise((resolve) => setTimeout(resolve, held));
+            fire('pointerup', 0);
+            return target.tagName
+            """, ["held": milliseconds]) as? String
+        XCTAssertEqual(target, "CANVAS", "the finger has to land on the sheet")
+    }
+
+    // MARK: Univer in the app's language
+
+    func testShowsUniversOwnTranslationsAndStillReadsNumbersTheEnglishWay() async throws {
+        for _ in 0..<3 {
+            do {
+                try await openPage(language: "de")
+                try await checkGermanTexts()
+                return
+            } catch is PageProcessEnded {
+                continue
+            }
+        }
+        throw XCTSkip("The simulator's web process ended on every try, so the page couldn't be checked.")
+    }
+
+    private func checkGermanTexts() async throws {
+        let workbook = #"{"version":1,"workbook":{"sheetOrder":["sheet1"],"sheets":{"sheet1":{"id":"sheet1","name":"First","rowCount":40,"columnCount":12,"cellData":{}}}}}"#
+        try await openWorkbook(workbook)
+        let texts = try await call("""
+            const texts = window.univerAPI.getLocales();
+            const sum = texts['engine-formula'].functionList.SUM;
+            return [document.documentElement.lang, texts.ui.ribbon.insert, sum.abstract.slice(0, 18)].join('|')
+            """) as? String
+        XCTAssertEqual(texts, "de|Einfügen|Die FUNKTION SUMME")
+
+        // The cell bar writes numbers with a point whatever the app's language, so the page has to read them that way.
+        _ = try await call("""
+            window.univerBridge.setCellInput('sheet1', 0, 0, '1.5');
+            window.univerBridge.setCellInput('sheet1', 1, 0, '1,234.5');
+            window.univerBridge.setCellInput('sheet1', 2, 0, '=A1*2');
+            return 1
+            """)
+        let text = try await call("return window.univerBridge.getWorkbook()") as? String ?? "{}"
+        let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        let sheets = try XCTUnwrap((saved["workbook"] as? [String: Any])?["sheets"] as? [String: Any])
+        let cells = try XCTUnwrap((sheets["sheet1"] as? [String: Any])?["cellData"] as? [String: Any])
+        let values = ["0", "1", "2"].map { ((cells[$0] as? [String: Any])?["0"] as? [String: Any])?["v"] as? Double }
+        XCTAssertEqual(values, [1.5, 1234.5, 3])
+        XCTAssertEqual(recorder.logs.filter { $0.hasPrefix("ERROR") }, [], "the page logged errors")
+    }
+
+    /// Every language Univer is translated into has its file, so no reader falls back to English by a wrong name.
+    func testEveryTranslationFileIsBundled() throws {
+        let page = try String(contentsOf: XCTUnwrap(Bundle.main.url(forResource: "univer-editor", withExtension: "html")), encoding: .utf8)
+        for (language, file) in ["ar": "ar-SA", "de": "de-DE", "es": "es-ES", "fr": "fr-FR", "it": "it-IT", "pl": "pl-PL", "ru": "ru-RU", "zh-Hans": "zh-CN", "zh-Hant": "zh-TW"] {
+            XCTAssertTrue(page.contains("\(language.contains("-") ? "'\(language)'" : language): '\(file)'"), "\(language) isn't in the page")
+            XCTAssertNotNil(Bundle.main.url(forResource: "texts-\(file)", withExtension: "js", subdirectory: "univer-editor-assets"), "no file for \(language)")
+        }
+    }
+
     // MARK: Dragging a selection's corners
 
     func testDraggingASelectionsCornersResizesAndFillsIt() async throws {
@@ -366,10 +455,7 @@ final class UniverEditorSmokeTests: XCTestCase {
     private func openPageAndDragCorners() async throws {
         try await openPage()
         let workbook = #"{"version":1,"workbook":{"sheetOrder":["sheet1"],"sheets":{"sheet1":{"id":"sheet1","name":"First","rowCount":40,"columnCount":12,"cellData":{"1":{"1":{"v":1}},"2":{"1":{"v":2}}}}}}}"#
-        _ = try await call("await window.univerBridge.loadWorkbook(json); return 1", ["json": workbook])
-        try await until("the workbook to open") {
-            try await self.call("return !!window.univerAPI.getActiveWorkbook()") as? Bool == true
-        }
+        try await openWorkbook(workbook)
 
         // B2:B3, then the bottom-right handle dragged two columns right and three rows down.
         _ = try await call("window.univerAPI.getActiveWorkbook().getActiveSheet().getRange(1, 1, 2, 1).activate(); return 1")

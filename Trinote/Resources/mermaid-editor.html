@@ -82,11 +82,16 @@
 </head>
 <body>
 <div id="container">
-    <div id="loading">Rendering diagram…</div>
+    <div id="loading"></div>
     <div id="diagram"></div>
 </div>
 <div id="error"></div>
 
+<script>
+// The app's texts for this page (PageTexts.swift), or the English text itself.
+function trinoteText(text) { return (window.trinotePageTexts && window.trinotePageTexts[text]) || text; }
+document.getElementById('loading').textContent = trinoteText('Rendering diagram…');
+</script>
 <script src="vendor/mermaid.min.js"></script>
 <script>
 const isDark = window.matchMedia('(prefers-color-scheme: dark)').matches;

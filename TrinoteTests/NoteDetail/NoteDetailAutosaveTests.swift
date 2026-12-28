@@ -38,6 +38,157 @@ final class NoteDetailAutosaveTests: XCTestCase {
         return rows.first { $0.noteId == noteId }.map { String(decoding: $0.body, as: UTF8.self) }
     }
 
+    // MARK: Another version arriving while the note is open
+
+    private static let firstDate = "2026-01-01 10:00:00.000Z"
+    private static let laterDate = "2026-01-01 11:00:00.000Z"
+
+    /// Puts a version of the note on the device, as a sync does.
+    private func store(_ body: String, date: String?, type: NoteType = .code) throws {
+        let store = PersistenceManager.shared
+        if (try store.fetchCachedNote(id: noteId, serverProfileId: profileId)) == nil {
+            let mime = type == .text ? "text/html" : "text/plain"
+            try store.cacheNote(from: TestFixtures.noteResponse(id: noteId, type: type.rawValue, mime: mime), serverProfileId: profileId)
+        }
+        try store.cacheNoteContent(noteId, content: Data(body.utf8), serverProfileId: profileId, utcDateModified: date)
+    }
+
+    private func openStoredNote(_ body: String, type: NoteType = .code) async throws -> NoteDetailViewModel {
+        let vm = try await makeViewModel(type: type, body: "")
+        try store(body, date: Self.firstDate, type: type)
+        vm.showCachedNote()
+        XCTAssertEqual(vm.contentString, body)
+        return vm
+    }
+
+    private func queuedRow() -> PendingNoteBodyUpload? {
+        try? PersistenceManager.shared.fetchPendingNoteBodyUploads(serverProfileId: profileId).first { $0.noteId == noteId }
+    }
+
+    private func cachedNote() -> CachedNote? {
+        try? PersistenceManager.shared.fetchCachedNote(id: noteId, serverProfileId: profileId)
+    }
+
+    func testAnEditIsQueuedWithTheVersionItWasWrittenOn() async throws {
+        let vm = try await openStoredNote("one")
+        vm.startEditing()
+        XCTAssertTrue(vm.autosaveEditedBody("one two"))
+        XCTAssertEqual(queuedRow()?.baseUtcDateModified, Self.firstDate)
+        XCTAssertEqual(queuedRow()?.baseBlobId, TriliumBlobId.of(Data("one".utf8)))
+        XCTAssertEqual(cachedNote()?.utcDateModified, Self.firstDate)
+    }
+
+    /// A sync stored what another device saved while this editor was open. Saving here must not pass for an edit of
+    /// that version, which the upload would replace without a word.
+    func testAnEditOfAnOlderVersionIsQueuedAgainstThatOne() async throws {
+        let vm = try await openStoredNote("one")
+        vm.startEditing()
+        try store("from another device", date: Self.laterDate)
+
+        XCTAssertTrue(vm.autosaveEditedBody("one two"))
+        XCTAssertEqual(queuedRow()?.baseUtcDateModified, Self.firstDate)
+        XCTAssertEqual(queuedRow()?.baseBlobId, TriliumBlobId.of(Data("one".utf8)))
+        XCTAssertEqual(cachedNote()?.utcDateModified, Self.firstDate, "the note is read from the server again later")
+    }
+
+    /// Uploads of this editor's own saves move the note's date; they aren't another version.
+    func testTheEditorsOwnUploadsAreNoOtherVersion() async throws {
+        let vm = try await openStoredNote("one")
+        vm.startEditing()
+        XCTAssertTrue(vm.autosaveEditedBody("one two"))
+        // The upload went through.
+        try PersistenceManager.shared.deletePendingNoteBodyUpload(noteId: noteId, serverProfileId: profileId)
+        try store("one two", date: Self.laterDate)
+
+        XCTAssertFalse(vm.hasOutsideChangeForEditor)
+        XCTAssertTrue(vm.autosaveEditedBody("one two three"))
+        XCTAssertEqual(queuedRow()?.baseUtcDateModified, Self.laterDate)
+        XCTAssertEqual(queuedRow()?.baseBlobId, TriliumBlobId.of(Data("one two".utf8)))
+    }
+
+    func testTriliumTidyingANoteIsNoOtherVersion() async throws {
+        let vm = try await openStoredNote(#"<p>a</p><img src="https://example.com/a.png">"#, type: .text)
+        vm.startEditing()
+        try store(#"<p>a</p><img src="api/attachments/abcDEF123456/image/a.png">"#, date: Self.laterDate, type: .text)
+        XCTAssertTrue(vm.autosaveEditedBody(#"<p>ab</p><img src="https://example.com/a.png">"#))
+        XCTAssertEqual(queuedRow()?.baseUtcDateModified, Self.laterDate)
+    }
+
+    func testEditingBeginsWithTheVersionOnTheDevice() async throws {
+        let vm = try await openStoredNote("one")
+        try store("from another device", date: Self.laterDate)
+        vm.startEditing()
+        XCTAssertEqual(vm.editableContent, "from another device")
+        XCTAssertTrue(vm.autosaveEditedBody("from another device, and here"))
+        XCTAssertEqual(queuedRow()?.baseUtcDateModified, Self.laterDate)
+    }
+
+    func testAnUntouchedEditorTakesOverANewerVersion() async throws {
+        let vm = try await openStoredNote("one")
+        vm.startEditing()
+        XCTAssertFalse(vm.hasOutsideChangeForEditor)
+        try store("from another device", date: Self.laterDate)
+        XCTAssertTrue(vm.hasOutsideChangeForEditor)
+
+        let revision = vm.editorIdentity.revision
+        await vm.takeOutsideChangeIntoEditor()
+        XCTAssertEqual(vm.editorIdentity.revision, revision + 1)
+        XCTAssertTrue(vm.isEditing)
+        XCTAssertEqual(vm.editableContent, "from another device")
+        XCTAssertEqual(vm.contentString, "from another device")
+        XCTAssertFalse(vm.autosaveEditedBody("from another device"), "nothing was typed")
+        XCTAssertNil(queuedRow())
+    }
+
+    func testAnEditorWithUnsavedTextKeepsIt() async throws {
+        let vm = try await openStoredNote("one")
+        vm.startEditing()
+        vm.noteEditedBody("one two")
+        try store("from another device", date: Self.laterDate)
+        XCTAssertFalse(vm.hasOutsideChangeForEditor)
+        let revision = vm.editorIdentity.revision
+        await vm.takeOutsideChangeIntoEditor()
+        XCTAssertEqual(vm.editorIdentity.revision, revision)
+    }
+
+    /// Cancel puts back the note from before editing; after another version came in, that's the other version.
+    func testCancelAfterTakingANewerVersionKeepsThatVersion() async throws {
+        let vm = try await openStoredNote("one")
+        vm.startEditing()
+        try store("from another device", date: Self.laterDate)
+        await vm.takeOutsideChangeIntoEditor()
+        XCTAssertTrue(vm.autosaveEditedBody("from another device!"))
+        vm.cancelEditing()
+        XCTAssertEqual(queuedBody(), "from another device")
+    }
+
+    func testABodyThatIsntLoadedIsntKnown() async throws {
+        let vm = try await makeViewModel(type: .code, body: "")
+        vm.contentString = nil
+        XCTAssertFalse(vm.isBodyKnown, "saving from an editor opened now would empty the note")
+        try PersistenceManager.shared.cacheNote(from: TestFixtures.noteResponse(id: noteId, type: "code"), serverProfileId: profileId)
+        XCTAssertFalse(vm.isBodyKnown)
+        try store("one", date: Self.firstDate)
+        vm.showCachedNote()
+        XCTAssertTrue(vm.isBodyKnown)
+    }
+
+    func testOnlyADraftOfTheCurrentVersionFollowsTheNote() async throws {
+        let vm = try await openStoredNote("one")
+        try PersistenceManager.shared.saveDraft(noteId: noteId, content: "one, typed", serverProfileId: profileId)
+        vm.showCachedNote()
+        XCTAssertTrue(vm.hasDraft)
+        XCTAssertTrue(vm.draftFollowsSavedNote)
+
+        try await Task.sleep(nanoseconds: 20_000_000)
+        try store("from another device", date: Self.laterDate)
+        vm.showCachedNote()
+        XCTAssertTrue(vm.hasDraft)
+        XCTAssertFalse(vm.draftFollowsSavedNote, "written on the version before")
+    }
+
+    // MARK: Saving
+
     /// The note's edit button opens the handwriting editor for a handwriting note, never its JSON as code; saving
     /// from that editor queues the note's new JSON like any other body.
     func testAHandwritingNoteOpensItsOwnEditorAndSavesThroughTheQueue() async throws {
@@ -274,6 +425,63 @@ final class NoteDetailAutosaveTests: XCTestCase {
         vm.persistEditingDraftIfNeeded()
 
         XCTAssertNil(try PersistenceManager.shared.loadDraft(noteId: noteId, serverProfileId: profileId))
+    }
+
+    // MARK: Notes that open in the editor
+
+    /// An empty canvas opens as an empty drawing, which isn't the stored body. Looking at it is no edit.
+    func testAnEmptyDrawingNobodyTouchedLeavesNoDraft() async throws {
+        let vm = try await openStoredNote("", type: .canvas)
+        vm.startEditing()
+        XCTAssertNotEqual(vm.editableContent, "")
+        vm.persistEditingDraftIfNeeded()
+        XCTAssertNil(try PersistenceManager.shared.loadDraft(noteId: noteId, serverProfileId: profileId))
+        vm.closeEditorKeepingDraft()
+        XCTAssertFalse(vm.hasDraft)
+        XCTAssertNil(queuedBody())
+    }
+
+    /// The editor opens on the first frame, before the note has loaded: the draft waiting for it has to be known then.
+    func testAWaitingDraftIsKnownBeforeTheEditorOpens() async throws {
+        let vm = try await makeViewModel(type: .code, body: "")
+        try store("one", date: Self.firstDate)
+        try PersistenceManager.shared.saveDraft(noteId: noteId, content: "one two", serverProfileId: profileId)
+        vm.showCachedNoteForEditor()
+        XCTAssertTrue(vm.hasDraft)
+        XCTAssertTrue(vm.draftFollowsSavedNote)
+        vm.startEditing()
+        XCTAssertEqual(vm.editableContent, "one two")
+    }
+
+    /// Nobody was asked about a draft the note opened with, so leaving saves it as it is.
+    func testLeavingSavesADraftTheNoteOpenedWith() async throws {
+        let vm = try await makeViewModel(type: .code, body: "")
+        try store("one", date: Self.firstDate)
+        try PersistenceManager.shared.saveDraft(noteId: noteId, content: "one two", serverProfileId: profileId)
+        vm.showCachedNoteForEditor()
+        vm.startEditing()
+        vm.autosaveLatestKnownContent()
+        XCTAssertNil(queuedBody(), "Autosave leaves an unchanged draft alone")
+        vm.autosaveLatestKnownContent(userRequested: true)
+        XCTAssertEqual(queuedBody(), "one two")
+    }
+
+    /// The reading view explains content of another type before an editor starts over from an empty drawing.
+    func testContentOfAnotherTypeIsNotForTheEditor() async throws {
+        let mindMap = try await openStoredNote("<p>Was a text note</p>", type: .mindMap)
+        XCTAssertFalse(mindMap.isBodyForEditor)
+        try store("", date: Self.laterDate, type: .mindMap)
+        mindMap.showCachedNote()
+        XCTAssertTrue(mindMap.isBodyForEditor)
+    }
+
+    /// A change the page reports before its first serialization shows its content is in.
+    func testAnEditShowsTheEditorsContentIsUp() async throws {
+        let vm = try await openStoredNote("<p>one</p>", type: .text)
+        vm.startEditing()
+        XCTAssertFalse(vm.isEditorContentUp)
+        vm.receiveEditorUpdate("<p>one two</p>")
+        XCTAssertTrue(vm.isEditorContentUp)
     }
 
     func testTypedChangesStillMakeADraft() async throws {

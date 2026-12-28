@@ -314,12 +314,7 @@ final class ShareViewController: UIViewController {
                     continuation.resume(returning: nil)
                     return
                 }
-                let suggested = provider.suggestedName
-                let filename: String = {
-                    if let suggested, !suggested.isEmpty { return suggested }
-                    let last = url.lastPathComponent
-                    return last.isEmpty ? "shared-file" : last
-                }()
+                let filename = SharedImportTitle.fileName(suggested: provider.suggestedName, loadedFrom: url)
                 let uti = UTType(filenameExtension: (filename as NSString).pathExtension)?.identifier
                     ?? typeIdentifier
                 let mime = Self.mimeType(filename: filename, uti: uti)

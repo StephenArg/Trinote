@@ -134,7 +134,7 @@ struct NoteTypePickerSheet: View {
                             title: view.title,
                             iconClass: view.iconClass,
                             fallback: view.noteType,
-                            captions: view.isShownInApp ? [] : [notShownCaption],
+                            captions: [],
                             isCurrent: view == currentView
                         )
                     }

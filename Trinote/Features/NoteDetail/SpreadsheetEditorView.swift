@@ -119,6 +119,7 @@ struct SpreadsheetEditorView: UIViewRepresentable {
             })();
             """, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         contentController.addUserScript(themeScript)
+        contentController.addUserScript(PageTexts.languageScript)
 
         let config = WKWebViewConfiguration()
         config.userContentController = contentController
@@ -375,7 +376,7 @@ struct SpreadsheetEditorView: UIViewRepresentable {
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
             if navigationAction.navigationType == .linkActivated {
                 if let url = navigationAction.request.url {
-                    await UIApplication.shared.open(url)
+                    ExternalLink.open(url)
                 }
                 return .cancel
             }

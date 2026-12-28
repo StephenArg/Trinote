@@ -88,6 +88,29 @@ final class ShareImportCoordinator {
         pendingKind.map(SharedImportImporter.noteTypeChoices(for:)) ?? [.text]
     }
 
+    /// Whether the create sheet offers to import the shared file, so that its contents become notes.
+    var canImportContents: Bool {
+        sharedFileKind != .other && appState?.isOnline == true
+    }
+
+    /// Whether importing is the first choice: the file holds notes, and is of no use as it is.
+    var prefersImportingContents: Bool { canImportContents && sharedFileKind == .notes }
+
+    /// The shared file's name, with an extension that tells what it is.
+    var pendingFileName: String? {
+        guard let payload = pendingPackage?.payload, payload.kind == .file else { return nil }
+        return SharedImportImporter.fileName(for: payload)
+    }
+
+    var serverInfo: AppInfoResponse? { appState?.serverAppInfo }
+
+    private var sharedFileKind: NoteImportFileKind {
+        pendingFileName.map { NoteImportFileKind.of(fileName: $0, serverInfo: serverInfo) } ?? .other
+    }
+
+    /// How far the import of the shared file has got.
+    private(set) var importProgress: NoteImporter.Progress?
+
     /// The choice the create sheet starts on: what this kind of share became last time.
     var preferredNoteType: NoteType {
         pendingKind.map { SharedImportNoteTypePreference.preferred(for: $0) } ?? .text
@@ -318,6 +341,41 @@ final class ShareImportCoordinator {
             phase = .failed(error.localizedDescription)
             bumpActivation()
         }
+    }
+
+    /// Imports the shared file under the selected parent through the server, as Trilium's own import does, and opens
+    /// what it made. Call `beginCreateNote()` first.
+    func importContents(options: NoteImportOptions) async {
+        guard phase == .importing, let appState, let parentNoteId = selectedParentNoteId,
+              let data = pendingPackage?.binaryData, let name = pendingFileName
+        else {
+            phase = .failed(SharedImportImporter.ImportError.missingFileData.localizedDescription)
+            bumpActivation()
+            return
+        }
+        importProgress = .preparing
+        defer { importProgress = nil }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        do {
+            try await Task.detached(priority: .userInitiated) { try data.write(to: file) }.value
+            let importer = NoteImporter(appState: appState)
+            let noteId = try await importer.importFile(file, name: name, into: parentNoteId, options: options) { [weak self] in
+                self?.importProgress = $0
+            }
+            let note = await importer.fetchImportedNote(noteId)
+            SharedImportStore.clear()
+            pendingPackage = nil
+            selectedParentNoteId = nil
+            suggestedNoteTitle = ""
+            pendingOpenNote = note.map {
+                PendingOpenSharedNote(noteId: $0.noteId, title: $0.title, startInEditMode: false)
+            }
+            phase = .idle
+        } catch {
+            phase = .failed(NoteImporter.message(for: error))
+        }
+        bumpActivation()
     }
 
     func dismissFailure() {

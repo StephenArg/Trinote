@@ -67,6 +67,19 @@ final class EditorBlockPreservationTests: XCTestCase {
         return try XCTUnwrap(result as? String)
     }
 
+    /// Undo right after a note opened mustn't take the note away, nor put the version before a refresh back.
+    func testLoadingANoteIsNothingToUndo() async throws {
+        let canUndo = "editorBridge.setContent(html); return editor.can().undo();"
+        let first = try await call(canUndo, ["html": "<p>First version</p>"]) as? Bool
+        XCTAssertEqual(first, false)
+        let second = try await call(canUndo, ["html": "<p>Second version</p>"]) as? Bool
+        XCTAssertEqual(second, false)
+
+        _ = try await typeThenRead()
+        let undone = try await call("editor.commands.undo(); editor.commands.undo(); return editorBridge.getContent();") as? String
+        XCTAssertEqual(undone, "<p>Second version</p>")
+    }
+
     /// Types into the note's first paragraph, then reads the body back.
     private func typeThenRead() async throws -> String {
         let result = try await call("editor.commands.insertContentAt(1, 'typed '); return editorBridge.getContent();")
@@ -190,7 +203,7 @@ final class EditorBlockPreservationTests: XCTestCase {
 
     func testRemovingTabsRemovesTheirTitlesAndTextAndNothingElse() async throws {
         _ = try await roundTrip("<p>before</p>" + twoTabs + "<p>after</p>")
-        let out = try await runCommands(#"document.querySelector('button[aria-label="Remove tabs and their text"]').click();"#)
+        let out = try await runCommands(#"document.querySelector('button[aria-label="Remove Tabs and Their Text"]').click();"#)
         XCTAssertEqual(out, "<p>before</p><p>after</p>")
     }
 
@@ -327,8 +340,49 @@ final class EditorBlockPreservationTests: XCTestCase {
     func testToDoWithTwoParagraphsKeepsBoth() async throws {
         let stored = #"<ul class="todo-list"><li><label class="todo-list__label todo-list__label_without-description"><input type="checkbox" disabled="disabled" checked="checked"></label><p>one</p><p>two</p></li></ul>"#
         let out = try await roundTrip(stored)
-        XCTAssertTrue(out.contains("<p>one</p><p>two</p>"), out)
-        XCTAssertTrue(out.contains("checked"), out)
+        // As CKEditor writes it: the first plain paragraph is the label's text, the others follow the label.
+        XCTAssertTrue(out.contains(#"<span class="todo-list__label__description">one</span></label><p>two</p></li>"#), out)
+        XCTAssertTrue(out.contains(#"checked="checked""#), out)
+        let again = try await roundTrip(out)
+        XCTAssertEqual(again, out)
+    }
+
+    private static let box = #"<input type="checkbox" disabled="disabled">"#
+
+    func testToDoKeepsEveryBlockAfterItsText() async throws {
+        let item = #"<li><label class="todo-list__label">"# + Self.box + #"<span class="todo-list__label__description">run <strong>this</strong></span></label><pre><code class="language-text-x-sh">make</code></pre><p>then wait</p><ul class="todo-list"><li><label class="todo-list__label">"# + Self.box + #"<span class="todo-list__label__description">sub</span></label><p>its second line</p></li></ul></li>"#
+        try await assertSurvives(#"<ul class="todo-list">"# + item + "</ul>")
+    }
+
+    func testToDoThatStartsWithCodeGainsNoEmptyLine() async throws {
+        try await assertSurvives(#"<ul class="todo-list"><li><label class="todo-list__label todo-list__label_without-description">"# + Self.box + #"</label><pre><code class="language-text-plain">a = 1</code></pre></li></ul>"#)
+        try await assertSurvives(#"<ul class="todo-list"><li><label class="todo-list__label">"# + Self.box + #"<span class="todo-list__label__description"></span></label><pre><code class="language-text-plain">a = 1</code></pre></li></ul>"#)
+    }
+
+    func testASubItemsTickIsNotReadAsItsParents() async throws {
+        let out = try await roundTrip(#"<ul class="todo-list"><li><label class="todo-list__label">"# + Self.box + #"<span class="todo-list__label__description">open</span></label><ul class="todo-list"><li><label class="todo-list__label"><input type="checkbox" checked="checked" disabled="disabled"><span class="todo-list__label__description">done</span></label></li></ul></li></ul>"#)
+        XCTAssertEqual(out.components(separatedBy: #"checked="checked""#).count, 2, out)
+        let state = try await call("const s = []; editor.state.doc.descendants(n => { if (n.type.name === 'taskItem') s.push(!!n.attrs.checked); }); return s;") as? [Bool]
+        XCTAssertEqual(state, [false, true])
+    }
+
+    func testListItemThatStartsWithCodeOrAHeadingGainsNoEmptyLine() async throws {
+        try await assertSurvives(#"<ul><li><pre><code class="language-text-plain">a = 1</code></pre></li></ul>"#)
+        let out = try await roundTrip("<ol><li><h3>Title</h3><p>text</p></li></ol>")
+        XCTAssertTrue(out.contains("<li><h3>Title</h3><p>text</p></li>"), out)
+    }
+
+    func testEnterInAListItemsCodeAddsALineAndInItsTextANewItem() async throws {
+        _ = try await roundTrip(#"<ul><li><pre><code>ab</code></pre></li></ul>"#)
+        let press = "editor.commands.setTextSelection(4); editor.commands.keyboardShortcut('Enter'); return editorBridge.getContent();"
+        let codeResult = try await call(press)
+        let code = try XCTUnwrap(codeResult as? String)
+        XCTAssertTrue(code.contains("a\nb</code>"), code)
+        XCTAssertEqual(code.components(separatedBy: "<li>").count, 2, code)
+        _ = try await roundTrip("<ul><li>ab</li></ul>")
+        let textResult = try await call(press)
+        let text = try XCTUnwrap(textResult as? String)
+        XCTAssertEqual(text.components(separatedBy: "<li>").count, 3, text)
     }
 
     func testPlainToDoKeepsItsUsualForm() async throws {
@@ -348,6 +402,33 @@ final class EditorBlockPreservationTests: XCTestCase {
         XCTAssertTrue(out.contains(#"data-editable="true""#), out)
         XCTAssertTrue(out.contains("language-mermaid"), out)
         XCTAssertFalse(out.contains("data-trinote-"), out)
+    }
+
+    func testNoteLinksAndIconsInCodeStayUntilItsTextChanges() async throws {
+        let block = ##"<pre data-code-line-numbers="true"><code class="language-text-x-python">x = 1 # see <a class="reference-link" href="#root/abc/def">Other</a> <span class="bx bx-star"></span>&lt;b&gt;</code></pre>"##
+        try await assertSurvives(block)
+        let out = try await runCommands("let at = 0; editor.state.doc.descendants((n, p) => { if (n.type.name === 'codeBlock') at = p; }); editor.commands.insertContentAt(at + 1, 'y');")
+        XCTAssertTrue(out.contains("yx = 1 # see Other"), out)
+        XCTAssertTrue(out.contains(#"data-code-line-numbers="true""#), out)
+    }
+
+    func testLineBreaksInCodeStayLines() async throws {
+        let out = try await roundTrip("<pre><code>one<br>two</code></pre>")
+        XCTAssertTrue(out.contains("one\ntwo</code>"), out)
+    }
+
+    func testEveryLinkKeepsItsAddress() async throws {
+        for href in ["obsidian://open?vault=a", "zotero://select/items/1", "file:///Users/a/b.txt", "trilium://notes/abc", "things:///show?id=1", "smb://nas/share", "#root/abc", "/custom/page", "javascript:alert(1)"] {
+            try await assertSurvives(#"<p>see <a href="\#(href)">link</a> here</p>"#)
+        }
+        // An address that runs code is kept, but isn't live in the editor's own page.
+        let live = try await call("return Array.from(document.querySelectorAll('.tiptap a')).map(a => a.getAttribute('href'));") as? [String]
+        XCTAssertEqual(live, ["#"])
+    }
+
+    func testOnlyTriliumsSchemesBecomeNewLinks() async throws {
+        let answers = try await call("return ['https://a.b', 'obsidian://x', 'trilium://notes/abc', '#root/a', '/x', 'java\\nscript:alert(1)', 'things:///x'].map(trinoteCanMakeLink);") as? [Bool]
+        XCTAssertEqual(answers, [true, true, true, true, true, false, false])
     }
 
     func testChangingACodeBlocksTextKeepsItsAttributes() async throws {

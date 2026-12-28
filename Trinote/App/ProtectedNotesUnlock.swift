@@ -104,6 +104,9 @@ extension AppState {
             try await client.enterProtectedSession(password: password)
             serverProtectedSessionOpen = true
             Log.auth.info("Protected notes: unlocked the server again with the password from this unlock")
+        } catch ProtectedSessionRefusal.tooManyTries {
+            // Wrong passwords typed somewhere else, not this one: tried again at the next chance.
+            return
         } catch {
             let apiError = APIError.from(error)
             if apiError.isNetworkError { return }

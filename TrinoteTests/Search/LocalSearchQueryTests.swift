@@ -67,6 +67,15 @@ final class LocalSearchQueryTests: XCTestCase {
         XCTAssertTrue(ordered.hasUnsupportedOperators)
     }
 
+    func testDateFunctionsAreLeftOutWithTheirDates() {
+        for function in ["note.isEditedOn(TODAY)", "note.hasReminderFor(2027-03-16 22:00 -> 02:00)", "note.parents.isDueOn( TODAY-6 → TODAY )", "~author.isEditedOn(TODAY)"] {
+            let query = LocalSearchQuery("soup \(function) bread")
+            XCTAssertEqual(query.terms, ["soup", "bread"], function)
+            XCTAssertTrue(query.hasUnsupportedOperators, function)
+        }
+        XCTAssertEqual(LocalSearchQuery("soup not(note.isDueOn(TODAY))").terms, ["soup"])
+    }
+
     func testEmptyQuery() {
         XCTAssertTrue(LocalSearchQuery("   ").isEmpty)
         XCTAssertTrue(LocalSearchQuery("\"\"").isEmpty)

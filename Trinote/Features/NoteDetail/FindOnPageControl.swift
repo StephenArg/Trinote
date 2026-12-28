@@ -42,6 +42,9 @@ final class FindOnPageControl {
     /// Bumped each time the read-only web view finishes loading a document, so the iPad table of contents
     /// re-reads its headings.
     private(set) var loadedHTMLDocumentCount = 0
+    /// Whether the page shows headings, read again with every document it loads (so after each save or update of the
+    /// note): the note's ⋯ menu has Table of Contents only then.
+    private(set) var hasHeadings = false
     /// Waiting for the read-only page to finish loading.
     private var pendingJump: NoteJumpTarget?
 
@@ -112,6 +115,7 @@ final class FindOnPageControl {
         codePlainText = plainText
         codeBaseAttributedText = baseAttributedText
         htmlWebView = nil
+        hasHeadings = false
         if changed, !query.isEmpty {
             keepActiveMatchForNextSearch()
             applyCodeQuery()
@@ -127,6 +131,7 @@ final class FindOnPageControl {
             tv.attributedText = codeBaseAttributedText
         }
         htmlWebView = nil
+        hasHeadings = false
         codeTextView = nil
         codePlainText = ""
         codeBaseAttributedText = NSAttributedString()
@@ -142,6 +147,7 @@ final class FindOnPageControl {
     /// reloads when fresher content arrives, and that shouldn't send the reader back to match 1).
     func reapplyHTMLSearchIfNeeded() {
         loadedHTMLDocumentCount += 1
+        readHeadings { _ in }
         runPendingJump()
         guard htmlWebView != nil, !query.isEmpty else { return }
         keepActiveMatchForNextSearch()
@@ -394,6 +400,7 @@ final class FindOnPageControl {
     /// Headings of the read-only HTML note in document order, as rendered (includes expanded included notes).
     func readHeadings(completion: @escaping ([NoteHeading]) -> Void) {
         guard let wv = htmlWebView else {
+            hasHeadings = false
             completion([])
             return
         }
@@ -414,7 +421,10 @@ final class FindOnPageControl {
                 else { return nil }
                 return NoteHeading(index: index, level: level, text: text)
             }
-            Task { @MainActor in completion(headings) }
+            Task { @MainActor in
+                self.hasHeadings = !headings.isEmpty
+                completion(headings)
+            }
         }
     }
 

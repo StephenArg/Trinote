@@ -266,9 +266,18 @@ struct IncludeNoteResolver {
             serverProfileId: profileId,
             sourceNoteId: ownerNoteId
         )
-        guard data != nil else { return nil }
+        guard let data else { return nil }
         let src = TriliumImageScheme.url(routeType: "attachments", entityId: attachmentId)
-        return "<img class=\"trinote-include__img\" src=\"\(src)\" alt=\"\" />"
+        return Self.imageTag(src: src, data: data)
+    }
+
+    /// The `<img>` of a picture in a card. The card darkens a drawing in a dark theme, but not one that darkens itself.
+    static func imageTag(src: String, data: Data?) -> String {
+        var classes = "trinote-include__img"
+        if let data, data.detectImageMIME() == "image/svg+xml", SVGDarkMode.followsColorScheme(data) {
+            classes += SVGDarkMode.staysLight(data) ? " trinote-svg-own-dark trinote-svg-light" : " trinote-svg-own-dark"
+        }
+        return "<img class=\"\(classes)\" src=\"\(src)\" alt=\"\" />"
     }
 
     // MARK: - Previews
@@ -379,7 +388,7 @@ struct IncludeNoteResolver {
             case .unavailable: return .unavailable
             case .data(let data):
                 let src = String(decoding: data, as: UTF8.self)
-                let langClass = mimeToLanguageClass(item.mime)
+                let langClass = "language-" + CodeNoteLanguage.codeBlockLanguage(forMime: item.mime)
                 return .html(kind: "code", html: "<div class=\"trinote-include__inner trinote-include__inner--code\"><pre><code class=\"\(langClass)\">\(Self.escapeHTML(src))</code></pre></div>")
             }
         case .mermaid:
@@ -423,6 +432,12 @@ struct IncludeNoteResolver {
                let url = URL(string: src), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
                 let caption = Self.escapeHTML(url.host ?? src)
                 return .html(kind: "webView", html: "<div class=\"no-preview\"><span class=\"tn-icon bx bx-globe-alt\"></span><a class=\"no-preview-caption\" href=\"\(Self.escapeHTML(src))\">\(caption)</a></div>")
+            }
+            return .noPreview
+        case .unsupported where item.isPluginNote:
+            if let title = TriliumNotePicture.attachmentTitle(serverType: item.serverTypeName, mime: item.mime),
+               let imgTag = await notePicturePreviewTag(noteId: nid, title: title) {
+                return .html(kind: "plugin", html: "<div class=\"trinote-include__inner trinote-include__inner--image\">\(imgTag)</div>")
             }
             return .noPreview
         case .geoMap, .relationMap, .render, .shortcut, .launcher, .doc, .contentWidget, .search, .calendar, .spreadsheet, .kanban, .presentation, .llmChat, .unsupported:
@@ -600,7 +615,7 @@ struct IncludeNoteResolver {
     private func imagePreviewTag(noteId: String) async -> String? {
         guard let data = await loadRawBody(noteId: noteId), !data.isEmpty, data.isPlausibleInlineImagePayload else { return nil }
         let src = TriliumImageScheme.url(routeType: "images", entityId: noteId)
-        return "<img class=\"trinote-include__img\" src=\"\(src)\" alt=\"\" />"
+        return Self.imageTag(src: src, data: data)
     }
 
     /// Canvas read-only view prefers `canvas-export.svg`; same for include previews.
@@ -616,7 +631,7 @@ struct IncludeNoteResolver {
         let clientForLoad: (any TriliumClientProtocol)? = isOnline ? client : nil
         let parentNoteIds = (try? persistence.fetchCachedNote(id: noteId, serverProfileId: profileId))?.parentNoteIds ?? []
         // Seed the cache so the scheme handler has bytes as soon as the card paints.
-        _ = await TriliumInlineImageCaching.loadImageData(
+        let data = await TriliumInlineImageCaching.loadImageData(
             routeType: "attachments",
             entityId: attachmentId,
             client: clientForLoad,
@@ -626,7 +641,7 @@ struct IncludeNoteResolver {
             parentNoteIds: parentNoteIds
         )
         let src = TriliumImageScheme.url(routeType: "attachments", entityId: attachmentId)
-        return "<img class=\"trinote-include__img\" src=\"\(src)\" alt=\"\" />"
+        return Self.imageTag(src: src, data: data)
     }
 
     /// When online, ensure SwiftData has metadata and body for a referenced note (mirrors read-only `load` + `loadContent` cache fill).
@@ -750,18 +765,6 @@ struct IncludeNoteResolver {
 
     private static func extractAttribute(from tag: String, name: String) -> String? {
         ContentEmbedMarkup.attribute(name, in: tag)
-    }
-
-    private func mimeToLanguageClass(_ mime: String) -> String {
-        let m = mime.lowercased()
-        if m.contains("swift") { return "language-swift" }
-        if m.contains("javascript") || m == "text/js" { return "language-javascript" }
-        if m.contains("json") { return "language-json" }
-        if m.contains("python") { return "language-python" }
-        if m.contains("html") { return "language-html" }
-        if m.contains("css") { return "language-css" }
-        if m.contains("sql") { return "language-sql" }
-        return "language-plaintext"
     }
 
     nonisolated static func escapeHTML(_ s: String) -> String {

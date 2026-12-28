@@ -31,8 +31,8 @@ enum LandscapeTyping {
     }
 }
 
-/// The round Hide Keyboard button the Code and Markdown editors show while typing sideways (the text editor has
-/// one at the end of its toolbar).
+/// The round Hide Keyboard button of the Markdown editor, shown while typing sideways and in an editor that stands in
+/// for the reading view (the text editor has one at the end of its toolbar, code notes on their keyboard bar).
 struct HideKeyboardButton: View {
     let action: () -> Void
 

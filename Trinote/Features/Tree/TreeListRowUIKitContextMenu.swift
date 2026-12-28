@@ -35,6 +35,16 @@ struct TreeListRowContextMenuModel {
     /// Protect/Unprotect Subtree (as in the note ⋯ menu); nil hides it (root, system notes, notes not uploaded yet).
     var subtreeProtection: SubtreeProtectionMenuState? = nil
     var onChangeSubtreeProtection: () -> Void = {}
+    /// Trilium's Set reminder…; nil hides it (servers without reminders, system notes). Needs the server.
+    var onSetReminder: (() -> Void)? = nil
+    var canSetReminder = true
+    /// Archive/Unarchive; nil hides it (root, system notes, notes not uploaded yet). Needs the server.
+    var onSetArchived: ((Bool) -> Void)? = nil
+    var canSetArchived = true
+    /// Export…; nil hides it (a note without anything to export).
+    var onExport: (() -> Void)? = nil
+    /// Import into Note…; nil hides it (a note that can't have sub-notes of its own).
+    var onImport: (() -> Void)? = nil
 }
 
 /// The tree menu's Protect/Unprotect Subtree item.
@@ -170,7 +180,9 @@ struct TreeListRowUIKitContextMenu<Content: View>: UIViewRepresentable {
             }
             sections.append(UIMenu(title: "", options: .displayInline, children: [newNote]))
 
-            guard !model.isRootRow else { return sections }
+            guard !model.isRootRow else {
+                return sections + [UIMenu(title: "", options: .displayInline, children: [exportElement(), importElement()].compactMap { $0 })]
+            }
 
             if model.isHoistedTopRow {
                 return sections + hoistedTopRowSections()
@@ -204,11 +216,12 @@ struct TreeListRowUIKitContextMenu<Content: View>: UIViewRepresentable {
                 sections.append(UIMenu(title: "", options: .displayInline, children: duplicateMove))
             }
 
-            if let protection = subtreeProtectionMenuElement() {
-                sections.append(UIMenu(title: "", options: .displayInline, children: [protection]))
+            let noteActions = [reminderElement(), archiveElement(), subtreeProtectionMenuElement()].compactMap { $0 }
+            if !noteActions.isEmpty {
+                sections.append(UIMenu(title: "", options: .displayInline, children: noteActions))
             }
 
-            let share = shareMenuElements()
+            let share = [copyLinkElement(), exportElement(), importElement()].compactMap { $0 } + shareMenuElements()
             if !share.isEmpty {
                 sections.append(UIMenu(title: "", options: .displayInline, children: share))
             }
@@ -239,6 +252,29 @@ struct TreeListRowUIKitContextMenu<Content: View>: UIViewRepresentable {
             return sections
         }
 
+        private func reminderElement() -> UIMenuElement? {
+            guard let onSetReminder = model.onSetReminder else { return nil }
+            return UIAction(
+                title: String(localized: "Set Reminder…", comment: "Note menu: add or change the note's reminders (Trilium's wording)"),
+                image: UIImage(systemName: "alarm"),
+                attributes: model.canSetReminder ? [] : .disabled
+            ) { _ in
+                DispatchQueue.main.async { onSetReminder() }
+            }
+        }
+
+        private func archiveElement() -> UIMenuElement? {
+            guard let onSetArchived = model.onSetArchived else { return nil }
+            let isArchived = model.note.hasOwnArchivedLabel
+            return UIAction(
+                title: NoteArchiving.menuTitle(isArchived: isArchived),
+                image: UIImage(systemName: NoteArchiving.menuSystemImage(isArchived: isArchived)),
+                attributes: model.canSetArchived ? [] : .disabled
+            ) { _ in
+                DispatchQueue.main.async { onSetArchived(!isArchived) }
+            }
+        }
+
         /// Protect/Unprotect Subtree, or its disabled offline row.
         private func subtreeProtectionMenuElement() -> UIMenuElement? {
             switch model.subtreeProtection {
@@ -263,13 +299,36 @@ struct TreeListRowUIKitContextMenu<Content: View>: UIViewRepresentable {
             }
         }
 
+        private func exportElement() -> UIMenuElement? {
+            guard let onExport = model.onExport else { return nil }
+            return UIAction(title: NoteExportFormat.menuTitle, image: UIImage(systemName: NoteExportFormat.menuSystemImage)) { _ in
+                DispatchQueue.main.async { onExport() }
+            }
+        }
+
+        private func importElement() -> UIMenuElement? {
+            guard let onImport = model.onImport else { return nil }
+            return UIAction(title: NoteImportRequest.menuTitle, image: UIImage(systemName: NoteImportRequest.menuSystemImage)) { _ in
+                DispatchQueue.main.async { onImport() }
+            }
+        }
+
+        /// Copy Link to Note: a `trilium://` link, which Trinote and Trilium's desktop app open.
+        private func copyLinkElement() -> UIMenuElement? {
+            guard let link = TriliumAppLink.link(toNote: model.note.noteId) else { return nil }
+            return UIAction(title: TriliumAppLink.copyTitle, image: UIImage(systemName: "link")) { _ in
+                UIPasteboard.general.string = link
+            }
+        }
+
         /// The hoisted note's own row: protection, sharing, favorites and Show All Notes.
         private func hoistedTopRowSections() -> [UIMenuElement] {
             var sections: [UIMenuElement] = []
-            if let protection = subtreeProtectionMenuElement() {
-                sections.append(UIMenu(title: "", options: .displayInline, children: [protection]))
+            let noteActions = [reminderElement(), archiveElement(), subtreeProtectionMenuElement()].compactMap { $0 }
+            if !noteActions.isEmpty {
+                sections.append(UIMenu(title: "", options: .displayInline, children: noteActions))
             }
-            let share = shareMenuElements()
+            let share = [copyLinkElement(), exportElement(), importElement()].compactMap { $0 } + shareMenuElements()
             if !share.isEmpty {
                 sections.append(UIMenu(title: "", options: .displayInline, children: share))
             }

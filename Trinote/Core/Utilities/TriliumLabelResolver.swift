@@ -13,6 +13,7 @@ final class TriliumLabelResolver {
     private let context: (String) -> NoteContext?
     private let builtinTemplateLabel: (_ templateNoteId: String, _ name: String) -> String?
     private var memo: [String: String?] = [:]
+    private var attributesMemo: [String: [AttributeItem]] = [:]
 
     /// - Parameters:
     ///   - context: a note's own attributes and parents, or `nil` when the note is not known locally.
@@ -34,6 +35,33 @@ final class TriliumLabelResolver {
     func isTruthy(_ name: String, noteId: String) -> Bool {
         guard let value = value(of: name, noteId: noteId) else { return false }
         return value != "false"
+    }
+
+    /// Every attribute that reaches a note, in the order Trilium reads them, each once: for names with several values,
+    /// or relations.
+    func attributes(noteId: String) -> [AttributeItem] {
+        var seen = Set<String>()
+        return collect(noteId, inheritableOnly: false, path: []).filter { seen.insert($0.attributeId).inserted }
+    }
+
+    private func collect(_ noteId: String, inheritableOnly: Bool, path: Set<String>) -> [AttributeItem] {
+        guard !path.contains(noteId) else { return [] }
+        let key = "\(noteId)|\(inheritableOnly)"
+        if let known = attributesMemo[key] { return known }
+        guard let note = context(noteId) else { return [] }
+        let path = path.union([noteId])
+        let ordered = note.attributes.sorted { $0.position < $1.position }
+        var result = inheritableOnly ? ordered.filter(\.isInheritable) : ordered
+        if noteId != "root" && noteId != "_hidden" {
+            for parentId in note.parentNoteIds { result += collect(parentId, inheritableOnly: true, path: path) }
+        }
+        for relation in ordered where relation.type == .relation
+            && (relation.name == "template" || relation.name == "inherit")
+            && relation.value != noteId {
+            result += collect(relation.value, inheritableOnly: inheritableOnly, path: path)
+        }
+        attributesMemo[key] = result
+        return result
     }
 
     private func resolve(_ name: String, noteId: String, inheritableOnly: Bool, path: Set<String>) -> String? {
@@ -117,6 +145,7 @@ enum TriliumBuiltinTemplateLabels {
         case "_template_board": return "board"
         case "_template_presentation": return "presentation"
         case "_template_geo_map": return "geoMap"
+        case "_template_tasks": return "tasks"
         default: return nil
         }
     }

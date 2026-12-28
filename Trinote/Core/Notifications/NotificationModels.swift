@@ -48,7 +48,8 @@ struct TriliumNotificationItem: Codable, Identifiable, Equatable, Sendable {
     var isUnread: Bool { state != "read" }
     var isPersistent: Bool { type == "persistent" }
     var isStandard: Bool { !isPersistent }
-    var isReminderCard: Bool { handler == TriliumNotificationConstants.reminderHandler }
+    /// A card with Snooze and Dismiss: of a reminder, or of the due date of a task (`trilium:reminders:due`).
+    var isReminderCard: Bool { TriliumNotificationConstants.isReminderHandler(handler) }
     var raisedDate: Date? { TriliumNotificationConstants.parseDate(raisedAt) }
 }
 
@@ -90,6 +91,16 @@ struct TriliumTransientNotification: Codable, Identifiable, Equatable, Sendable 
     /// 0–1, or negative while how far it has got isn't known.
     var progress: Double?
     var progressLabel: String?
+    var actions: [TriliumNotificationAction]?
+    var handler: String?
+
+    /// The notice of a new Trilium release, with the version its Skip action names.
+    var isSoftwareUpdate: Bool { handler == TriliumNotificationConstants.softwareUpdateHandler }
+    var skippableVersion: String? {
+        guard isSoftwareUpdate else { return nil }
+        let prefix = TriliumNotificationConstants.skipUpdateActionPrefix
+        return actions?.first { $0.id.hasPrefix(prefix) }.map { String($0.id.dropFirst(prefix.count)) }?.nilIfEmpty
+    }
 }
 
 /// `GET /api/notifications[?after=]`: one page of the list, newest first.
@@ -126,11 +137,27 @@ struct TriliumNotificationDismissResult: Decodable, Sendable {
 /// `GET /api/reminders/notification/:id`: what Snooze offers first and whether Dismiss asks for a new date.
 struct ReminderPromptInfo: Codable, Equatable, Sendable {
     let snooze: String
+    /// The reminder wants a new date with its Dismiss, and doesn't repeat.
     let asksForReschedule: Bool
     let isEntryDate: Bool
+    /// `reminder`, or `due` for the due date of a task (Trilium v0.109+).
+    var reminderClass: String?
+    /// The start of the reminder, `YYYY-MM-DD` or `YYYY-MM-DD HH:mm`, wall clock in the reminder time zone. Absent
+    /// while the server lacks the reminder.
+    var start: String?
+    /// Its end as a shorthand writes it: `YYYY-MM-DD`, `HH:mm` or both.
+    var end: String?
+    /// Only in the prompt of one generation of the card, and only while that card takes a state of its task.
+    var mark: ReminderMarkInfo?
+
+    private enum CodingKeys: String, CodingKey {
+        case snooze, asksForReschedule, isEntryDate, start, end, mark
+        case reminderClass = "class"
+    }
 }
 
-/// Names the reminder that a dismissal moved on, for `POST /api/reminders/reschedule`.
+/// Names the reminder that a dismissal moved on, for `POST /api/reminders/reschedule` (Trilium's main branch before
+/// the release of v0.109, which takes the new date in the Dismiss itself).
 struct ReminderReference: Codable, Equatable, Sendable {
     let id: String
     let raisedAt: String
@@ -138,13 +165,10 @@ struct ReminderReference: Codable, Equatable, Sendable {
     let revision: String
 }
 
-/// `POST /api/reminders/dismiss`: `{}`, or the date it asks to move the reminder from.
+/// `POST /api/reminders/dismiss` before the release of v0.109: `{}`, or the reminder to move.
 struct ReminderDismissResponse: Codable, Equatable, Sendable {
     struct Reschedule: Codable, Equatable, Sendable {
         let reference: ReminderReference
-        /// `YYYY-MM-DD` or `YYYY-MM-DD HH:mm`, wall clock in the reminder time zone.
-        let start: String
-        let isEntryDate: Bool
     }
 
     let reschedule: Reschedule?
@@ -167,8 +191,10 @@ struct ReminderOccurrenceInfo: Codable, Equatable, Sendable {
 struct ReminderInfo: Codable, Equatable, Sendable {
     let noteId: String
     /// `reminder:<noteId>` for the longhand, `reminder:<noteId>@<value>` for a shorthand label with that value. Both
-    /// notifications of a reminder have the same one.
+    /// notifications of a reminder have the same one. A due date's starts with `due:` instead.
     let definition: String
+    /// `due` for the due date of a task (Trilium v0.109+); absent for every other reminder.
+    var reminderClass: String?
     /// `start` or `end`: the notification this result is about. Absent from servers before Trilium PR #13101, whose
     /// reminders notify about the start only.
     var notifyBefore: String?
@@ -188,7 +214,16 @@ struct ReminderInfo: Codable, Equatable, Sendable {
     var priority: String?
     var snoozeMinutes: Int?
     var askForReschedule: Bool?
+    /// The note is a task that is done or cancelled, so nothing rings until it is reopened.
+    var isSuppressed: Bool?
     var occurrence: ReminderOccurrenceInfo?
+
+    private enum CodingKeys: String, CodingKey {
+        case noteId, definition, notifyBefore, startDate, startTime, endDate, endTime, recurrence, description
+        case notifyBeforeStartMinutes, notifyBeforeEndMinutes, priority, snoozeMinutes, askForReschedule
+        case isSuppressed, occurrence
+        case reminderClass = "class"
+    }
 
     init(noteId: String, definition: String, notifyBefore: String? = nil, startDate: String) {
         self.noteId = noteId
@@ -198,6 +233,7 @@ struct ReminderInfo: Codable, Equatable, Sendable {
     }
 
     var isAboutEnd: Bool { notifyBefore == "end" }
+    var isDueDate: Bool { reminderClass == TriliumNotificationConstants.dueReminderClass }
 
     /// The lead time of this result's own notification, in minutes.
     var leadMinutes: Int {
@@ -243,12 +279,98 @@ enum ReminderLeadMinutes: Codable, Equatable, Sendable {
     }
 }
 
+// MARK: - The list of reminders (Trilium v0.109+)
+
+/// `POST /api/reminders/list`. Every field is optional.
+struct ReminderListRequest: Encodable, Equatable, Sendable {
+    var statuses: [String]?
+    var search: String?
+    var ancestorNoteId: String?
+    var ignoreHoistedNote: Bool?
+    var direction: String?
+    var cursor: Cursor?
+    var anchor: String?
+    var limit: Int?
+
+    struct Cursor: Codable, Equatable, Sendable {
+        let time: String
+        let id: String
+    }
+}
+
+/// One notification of a reminder in the list, about the start or the end of its event.
+struct ReminderListEntry: Codable, Equatable, Hashable, Identifiable, Sendable {
+    /// The id of its cards (`trilium:reminders:…`), or `off:` and its definition.
+    let id: String
+    let noteId: String
+    /// `upcoming`, `overdue`, `dismissed` or `off`.
+    let status: String
+    /// When the notification comes or came, UTC.
+    let time: String
+    /// `YYYY-MM-DD` or `YYYY-MM-DDTHH:mm`, wall clock in the reminder time zone.
+    let occurrence: String
+    var snoozedUntil: String?
+    /// The card that waits (`overdue` only), for the answer routes.
+    var card: TriliumNotificationRef?
+    var attributeId: String?
+    var group: String?
+    /// Whether the reminder notifies about both the start and the end, each with an entry of its own.
+    var hasBothNotifications: Bool?
+    let reminder: ReminderInfo
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+        hasher.combine(time)
+    }
+}
+
+/// `POST /api/reminders/status`: what the reminder icon of a note in the tree shows.
+struct ReminderNoteStatus: Codable, Equatable, Sendable {
+    /// `due` for the due date of a task; absent for every other reminder.
+    var reminderClass: String?
+    /// `scheduled`, `due`, `snoozed` or `dismissed`.
+    let status: String
+    /// When the notification is due, UTC.
+    let time: String
+    /// When its snooze ends, UTC.
+    var until: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case status, time, until
+        case reminderClass = "class"
+    }
+}
+
+/// A reminder label that reaches a note, as this device saw it just before it asked the server to delete the reminder.
+struct ReminderSeenLabel: Encodable, Equatable, Sendable {
+    let attributeId: String
+    let name: String
+    let value: String
+    let isInheritable: Bool
+}
+
+struct ReminderListPage: Decodable, Equatable, Sendable {
+    let entries: [ReminderListEntry]
+    let hasMore: Bool
+    let anchor: String
+    /// Entries in each status, whatever `statuses` asked for.
+    let counts: [String: Int]
+    let revision: String
+    var zone: String?
+    var isCategoryOff: Bool?
+}
+
 // MARK: - Errors
 
 /// A notification or reminder route refused, with Trilium's `{ "code": … }`.
 struct TriliumNotificationAPIError: LocalizedError, Equatable, Sendable {
     let code: String
     let statusCode: Int
+
+    /// The card changed since it was read: the list is out of date.
+    var isStale: Bool { code == "stale" || code == "stale-revision" }
+    /// Another date may be accepted.
+    var isAboutDate: Bool { code == "date-passed" || code == "date-unwritable" }
 
     var errorDescription: String? {
         switch code {
@@ -282,15 +404,31 @@ struct TriliumNotificationAPIError: LocalizedError, Equatable, Sendable {
 }
 
 enum TriliumNotificationConstants {
-    /// The handler (and producer) of reminder cards, whose actions are Snooze and Dismiss.
+    /// The handler (and producer) of reminder cards, whose actions are Snooze and Dismiss. Another class of
+    /// reminders adds its name: `trilium:reminders:due` for the due dates of tasks.
     static let reminderHandler = "trilium:reminders"
+    static let dueReminderClass = "due"
+
+    static func isReminderHandler(_ handler: String?) -> Bool {
+        handler == reminderHandler || handler?.hasPrefix(reminderHandler + ":") == true
+    }
+
     static let reminderProducer = "trilium:reminders"
     /// A page of `GET /api/notifications`.
     static let pageSize = 200
     /// The most refs one state or dismiss request takes; the web client sends at most 200 at a time.
     static let refsPerRequest = 200
-    /// The categories, in Trilium's order.
-    static let categories = ["general", "reminder", "security", "softwareUpdate"]
+    /// The categories, in Trilium's order. v0.109 has no category for software updates: its notice of a new release
+    /// is a transient notification instead.
+    static func categories(isV0109: Bool) -> [String] {
+        ["general", "reminder", "security"] + (isV0109 ? [] : ["softwareUpdate"])
+    }
+
+    /// The handler of the notice of a new Trilium release, its action to skip the release (followed by the version),
+    /// and the page its other action opens (Trilium's `app_startup.ts`).
+    static let softwareUpdateHandler = "trilium:software-update"
+    static let skipUpdateActionPrefix = "skip:"
+    static let releasesPage = URL(string: "https://github.com/TriliumNext/Trilium/releases/latest")!
 
     /// Trilium's UTC date-times: `2026-12-09 12:00:00.000Z` (space or `T`, with or without milliseconds).
     static func parseDate(_ text: String) -> Date? {
