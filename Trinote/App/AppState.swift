@@ -218,16 +218,30 @@ final class AppState {
     /// The phone has a network and the server is answering.
     var isOnline: Bool { hasNetwork && serverReachable }
 
+    /// Signed in with the login stored on this device, and no session check has gone through yet: a launch shows the
+    /// cached notes first and asks the server after. Until a check goes through, the client has no CSRF token and
+    /// Trilium refuses its POSTs (403), so what `isAuthenticated` reads from the server waits for that check
+    /// (`markServerReachable`).
+    @ObservationIgnored private(set) var awaitsFirstSessionCheck = false
+
+    /// Whether the reads that follow a sign-in (AI options, task states, plugins, icon packs) can go out.
+    private var canReadServerSettings: Bool { isOnline && isAuthenticated && !awaitsFirstSessionCheck }
+
     /// How long a session check waits for the server before calling it unreachable.
     static let serverCheckSeconds: TimeInterval = 12
     /// Seconds before each re-check while the server can't be reached and the app is open; the last one repeats.
     static var serverRetryDelays: [TimeInterval] = [5, 10, 20, 40, 60]
 
     @ObservationIgnored private var isCheckingServer = false
+    /// A return to the app asked for a catch-up while another check ran: that check catches up (again) at its end.
+    @ObservationIgnored private var catchUpRequested = false
     /// Bumped to end the running retry loop (a loop only carries on while it holds the current value).
     @ObservationIgnored private var serverRetryGeneration = 0
     @ObservationIgnored private var serverRetryLoopRunning = false
     @ObservationIgnored private(set) var isInBackground = false
+    /// iOS started Trinote in the background (for a widget's tick or a background refresh) and nobody has opened it
+    /// since. It builds the app's screen there too, so launch runs without the app ever entering the background.
+    @ObservationIgnored private var startedInBackground = false
     @ObservationIgnored private var pathCheckDebounce: Task<Void, Never>?
 
     /// Reads the Wi-Fi name and VPN state for servers that have an Internal URL (issue #6); never asked otherwise.
@@ -248,16 +262,21 @@ final class AppState {
         internalAddressFailedOn = nil
     }
 
-    /// The server answered (even with an error): leave cache-only mode.
-    func markServerReachable() {
+    /// The server answered (even with an error): leave cache-only mode. `sessionConfirmed` is `false` when its answer
+    /// was that the session is over.
+    func markServerReachable(sessionConfirmed: Bool = true) {
         stopServerRetryLoop()
         if let profileId = activeProfile?.id {
             ServerReachabilityMemory.remember(unreachable: false, profileId: profileId)
         }
-        guard !serverReachable else { return }
-        serverReachable = true
-        Log.auth.info("Server is answering again")
-        // Both are skipped while the server can't be reached, so a launch that began that way has neither.
+        let isFirstSessionCheck = sessionConfirmed && awaitsFirstSessionCheck
+        guard !serverReachable || isFirstSessionCheck else { return }
+        if !serverReachable {
+            serverReachable = true
+            Log.auth.info("Server is answering again")
+        }
+        if isFirstSessionCheck { awaitsFirstSessionCheck = false }
+        // Skipped while the server can't be reached and before a launch's session check, so they are read now.
         if isAuthenticated {
             Task { await self.refreshAIConfig() }
             Task { await self.refreshTaskStates() }
@@ -291,7 +310,7 @@ final class AppState {
         if apiError.isServerOutOfReach {
             markServerUnreachable()
         } else if case .unauthorized = apiError {
-            markServerReachable()
+            markServerReachable(sessionConfirmed: false)
         }
     }
 
@@ -302,7 +321,7 @@ final class AppState {
 
     /// While the server can't be reached and the app is open, asks again after `serverRetryDelays`.
     private func startServerRetryLoopIfNeeded() {
-        guard !serverRetryLoopRunning, !isInBackground, !serverReachable else { return }
+        guard !serverRetryLoopRunning, !isInBackground, !startedInBackground, !serverReachable else { return }
         serverRetryLoopRunning = true
         serverRetryGeneration &+= 1
         let generation = serverRetryGeneration
@@ -329,7 +348,10 @@ final class AppState {
     func checkServerAndCatchUp(alwaysCatchUp: Bool = false) async -> Bool {
         guard isAuthenticated, let client, let profile = activeProfile else { return false }
         guard hasNetwork else { return false }
-        guard !isCheckingServer else { return serverReachable }
+        guard !isCheckingServer else {
+            if alwaysCatchUp { catchUpRequested = true }
+            return serverReachable
+        }
         isCheckingServer = true
         defer { isCheckingServer = false }
         let wasReachable = serverReachable
@@ -355,14 +377,19 @@ final class AppState {
             if let checkedClient {
                 await saveSessionCookies(of: checkedClient, profileId: profile.id, reason: "server check")
             }
-            if alwaysCatchUp || !wasReachable {
-                await flushPendingLocalChangesIfPossible(assumeSessionIsReady: true)
-                await runIncrementalSync(maxWaitSeconds: 15)
-                startRealtimeIfPossible()
-                await refreshNotifications()
+            if alwaysCatchUp || !wasReachable || catchUpRequested {
+                repeat {
+                    catchUpRequested = false
+                    await flushPendingLocalChangesIfPossible(assumeSessionIsReady: true)
+                    await runIncrementalSync(maxWaitSeconds: 15)
+                    startRealtimeIfPossible()
+                    await refreshNotifications()
+                } while catchUpRequested && isOnline && activeProfile?.id == profile.id
             } else if addressChanged {
                 // Live updates were connected to the other address.
                 startRealtimeIfPossible()
+            } else {
+                realtime?.reconnectNowIfWaiting()
             }
             return true
         } catch {
@@ -461,12 +488,22 @@ final class AppState {
         await TriliumSessionFactory.saveSessionCookies(of: client, profileId: profileId, reason: reason, keychain: keychain)
     }
 
+    /// Called at launch when iOS started Trinote in the background: opening it, maybe hours later, is a return that
+    /// syncs, and live updates wait for that.
+    func launchedInBackground() {
+        startedInBackground = true
+    }
+
     /// Called when the app enters background.
     /// Starts a short background execution window if a sync is running, and persists cookies.
     func onBackground() async {
         // No re-checking a server that can't be reached while in the background; the return to the foreground checks.
         isInBackground = true
         stopServerRetryLoop()
+        // Live updates have nothing to show now, and a connection left open would reconnect whenever iOS wakes Trinote
+        // for its widgets or notifications. The return to the foreground syncs, then opens a new one.
+        realtime?.invalidate()
+        realtime = nil
         // Note widgets refresh in the background too (issue #49).
         if supportsNotifications || NoteWidgetPublisher.hasConfiguredWidgets { NotificationBackgroundRefresh.schedule() }
         localTransfer.onBackground()
@@ -783,8 +820,12 @@ final class AppState {
                 connectionError = nil
                 lastRefreshed = .now
                 await saveSessionCookies(of: used, profileId: profile.id, reason: "session refresh")
-                // Live updates were connected to the other address.
-                if used !== tc { startRealtimeIfPossible() }
+                if used !== tc {
+                    // Live updates were connected to the other address.
+                    startRealtimeIfPossible()
+                } else {
+                    realtime?.reconnectNowIfWaiting()
+                }
                 return true
             }
             try await client.restoreSession()
@@ -2000,12 +2041,16 @@ final class AppState {
         startRealtimeIfPossible()
     }
 
-    private func startRealtimeIfPossible() {
+    /// Whether live updates are connected, or trying to be.
+    var hasLiveUpdatesConnection: Bool { realtime != nil }
+
+    func startRealtimeIfPossible() {
         // Invalidated, not just stopped: a stopped connection stays in memory (its URLSession keeps it) and a late
         // close from the server could start it again beside the new one.
         realtime?.invalidate()
         realtime = nil
-        guard let client = client as? TriliumClient,
+        // A sync or check that ends in the background leaves this to the return to the foreground.
+        guard !isInBackground, !startedInBackground, let client = client as? TriliumClient,
               activeProfile?.id != nil else { return }
 
         let storage = client.httpCookieStorage
@@ -2045,16 +2090,21 @@ final class AppState {
                     self?.serverTaskProgressHandlers[progress.taskId]?(progress)
                 }
             },
-            onReconnected: { [weak self] in
-                // The server restarted (an upgrade does that), so its version may have changed.
+            onReconnected: { [weak self] afterLongGap in
                 Task { @MainActor in
-                    await self?.refreshServerAppInfo()
-                    await self?.refreshAIConfig()
-                    await self?.refreshTaskStates()
-                    await self?.refreshPlugins()
-                    await self?.refreshIconPacks(maxAge: Self.iconPackRefreshAge)
-                    if self?.supportsNotifications == true {
-                        self?.notificationCenter.connectionRestarted()
+                    guard let self else { return }
+                    if afterLongGap {
+                        // The server may have restarted (an upgrade does that), so its version may have changed, and
+                        // changes made meanwhile weren't announced.
+                        await self.refreshServerAppInfo()
+                        await self.refreshAIConfig()
+                        await self.refreshTaskStates()
+                        await self.refreshPlugins()
+                        await self.refreshIconPacks(maxAge: Self.iconPackRefreshAge)
+                        await self.runIncrementalSync(maxWaitSeconds: 0)
+                    }
+                    if self.supportsNotifications {
+                        self.notificationCenter.connectionRestarted()
                     }
                 }
             },
@@ -2113,7 +2163,7 @@ final class AppState {
     /// after every option write. A failed read keeps the last reading. API keys never leave the parse.
     @discardableResult
     func refreshAIConfig() async -> TriliumAIConfig? {
-        guard isOnline, isAuthenticated, let client, let profile = activeProfile else { return aiConfig }
+        guard canReadServerSettings, let client, let profile = activeProfile else { return aiConfig }
         do {
             let options = try await client.getOptions()
             guard activeProfile?.id == profile.id else { return aiConfig }
@@ -2137,7 +2187,7 @@ final class AppState {
         observeTaskStatesChangedIfNeeded()
         guard let profile = activeProfile else { return }
         taskStates.activate(profileId: profile.id)
-        guard isOnline, isAuthenticated, let client else { return }
+        guard canReadServerSettings, let client else { return }
         await taskStates.refresh(client: client, serverInfo: serverAppInfo, profileId: profile.id)
     }
 
@@ -2158,7 +2208,7 @@ final class AppState {
 
     /// Re-reads what the server's plugins call their notes, for their names and icons here (Trilium v0.109+).
     func refreshPlugins() async {
-        guard serverIsV0109, isOnline, isAuthenticated, let client, let profile = activeProfile else { return }
+        guard serverIsV0109, canReadServerSettings, let client, let profile = activeProfile else { return }
         do {
             let kinds = PluginNotes.kindsByMime(try await client.getPlugins())
             guard activeProfile?.id == profile.id, kinds != PluginNotes.kinds.active() ?? [:] else { return }
@@ -2181,7 +2231,7 @@ final class AppState {
         observeIconPacksIfNeeded()
         guard let profile = activeProfile else { return }
         iconPacks.activate(profileId: profile.id)
-        guard isOnline, isAuthenticated, let client else { return }
+        guard canReadServerSettings, let client else { return }
         await iconPacks.refresh(client: client, profileId: profile.id, maxAge: maxAge)
     }
 
@@ -2266,10 +2316,7 @@ final class AppState {
             return
         }
 
-        // Before `isAuthenticated`: a server that couldn't be reached last time starts this launch from the cache
-        // (no waiting on it while the check below runs), and the work `isAuthenticated` starts sees that.
-        resetServerReachability(profileId: profile.id)
-        self.isAuthenticated = true
+        showCachedNotesBeforeSessionCheck(profileId: profile.id)
         self.connectionError = nil
         try? persistence.setActiveProfile(profile)
 
@@ -2283,6 +2330,16 @@ final class AppState {
         Task { @MainActor in
             await self.checkSessionAfterLaunch(profile: profile)
         }
+    }
+
+    /// Signs in with the stored login, before the server has confirmed it.
+    func showCachedNotesBeforeSessionCheck(profileId: String) {
+        // Both before `isAuthenticated`, so the work it starts sees them: a server that couldn't be reached last time
+        // starts this launch from the cache (no waiting on it while the check runs), and nothing that needs the
+        // session is asked before the check has gone through.
+        resetServerReachability(profileId: profileId)
+        awaitsFirstSessionCheck = true
+        isAuthenticated = true
     }
 
     /// Runs after launch, with the cached notes already showing: `restoreSession`, offline queues, a full or quick
@@ -2350,7 +2407,7 @@ final class AppState {
             } else {
                 // The session was refused: the cached notes stay open, and the alert offers to sign in again.
                 Log.auth.warning("Session refused at launch, keeping the cached notes: \(error)")
-                if case .unauthorized = apiError { markServerReachable() }
+                if case .unauthorized = apiError { markServerReachable(sessionConfirmed: false) }
                 self.connectionError = apiError.localizedDescription
                 self.sessionEndedByServer = true
             }
@@ -3009,13 +3066,18 @@ final class AppState {
         }
     }
 
-    /// Called when app returns to foreground
+    /// Called when the app becomes active: on a return from the background, but also at launch and after Control
+    /// Center, a Face ID prompt or a system alert covered it. Only a return from the background checks the server and
+    /// syncs; otherwise live updates never stopped, and launch checks by itself (`checkSessionAfterLaunch`).
     func onForegroundResume() async {
+        let wasInBackground = isInBackground || startedInBackground
         syncManager.endBackgroundTimeExtension()
         shareImport.checkForPendingPayload()
         await enforceProtectedSessionTimeoutIfNeeded()
         isInBackground = false
+        startedInBackground = false
         deliverPendingNotificationOpen()
+        guard wasInBackground else { return }
         // The phone may have joined or left the home Wi-Fi meanwhile (issue #6).
         forgetInternalAddressFailure()
         // Checks the session; an answer is followed by the queued uploads, a quick sync and live updates.

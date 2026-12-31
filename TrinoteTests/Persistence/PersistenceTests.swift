@@ -375,6 +375,26 @@ final class PersistenceTests: XCTestCase {
         XCTAssertEqual(draft?.content, "V2")
     }
 
+    func testADraftThatSaysTheSameIsNotWrittenAgain() throws {
+        try persistence.saveDraft(noteId: "n1", content: "V1", serverProfileId: "s1")
+        let written = try XCTUnwrap(persistence.loadDraft(noteId: "n1", serverProfileId: "s1")?.savedAt)
+
+        try persistence.saveDraft(noteId: "n1", content: "V1", serverProfileId: "s1")
+        XCTAssertEqual(try persistence.loadDraft(noteId: "n1", serverProfileId: "s1")?.savedAt, written)
+
+        try persistence.saveDraft(noteId: "n1", content: "V2", serverProfileId: "s1")
+        let changed = try XCTUnwrap(persistence.loadDraft(noteId: "n1", serverProfileId: "s1"))
+        XCTAssertEqual(changed.content, "V2")
+        XCTAssertGreaterThan(changed.savedAt, written)
+
+        // The note's body arrives while the draft is still open: the draft has to count as the newer one again.
+        try persistence.cacheNote(from: TestFixtures.noteResponse(id: "n1", title: "Note 1"), serverProfileId: "s1")
+        let fetchedAt = Date.now
+        try XCTUnwrap(persistence.fetchCachedNote(id: "n1", serverProfileId: "s1")).contentFetchedAt = fetchedAt
+        try persistence.saveDraft(noteId: "n1", content: "V2", serverProfileId: "s1")
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(persistence.loadDraft(noteId: "n1", serverProfileId: "s1")).savedAt, fetchedAt)
+    }
+
     func testDeleteDraft() throws {
         try persistence.saveDraft(noteId: "n1", content: "Draft", serverProfileId: "s1")
         try persistence.deleteDraft(noteId: "n1", serverProfileId: "s1")

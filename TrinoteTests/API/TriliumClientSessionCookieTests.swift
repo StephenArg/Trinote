@@ -10,6 +10,8 @@ final class TriliumClientSessionCookieTests: XCTestCase {
     final class RecordingURLProtocol: URLProtocol {
         nonisolated(unsafe) static var requestedPaths: [String] = []
         nonisolated(unsafe) static var statusForPath: (String) -> Int = { _ in 200 }
+        /// Trilium's double-submit check: a POST without the `x-csrf-token` header gets a 403.
+        nonisolated(unsafe) static var refusesPostsWithoutToken = false
 
         override class func canInit(with request: URLRequest) -> Bool { true }
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -22,10 +24,15 @@ final class TriliumClientSessionCookieTests: XCTestCase {
                 body = #"{"appVersion":"0.106.0","dbVersion":240}"#
             } else if path.hasSuffix("/bootstrap") {
                 body = #"{"csrfToken":"boot-csrf"}"#
+            } else if path.hasSuffix("/api/tree/load") {
+                body = #"{"notes":[],"branches":[],"attributes":[]}"#
             } else {
                 body = "{}"
             }
-            let response = HTTPURLResponse(url: request.url!, statusCode: Self.statusForPath(path), httpVersion: nil, headerFields: nil)!
+            let lacksToken = Self.refusesPostsWithoutToken && request.httpMethod == "POST"
+                && request.value(forHTTPHeaderField: "x-csrf-token") == nil
+            let status = lacksToken ? 403 : Self.statusForPath(path)
+            let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: Data(body.utf8))
             client?.urlProtocolDidFinishLoading(self)
@@ -40,6 +47,7 @@ final class TriliumClientSessionCookieTests: XCTestCase {
         super.setUp()
         RecordingURLProtocol.requestedPaths = []
         RecordingURLProtocol.statusForPath = { _ in 200 }
+        RecordingURLProtocol.refusesPostsWithoutToken = false
     }
 
     override func tearDown() {
@@ -106,6 +114,24 @@ final class TriliumClientSessionCookieTests: XCTestCase {
         } catch APIError.unauthorized {}
         let exported = await client.exportVerifiedSessionCookieData()
         XCTAssertNil(exported)
+    }
+
+    /// Why a launch reads the task states only after its session check: the client takes the CSRF token from the stored
+    /// cookies in `restoreSession`, so a POST sent before that carries none.
+    func testAPostBeforeTheSessionIsRestoredIsRefusedForItsMissingToken() async throws {
+        RecordingURLProtocol.refusesPostsWithoutToken = true
+        let client = makeClient(sessionId: "signed-in")
+        do {
+            _ = try await client.batchTreeLoad(noteIds: ["_taskStates"])
+            XCTFail("expected a 403")
+        } catch APIError.serverError(let statusCode, _) {
+            XCTAssertEqual(statusCode, 403)
+        }
+
+        _ = try await client.getOptions()
+
+        try await client.restoreSession()
+        _ = try await client.batchTreeLoad(noteIds: ["_taskStates"])
     }
 
     func testEndingTheProtectedSessionWithoutALoginCookieSendsNothing() async throws {

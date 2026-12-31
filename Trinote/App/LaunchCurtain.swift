@@ -276,7 +276,7 @@ private struct LaunchVideoPlayerView: UIViewRepresentable {
     }
 }
 
-private final class LaunchVideoUIView: UIView {
+final class LaunchVideoUIView: UIView {
     override class var layerClass: AnyClass { AVPlayerLayer.self }
 
     var onEnd: (() -> Void)?
@@ -293,9 +293,9 @@ private final class LaunchVideoUIView: UIView {
         super.init(frame: .zero)
         backgroundColor = .clear
         isUserInteractionEnabled = false
+        Self.letOtherAudioKeepPlaying()
         let item = AVPlayerItem(url: url)
         let player = AVPlayer(playerItem: item)
-        // Silent and never the Now Playing app: whatever the person is listening to keeps playing.
         player.isMuted = true
         player.allowsExternalPlayback = false
         player.preventsDisplaySleepDuringVideoPlayback = false
@@ -323,6 +323,16 @@ private final class LaunchVideoUIView: UIView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// Playing any video starts the app's audio session, even a muted video without a sound track, and the default
+    /// session stops other apps' music. The ambient one mixes with it. Trinote plays no sound of its own, so it stays.
+    static func letOtherAudioKeepPlaying() {
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.ambient, mode: .default, options: .mixWithOthers)
+        } catch {
+            Log.ui.warning("Launch video couldn't set the ambient audio session: \(String(describing: error), privacy: .public)")
+        }
+    }
 
     func update(canPlay: Bool, rewinds: Bool, pulses: Bool) {
         setPulsing(pulses)

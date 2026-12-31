@@ -2914,14 +2914,9 @@ private struct SyncToolbarIcon: View {
     let isSyncing: Bool
 
     var body: some View {
-        if isSyncing {
-            TimelineView(.animation(minimumInterval: 1 / 45.0, paused: false)) { context in
-                Image(systemName: "arrow.trianglehead.2.clockwise")
-                    .rotationEffect(.degrees(context.date.timeIntervalSinceReferenceDate * 320))
-            }
-        } else {
-            Image(systemName: "arrow.trianglehead.2.clockwise")
-        }
+        // The symbol's own rotation: a `TimelineView` redrew the icon 45 times a second for as long as a sync ran.
+        Image(systemName: "arrow.trianglehead.2.clockwise")
+            .symbolEffect(.rotate, options: .repeat(.continuous), isActive: isSyncing)
     }
 }
 

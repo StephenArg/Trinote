@@ -182,6 +182,83 @@ final class ServerReachabilityTests: XCTestCase {
         XCTAssertEqual(queuedNoteIds(), ["kept"])
     }
 
+    // MARK: - Leaving and coming back
+
+    func testBecomingActiveWithoutHavingLeftAsksNothing() async throws {
+        await appState.onForegroundResume()
+
+        let askedWithoutLeaving = await client.restoreSessionCalls
+        XCTAssertEqual(askedWithoutLeaving, 0, "Control Center, a Face ID prompt or a system alert")
+
+        await appState.onBackground()
+        await appState.onForegroundResume()
+
+        let askedAfterLeaving = await client.restoreSessionCalls
+        XCTAssertEqual(askedAfterLeaving, 1)
+        await appState.onForegroundResume()
+        let askedAgain = await client.restoreSessionCalls
+        XCTAssertEqual(askedAgain, 1, "one return, one check")
+    }
+
+    func testOpeningTrinoteAfterIOSStartedItInTheBackgroundCatchesUp() async throws {
+        // For a widget's tick or a background refresh: launch ran, but the app never entered the background.
+        appState.launchedInBackground()
+        try queueBody("kept")
+
+        await appState.onForegroundResume()
+
+        let asked = await client.restoreSessionCalls
+        XCTAssertEqual(asked, 1)
+        let uploaded = await client.updateNoteContentCalls.map(\.0)
+        XCTAssertEqual(uploaded, ["kept"])
+        await appState.onForegroundResume()
+        let askedAgain = await client.restoreSessionCalls
+        XCTAssertEqual(askedAgain, 1, "only the first opening")
+    }
+
+    func testLiveUpdatesWaitForTrinoteToBeOpenedAfterABackgroundStart() async throws {
+        // Nothing listens on the discard port, so nothing leaves this machine.
+        appState.client = TriliumClient(baseURL: try XCTUnwrap(URL(string: "http://127.0.0.1:9")))
+        appState.launchedInBackground()
+        appState.startRealtimeIfPossible()
+        XCTAssertFalse(appState.hasLiveUpdatesConnection)
+
+        NetworkMonitor.shared.isConnected = false
+        await appState.onForegroundResume()
+        appState.startRealtimeIfPossible()
+        XCTAssertTrue(appState.hasLiveUpdatesConnection)
+    }
+
+    func testAReturnWhileACheckRunsStillCatchesUp() async throws {
+        await appState.onBackground()
+        await client.setRestoreSessionDelaySeconds(0.3)
+        let appState = try XCTUnwrap(self.appState)
+        let running = Task { await appState.checkServerAndCatchUp() }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        try queueBody("kept")
+
+        await appState.onForegroundResume()
+        _ = await running.value
+
+        let uploaded = await client.updateNoteContentCalls.map(\.0)
+        XCTAssertEqual(uploaded, ["kept"], "the check already running catches up for the return")
+        let asked = await client.restoreSessionCalls
+        XCTAssertEqual(asked, 1)
+    }
+
+    func testLiveUpdatesCloseInTheBackgroundAndDontOpenThere() async throws {
+        // Nothing listens on the discard port, so nothing leaves this machine.
+        appState.client = TriliumClient(baseURL: try XCTUnwrap(URL(string: "http://127.0.0.1:9")))
+        appState.startRealtimeIfPossible()
+        XCTAssertTrue(appState.hasLiveUpdatesConnection)
+
+        await appState.onBackground()
+        XCTAssertFalse(appState.hasLiveUpdatesConnection)
+
+        appState.startRealtimeIfPossible()
+        XCTAssertFalse(appState.hasLiveUpdatesConnection, "a sync that ends in the background")
+    }
+
     // MARK: - Asking
 
     func testASecondCheckWhileOneRunsAsksTheServerOnce() async throws {
@@ -291,6 +368,79 @@ final class ServerReachabilityTests: XCTestCase {
         XCTAssertNil(appState.connectionError)
         XCTAssertFalse(appState.sessionEndedByServer)
         XCTAssertFalse(ServerReachabilityMemory.wasUnreachable(profileId: profileId))
+    }
+
+    /// A launch up to its session check: a new `AppState` signed in with the stored login.
+    private func startLaunch() async {
+        let appState = AppState()
+        let client = MockTriliumClient()
+        appState.activeProfile = ServerProfile(id: profileId, name: "Test", baseURL: "https://example.invalid")
+        appState.client = client
+        appState.showCachedNotesBeforeSessionCheck(profileId: profileId)
+        self.appState = appState
+        self.client = client
+        // What `isAuthenticated` starts gets its turn before the check.
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        // `setUp`'s sign-in has read the icon packs into the shared store by now: a recent read would be skipped.
+        IconPackStore.forget(profileId: profileId)
+    }
+
+    /// How often the server was asked for its task states, options and icon packs.
+    private func settingsReads() async -> [Int] {
+        let taskStates = await client.batchTreeLoadCalls.filter { $0 == [TaskStateCatalog.containerNoteId] }.count
+        return [taskStates, await client.getOptionsCallCount, await client.iconPackBootstrapCalls]
+    }
+
+    func testALaunchReadsTheServersSettingsOnceAfterItsSessionCheck() async throws {
+        defer { TaskStateStore.forget(profileId: profileId); IconPackStore.forget(profileId: profileId) }
+        await startLaunch()
+        XCTAssertTrue(appState.isAuthenticated, "the cached notes show")
+        XCTAssertTrue(appState.isOnline)
+        var reads = await settingsReads()
+        XCTAssertEqual(reads, [0, 0, 0], "the client has no CSRF token yet")
+
+        try await launchCheck(.success(AppInfoResponse(
+            appVersion: "0.109.0", dbVersion: 240, syncVersion: 42, buildDate: "2026-12-20", buildRevision: "abc",
+            dataDirectory: nil, clipperProtocolVersion: nil, utcDateTime: nil
+        )))
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        reads = await settingsReads()
+        XCTAssertEqual(reads, [1, 1, 1])
+        await appState.checkServerAndCatchUp()
+        try await Task.sleep(nanoseconds: 200_000_000)
+        reads = await settingsReads()
+        XCTAssertEqual(reads, [1, 1, 1], "a later check reads nothing again")
+    }
+
+    func testALaunchOutOfReachReadsTheServersSettingsOnceItAnswers() async throws {
+        defer { TaskStateStore.forget(profileId: profileId); IconPackStore.forget(profileId: profileId) }
+        await startLaunch()
+        try await launchCheck(.failure(APIError.timeout))
+        try await Task.sleep(nanoseconds: 200_000_000)
+        var reads = await settingsReads()
+        XCTAssertEqual(reads, [0, 0, 0])
+
+        await client.setAppInfoResult(.success(AppInfoResponse(
+            appVersion: "0.109.0", dbVersion: 240, syncVersion: 42, buildDate: "2026-12-20", buildRevision: "abc",
+            dataDirectory: nil, clipperProtocolVersion: nil, utcDateTime: nil
+        )))
+        await appState.checkServerAndCatchUp()
+        try await Task.sleep(nanoseconds: 300_000_000)
+        reads = await settingsReads()
+        XCTAssertEqual(reads, [1, 1, 1])
+        try? await KeychainManager.shared.clearServerAuthArtifacts(forServer: profileId)
+    }
+
+    func testALaunchWhoseSessionWasRefusedReadsNoServerSettings() async throws {
+        ServerReachabilityMemory.remember(unreachable: true, profileId: profileId)
+        await startLaunch()
+        try await launchCheck(.failure(APIError.unauthorized))
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        XCTAssertTrue(appState.serverReachable)
+        let reads = await settingsReads()
+        XCTAssertEqual(reads, [0, 0, 0], "each would be refused too")
     }
 
     // MARK: - Remembered between launches

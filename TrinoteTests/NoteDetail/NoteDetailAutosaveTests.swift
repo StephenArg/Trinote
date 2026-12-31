@@ -220,6 +220,61 @@ final class NoteDetailAutosaveTests: XCTestCase {
         XCTAssertTrue(vm.hasAutosavedThisSession)
     }
 
+    // MARK: Leaving the app before Autosave's delay is over
+
+    private func signIn(_ appState: AppState) -> MockTriliumClient {
+        let client = MockTriliumClient()
+        NetworkMonitor.shared.isConnected = true
+        appState.client = client
+        appState.isAuthenticated = true
+        return client
+    }
+
+    private func waitUntilNothingIsQueued() async {
+        let deadline = Date().addingTimeInterval(5)
+        while queuedBody() != nil, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+
+    /// The note screen saves as the app stops being active, then `onBackground` runs.
+    func testAnEditSavedAsTheAppIsLeftGoesUp() async throws {
+        let vm = try await makeViewModel(type: .code, body: "original")
+        let client = signIn(appState)
+        defer { NetworkMonitor.shared.resync() }
+        vm.startEditing()
+        vm.editableContent = "typed just before leaving"
+        XCTAssertTrue(vm.noteEditedBody(vm.editableContent))
+        XCTAssertNil(queuedBody(), "Autosave's delay isn't over")
+
+        vm.autosaveLatestKnownContent()
+        await appState.onBackground()
+        await waitUntilNothingIsQueued()
+
+        XCTAssertTrue(appState.isInBackground)
+        XCTAssertFalse(appState.hasLiveUpdatesConnection)
+        let sent = await client.updateNoteContentCalls.map { String(decoding: $0.1, as: UTF8.self) }
+        XCTAssertEqual(sent, ["typed just before leaving"])
+        XCTAssertNil(queuedBody())
+    }
+
+    /// The editor's web view answers with the last keystrokes only once the app is in the background.
+    func testAnEditReadFromTheEditorInTheBackgroundGoesUp() async throws {
+        let vm = try await makeViewModel(type: .code, body: "original")
+        let client = signIn(appState)
+        defer { NetworkMonitor.shared.resync() }
+        vm.startEditing()
+        await appState.onBackground()
+
+        XCTAssertTrue(vm.autosaveEditedBody("read after leaving"))
+        XCTAssertEqual(queuedBody(), "read after leaving", "kept on the phone first")
+        await waitUntilNothingIsQueued()
+
+        XCTAssertTrue(appState.isInBackground)
+        let sent = await client.updateNoteContentCalls.map { String(decoding: $0.1, as: UTF8.self) }
+        XCTAssertEqual(sent, ["read after leaving"])
+    }
+
     func testUnchangedBodyIsNotSaved() async throws {
         let vm = try await makeViewModel(type: .code, body: "original")
         vm.startEditing()

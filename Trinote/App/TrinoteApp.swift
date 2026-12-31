@@ -206,6 +206,7 @@ struct TrinoteApp: App {
                     // Keychain and defaults with the ones the tests build, and race them.
                     guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
                     let state = AppState()
+                    if UIApplication.shared.applicationState == .background { state.launchedInBackground() }
                     AppState.current = state
                     appState = state
                     deliverPendingIncomingURLIfNeeded(to: state)

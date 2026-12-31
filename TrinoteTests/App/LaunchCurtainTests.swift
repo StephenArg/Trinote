@@ -33,6 +33,19 @@ final class LaunchCurtainTests: XCTestCase {
         XCTAssertEqual(size, CGSize(width: 1200, height: 1600))
     }
 
+    /// The default audio session would stop another app's music, even for a muted video without a sound track.
+    func testVideoLetsOtherAppsAudioKeepPlaying() throws {
+        let session = AVAudioSession.sharedInstance()
+        let (category, mode, options) = (session.category, session.mode, session.categoryOptions)
+        defer { try? session.setCategory(category, mode: mode, options: options) }
+        try session.setCategory(.soloAmbient)
+
+        let view = LaunchVideoUIView(url: try XCTUnwrap(LaunchCurtain.videoURL))
+        defer { view.tearDown() }
+        XCTAssertEqual(session.category, .ambient)
+        XCTAssertTrue(session.categoryOptions.contains(.mixWithOthers))
+    }
+
     /// The finished logo pulses for a while before the loader replaces it, so a normal launch never changes screens.
     func testTheFinishedLogoStaysForAWhile() async {
         let curtain = LaunchCurtain(phase: .video)

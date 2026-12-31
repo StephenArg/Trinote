@@ -1674,16 +1674,24 @@ final class PersistenceManager {
     /// A protected note's draft is stored encrypted; without a key (unlocked through the server only) it isn't kept.
     func saveDraft(noteId: String, content: String, serverProfileId: String) throws {
         let id = "\(serverProfileId):\(noteId)"
+        var descriptor = FetchDescriptor<DraftContent>(predicate: #Predicate { $0.id == id })
+        descriptor.fetchLimit = 1
+        let existing = try context.fetch(descriptor).first
+        let cached = try? fetchCachedNote(id: noteId, serverProfileId: serverProfileId)
+        // The editor saves its draft every few seconds: one that says the same already isn't written again, unless the
+        // note's body arrived after it (`draftFollowsSavedNote` compares the two dates).
+        if let existing, existing.isEncrypted == (cached?.isProtected == true),
+           existing.savedAt >= cached?.contentFetchedAt ?? .distantPast, existing.readableContent == content {
+            return
+        }
         var stored = content
         var isEncrypted = false
-        if (try? fetchCachedNote(id: noteId, serverProfileId: serverProfileId))?.isProtected == true {
+        if cached?.isProtected == true {
             guard let encrypted = ProtectedNotesKey.shared.encryptString(content) else { return }
             stored = encrypted
             isEncrypted = true
         }
-        var descriptor = FetchDescriptor<DraftContent>(predicate: #Predicate { $0.id == id })
-        descriptor.fetchLimit = 1
-        if let existing = try context.fetch(descriptor).first {
+        if let existing {
             existing.content = stored
             existing.isEncrypted = isEncrypted
             existing.savedAt = .now

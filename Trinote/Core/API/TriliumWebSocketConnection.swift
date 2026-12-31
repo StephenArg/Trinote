@@ -28,7 +28,18 @@ enum TriliumNotificationSignal: Sendable {
 final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
     private var task: URLSessionWebSocketTask?
     private var session: URLSession!
+    /// Reconnects since a connection last held for `stableConnectionSeconds`; sets the wait before the next one.
     private var reconnectAttempt = 0
+    private var reconnectTask: Task<Void, Never>?
+    /// When the server took the current connection; `nil` while there is none.
+    private var admittedAt: ContinuousClock.Instant?
+    /// Since when there has been no open connection, and how many tries to get one failed: how much was missed.
+    private var withoutConnectionSince: ContinuousClock.Instant?
+    private var failedOpens = 0
+    private var openedAfterLongGap = false
+    /// Pings a quiet connection (see `keepaliveSeconds`).
+    private var keepaliveTask: Task<Void, Never>?
+    private var lastTrafficAt = ContinuousClock.now
     private var debounceTask: Task<Void, Never>?
     /// Invalidates receive loops belonging to sockets we have already torn down, so a stale
     /// completion cannot drive a reconnect for a connection nobody is using any more.
@@ -42,6 +53,16 @@ final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
     /// sides can trade pings as fast as the socket allows. Trilium's own client pings once a second.
     private static let pingAckMinimumInterval: TimeInterval = 1
 
+    /// A connection quiet this long gets a WebSocket ping. Trilium's server sends nothing by itself, and proxies close
+    /// quiet connections (nginx and HAProxy after about a minute by default, Trilium's own nginx example after 90 s);
+    /// each close cost a new connection and everything `onReconnected` reads again. A `var` for tests.
+    static var keepaliveSeconds: TimeInterval = 40
+    /// How long a connection has to hold before the next drop counts as a first one. Without it, a proxy that closes
+    /// every connection soon after it opens would be asked again every couple of seconds.
+    static let stableConnectionSeconds: TimeInterval = 60
+    /// Without a connection for longer than this, or after a failed try, the server may have restarted.
+    static let longGapSeconds: TimeInterval = 10
+
     private let cookieStorage: HTTPCookieStorage
     private let baseURL: URL
     private let cloudflareAccessCredentials: CloudflareAccessCredentials?
@@ -52,8 +73,10 @@ final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
     private let onServerPullProgress: (@Sendable (_ progress: (pulled: Int, total: Int)?) -> Void)?
     /// Every client hears every task's progress, so the receiver keeps only the tasks it started.
     private let onTaskProgress: (@Sendable (ServerTaskProgress) -> Void)?
-    /// Called when the socket opens again after dropping (the server restarted), not on the first open.
-    private let onReconnected: (@Sendable () -> Void)?
+    /// Called when the socket opens again after dropping, and for a first open that took several tries.
+    /// `afterLongGap`: the server may have restarted, and changes made meanwhile weren't announced here. `false` for a
+    /// connection that was only cut and came back at once.
+    private let onReconnected: (@Sendable (_ afterLongGap: Bool) -> Void)?
     private let onNotificationSignal: (@Sendable (TriliumNotificationSignal) -> Void)?
     private var hasOpenedBefore = false
 
@@ -85,7 +108,7 @@ final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
         onProtectedSessionLogout: (@Sendable () -> Void)? = nil,
         onServerPullProgress: (@Sendable (_ progress: (pulled: Int, total: Int)?) -> Void)? = nil,
         onTaskProgress: (@Sendable (ServerTaskProgress) -> Void)? = nil,
-        onReconnected: (@Sendable () -> Void)? = nil,
+        onReconnected: (@Sendable (_ afterLongGap: Bool) -> Void)? = nil,
         onNotificationSignal: (@Sendable (TriliumNotificationSignal) -> Void)? = nil,
         csrfTokenProvider: (@Sendable (_ refresh: Bool) async -> String?)? = nil
     ) {
@@ -116,6 +139,7 @@ final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
                 request.setValue(value, forHTTPHeaderField: name)
             }
         }
+        if withoutConnectionSince == nil { withoutConnectionSince = .now }
         let t = session.webSocketTask(with: request)
         task = t
         t.resume()
@@ -134,6 +158,8 @@ final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
         admissionTask = nil
         pendingFailureTask?.cancel()
         pendingFailureTask = nil
+        keepaliveTask?.cancel()
+        keepaliveTask = nil
         isAwaitingAdmission = false
     }
 
@@ -145,6 +171,8 @@ final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
         isInvalidated = true
         renewTask?.cancel()
         renewTask = nil
+        reconnectTask?.cancel()
+        reconnectTask = nil
         stop()
         session.invalidateAndCancel()
     }
@@ -161,6 +189,7 @@ final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
                 guard let self, generation == self.connectionGeneration else { return }
                 switch result {
                 case .success(let message):
+                    self.lastTrafficAt = .now
                     // Trilium sync 42+ sends nothing to a connection it hasn't admitted.
                     if self.isAwaitingAdmission { self.markAdmitted() }
                     switch message {
@@ -192,7 +221,8 @@ final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
 
         switch type {
         case "frontend-update":
-            scheduleDebouncedNotify()
+            // Trilium announces every change; a pull only ever returns the synced ones.
+            if Self.announcesSyncedChange(frontendUpdate: obj) { scheduleDebouncedNotify() }
         case "sync-finished":
             onServerPullProgress?(nil)
             scheduleDebouncedNotify()
@@ -279,6 +309,15 @@ final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
         default:
             return nil
         }
+    }
+
+    /// Whether a `frontend-update` has a change a pull would return. Trilium also announces what stays on the server
+    /// (`isSynced` 0: which tabs are open on the desktop, for one), and each of those started a sync that found
+    /// nothing. A message that doesn't say counts as one that has.
+    nonisolated static func announcesSyncedChange(frontendUpdate message: [String: Any]) -> Bool {
+        guard let changes = (message["data"] as? [String: Any])?["entityChanges"] as? [[String: Any]], !changes.isEmpty
+        else { return true }
+        return changes.contains { ($0["isSynced"] as? NSNumber)?.boolValue ?? true }
     }
 
     /// `{ type: "reload-frontend", reason: "password changed" }`: Trilium v0.107 ends every session when the password
@@ -374,17 +413,43 @@ final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
         }
     }
 
-    /// The server took the connection: reset the backoff, and after a drop tell the app it's back.
+    /// The server took the connection: keep it open, and after a drop tell the app it's back.
     private func markAdmitted() {
         isAwaitingAdmission = false
         admissionTask?.cancel()
         admissionTask = nil
         hasRenewedRefusedToken = false
-        reconnectAttempt = 0
-        if hasOpenedBefore {
-            onReconnected?()
+        admittedAt = .now
+        withoutConnectionSince = nil
+        failedOpens = 0
+        startKeepalive()
+        if hasOpenedBefore || openedAfterLongGap {
+            onReconnected?(openedAfterLongGap)
         }
         hasOpenedBefore = true
+    }
+
+    /// Pings the connection whenever nothing has come in or gone out for `keepaliveSeconds`. A protocol ping, not
+    /// Trilium's `ping` message: the server's WebSocket library answers it without Trilium doing any work.
+    private func startKeepalive() {
+        keepaliveTask?.cancel()
+        lastTrafficAt = .now
+        keepaliveTask = Task { @MainActor [weak self] in
+            let interval = Duration.seconds(Self.keepaliveSeconds)
+            while !Task.isCancelled {
+                guard let quietSince = self?.lastTrafficAt else { return }
+                let due = quietSince.advanced(by: interval)
+                if due > .now {
+                    // The tolerance lets iOS wake the phone for this along with something else.
+                    try? await Task.sleep(until: due, tolerance: interval / 8, clock: .continuous)
+                    continue
+                }
+                guard let self, let task = self.task else { return }
+                self.lastTrafficAt = .now
+                // A connection that is gone fails its receive too, which reconnects.
+                task.sendPing { _ in }
+            }
+        }
     }
 
     /// `{"type":"csrf-token","token":…}`, the first message Trilium sync 42+ admits a connection with.
@@ -404,15 +469,38 @@ final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
         guard !isInvalidated, !areLiveUpdatesRefused, !isReconnectScheduled else { return }
         isReconnectScheduled = true
         stop()
-        reconnectAttempt = min(reconnectAttempt + 1, 8)
-        let delay = min(Double(reconnectAttempt) * 1.5, 30)
+        if let admittedAt {
+            if ContinuousClock.now - admittedAt >= .seconds(Self.stableConnectionSeconds) { reconnectAttempt = 0 }
+            withoutConnectionSince = .now
+        } else {
+            failedOpens += 1
+        }
+        admittedAt = nil
+        reconnectAttempt += 1
+        let delay = Self.reconnectDelay(attempt: reconnectAttempt)
         // Weak: a connection nobody uses any more mustn't keep itself alive by reconnecting.
-        Task { @MainActor [weak self] in
+        reconnectTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            guard let self else { return }
+            guard !Task.isCancelled, let self else { return }
             self.isReconnectScheduled = false
             self.start()
         }
+    }
+
+    /// Seconds before the `attempt`-th reconnect in a row: 1.5, then twice as long each time, up to 5 minutes. A proxy
+    /// that lets no WebSocket through never answers better, and each try costs a new connection.
+    nonisolated static func reconnectDelay(attempt: Int) -> TimeInterval {
+        min(1.5 * pow(2, Double(max(attempt, 1) - 1)), 300)
+    }
+
+    /// The network or the server just came back: a reconnect still waiting out its delay runs now. If it fails, the
+    /// waits go on from where they were.
+    func reconnectNowIfWaiting() {
+        guard isReconnectScheduled, !isInvalidated else { return }
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        isReconnectScheduled = false
+        start()
     }
 
     private static func webSocketURL(from baseURL: URL) -> URL? {
@@ -449,6 +537,8 @@ final class TriliumWebSocketConnection: NSObject, URLSessionWebSocketDelegate {
 
     private func socketDidOpen(taskIdentifier: Int) {
         guard task?.taskIdentifier == taskIdentifier else { return }
+        let gap = withoutConnectionSince.map { ContinuousClock.now - $0 } ?? .zero
+        openedAfterLongGap = failedOpens > 0 || gap >= .seconds(Self.longGapSeconds)
         guard let csrfTokenProvider else {
             markAdmitted()
             return
