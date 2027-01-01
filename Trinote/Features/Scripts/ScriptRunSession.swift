@@ -445,7 +445,7 @@ final class ScriptRunSession: Identifiable {
         String(localized: "Trilium scripts run through your Trilium server, which can’t be reached right now.", comment: "Run sheet: a Trilium script can't run offline")
     }
 
-    static var backendScriptingOffMessage: String {
+    nonisolated static var backendScriptingOffMessage: String {
         String(localized: "Backend scripting is turned off on this server. To turn it on, set backendScriptingEnabled=true under [Security] in Trilium’s config.ini (or TRILIUM_SECURITY_BACKEND_SCRIPTING_ENABLED=true), then restart Trilium.", comment: "Run sheet: the server refuses backend scripts")
     }
 

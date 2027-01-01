@@ -1,3 +1,4 @@
+import PDFKit
 import XCTest
 @testable import Trinote
 
@@ -752,5 +753,28 @@ final class V0109IntegrationTests: XCTestCase {
         XCTAssertNotNil(offline.problem)
         let kept = try await titles()
         XCTAssertEqual(kept, ["bSun"], "nothing is removed by an editor that never read the library")
+    }
+
+    /// Issue #50: a PDF put on a handwriting note is an attachment of it, and its pages are there when it is read again.
+    func testAPDFOnAHandwritingNote() async throws {
+        let noteId = try await makeNote(.type(.handwriting), title: "Manual")
+        let data = try XCTUnwrap(TestPDF.make(pages: 30).dataRepresentation())
+        let attachmentId = try await client.uploadNoteAttachment(noteId: noteId, data: data, filename: "Manual (A5).pdf", contentType: "application/pdf")
+        let model = InkEditorModel(document: InkDocument(content: String(decoding: try await client.getNoteContent(noteId), as: UTF8.self)), assets: InkAssetStore())
+        model.addPDF(attachmentId: attachmentId, pageSizes: HandwritingEditorView.sheetSizes(of: try XCTUnwrap(PDFDocument(data: data))))
+        try await client.updateNoteContent(noteId, content: Data(model.savedJSON(view: nil).utf8), contentType: TriliumHandwriting.mime)
+
+        let attachments = try await client.getNoteAttachments(noteId)
+        let pdf = try XCTUnwrap(attachments.first { $0.attachmentId == attachmentId })
+        XCTAssertEqual(pdf.mime, "application/pdf")
+        XCTAssertEqual(pdf.title, "Manual (A5).pdf")
+        let saved = InkDocument(content: String(decoding: try await client.getNoteContent(noteId), as: UTF8.self))
+        XCTAssertEqual(saved.sheets.compactMap(\.pdf).map(\.page), Array(0..<30))
+        let assets = InkAssetStore()
+        let loaded = await HandwritingAssetLoader.load(
+            for: saved, into: assets, imageData: { _ in nil }, fileData: { [client] in try? await client?.getAttachmentContent($0) }
+        )
+        XCTAssertTrue(loaded)
+        XCTAssertEqual(InkScene(document: saved, assets: assets, appearance: InkAppearance(isDark: true)).pdfPages.count, 30)
     }
 }

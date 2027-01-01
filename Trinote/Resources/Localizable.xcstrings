@@ -84136,6 +84136,90 @@
         }
       }
     },
+    "If you made the note in another Trilium, such as the desktop app, let it sync to this server first." : {
+      "comment" : "SSO custom handler missing: a note made on another device may not have reached the server",
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إذا أنشأت الملاحظة في نسخة أخرى من Trilium، مثل تطبيق سطح المكتب، فدعها تتزامن مع هذا الخادم أولًا."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pokud jste poznámku vytvořili v jiném Triliu, například v počítačové aplikaci, nechte ji nejdřív synchronizovat s tímto serverem."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Falls du die Notiz in einem anderen Trilium erstellt hast, etwa in der Desktop-App, lass sie zuerst mit diesem Server synchronisieren."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If you made the note in another Trilium, such as the desktop app, let it sync to this server first."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si creaste la nota en otro Trilium, como la aplicación de escritorio, deja que se sincronice primero con este servidor."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si vous avez créé la note dans un autre Trilium, comme l’application de bureau, laissez-la d’abord se synchroniser avec ce serveur."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "अगर आपने नोट किसी दूसरे Trilium में बनाया है, जैसे डेस्कटॉप ऐप में, तो पहले उसे इस सर्वर के साथ सिंक होने दें।"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ha a jegyzetet egy másik Triliumban hoztad létre, például az asztali alkalmazásban, előbb várd meg, hogy szinkronizálódjon ezzel a kiszolgálóval."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se hai creato la nota in un altro Trilium, come l’app desktop, lascia prima che si sincronizzi con questo server."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jeśli notatka powstała w innym Trilium, na przykład w aplikacji komputerowej, najpierw pozwól jej zsynchronizować się z tym serwerem."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Если вы создали заметку в другом Trilium, например в приложении для компьютера, сначала дождитесь её синхронизации с этим сервером."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果笔记是在另一个 Trilium（例如桌面应用）中创建的，请先让它同步到此服务器。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果筆記是在另一個 Trilium（例如桌面應用程式）中建立的，請先讓它同步到此伺服器。"
+          }
+        }
+      }
+    },
     "Ignored by Trilium" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -121064,6 +121148,90 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在此地圖上"
+          }
+        }
+      }
+    },
+    "On Trilium v0.104 or later, turn on backend scripting, which is off by default on servers. Set this environment variable, or backendScriptingEnabled=true under [Security] in config.ini, then restart Trilium:" : {
+      "comment" : "SSO setup step 4; the environment variable follows on its own line",
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "في Trilium v0.104 أو أحدث، فعّل سكربتات الواجهة الخلفية، فهي معطّلة افتراضيًا على الخوادم. اضبط متغير البيئة هذا، أو backendScriptingEnabled=true ضمن [Security] في ملف config.ini، ثم أعد تشغيل Trilium:"
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "V Triliu v0.104 nebo novějším zapněte backendové skripty, které jsou na serverech ve výchozím stavu vypnuté. Nastavte tuto proměnnou prostředí nebo backendScriptingEnabled=true v sekci [Security] souboru config.ini a restartujte Trilium:"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schalte ab Trilium v0.104 Backend-Skripte ein, die auf Servern standardmäßig ausgeschaltet sind. Setze diese Umgebungsvariable oder backendScriptingEnabled=true unter [Security] in der config.ini und starte Trilium neu:"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On Trilium v0.104 or later, turn on backend scripting, which is off by default on servers. Set this environment variable, or backendScriptingEnabled=true under [Security] in config.ini, then restart Trilium:"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En Trilium v0.104 o posterior, activa los scripts de backend, desactivados de forma predeterminada en los servidores. Define esta variable de entorno, o backendScriptingEnabled=true en la sección [Security] del config.ini, y reinicia Trilium:"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avec Trilium v0.104 ou une version ultérieure, activez les scripts backend, désactivés par défaut sur les serveurs. Définissez cette variable d’environnement, ou backendScriptingEnabled=true dans la section [Security] du config.ini, puis redémarrez Trilium :"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trilium v0.104 या बाद के संस्करण पर बैकएंड स्क्रिप्टिंग चालू करें, जो सर्वर पर डिफ़ॉल्ट रूप से बंद रहती है। यह एनवायरनमेंट वेरिएबल, या config.ini में [Security] के नीचे backendScriptingEnabled=true सेट करें, फिर Trilium को फिर से शुरू करें:"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A Trilium v0.104-es vagy újabb verziójában kapcsold be a háttérszkripteket, amelyek a kiszolgálókon alapból ki vannak kapcsolva. Állítsd be ezt a környezeti változót, vagy a backendScriptingEnabled=true értéket a config.ini [Security] szakaszában, majd indítsd újra a Triliumot:"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Su Trilium v0.104 o successivo, attiva gli script di backend, disattivati per impostazione predefinita sui server. Imposta questa variabile d’ambiente, o backendScriptingEnabled=true nella sezione [Security] del config.ini, poi riavvia Trilium:"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "W Trilium v0.104 lub nowszym włącz skrypty backendu, które na serwerach są domyślnie wyłączone. Ustaw tę zmienną środowiskową albo backendScriptingEnabled=true w sekcji [Security] pliku config.ini, a potem uruchom ponownie Trilium:"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "В Trilium v0.104 и новее включите серверные скрипты: на серверах они по умолчанию отключены. Задайте эту переменную среды или backendScriptingEnabled=true в разделе [Security] файла config.ini, затем перезапустите Trilium:"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 Trilium v0.104 或更高版本上，请开启后端脚本（服务器上默认关闭）。设置此环境变量，或在 config.ini 的 [Security] 下设置 backendScriptingEnabled=true，然后重启 Trilium："
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 Trilium v0.104 或更新版本上，請開啟後端指令碼（伺服器上預設關閉）。設定此環境變數，或在 config.ini 的 [Security] 下設定 backendScriptingEnabled=true，然後重新啟動 Trilium："
           }
         }
       }
@@ -182869,6 +183037,90 @@
         }
       }
     },
+    "The SSO handoff script failed on your Trilium server. In Trilium, replace the note’s content with the handler script, then try again." : {
+      "comment" : "SSO custom handler threw an error; the server's own text follows",
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "فشل سكربت تسليم SSO على خادم Trilium. في Trilium، استبدل محتوى الملاحظة بسكربت المعالج، ثم حاول مرة أخرى."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skript pro předání SSO na vašem serveru Trilium selhal. V Triliu nahraďte obsah poznámky obslužným skriptem a zkuste to znovu."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Skript für die SSO-Übergabe ist auf deinem Trilium-Server fehlgeschlagen. Ersetze in Trilium den Inhalt der Notiz durch das Handler-Skript und versuche es erneut."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The SSO handoff script failed on your Trilium server. In Trilium, replace the note’s content with the handler script, then try again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El script de traspaso de SSO falló en tu servidor Trilium. En Trilium, sustituye el contenido de la nota por el script del controlador e inténtalo de nuevo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le script de transfert SSO a échoué sur votre serveur Trilium. Dans Trilium, remplacez le contenu de la note par le script du gestionnaire, puis réessayez."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "आपके Trilium सर्वर पर SSO हैंडऑफ़ स्क्रिप्ट विफल रही। Trilium में नोट की सामग्री को हैंडलर स्क्रिप्ट से बदलें, फिर दोबारा कोशिश करें।"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Az SSO-átadó szkript hibába ütközött a Trilium-kiszolgálódon. A Triliumban cseréld le a jegyzet tartalmát a kezelő szkriptre, majd próbáld újra."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lo script di passaggio SSO non è riuscito sul tuo server Trilium. In Trilium, sostituisci il contenuto della nota con lo script del gestore, poi riprova."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skrypt przekazania SSO nie powiódł się na Twoim serwerze Trilium. W Trilium zastąp treść notatki skryptem handlera i spróbuj ponownie."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скрипт передачи SSO завершился с ошибкой на вашем сервере Trilium. В Trilium замените содержимое заметки скриптом обработчика и повторите попытку."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SSO 交接脚本在你的 Trilium 服务器上运行失败。请在 Trilium 中将笔记内容替换为处理脚本，然后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SSO 交接指令碼在你的 Trilium 伺服器上執行失敗。請在 Trilium 中將筆記內容換成處理常式指令碼，然後再試一次。"
+          }
+        }
+      }
+    },
     "The task changed again, so it was not restored." : {
       "comment" : "Undo of Mark as… refused (Trilium's wording)",
       "extractionState" : "stale",
@@ -212754,6 +213006,90 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你的 Trilium 伺服器尚無 SSO 交接筆記。請在 Trilium 中建立 JS 後端筆記，加上 #customRequestHandler=trinote-sso-handoff，貼上處理常式指令碼，然後再試一次。"
+          }
+        }
+      }
+    },
+    "Your Trilium server works, but its SSO handoff note doesn’t answer. In Trilium, set the note’s type to JS Backend, then try again." : {
+      "comment" : "SSO custom handler note has the wrong type",
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "خادم Trilium يعمل، لكن ملاحظة تسليم SSO لا تستجيب. في Trilium، اضبط نوع الملاحظة على JS Backend، ثم حاول مرة أخرى."
+          }
+        },
+        "cs" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Váš server Trilium funguje, ale jeho poznámka pro předání SSO neodpovídá. V Triliu nastavte typ poznámky na JS Backend a zkuste to znovu."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dein Trilium-Server funktioniert, aber seine Notiz für die SSO-Übergabe antwortet nicht. Stelle in Trilium den Typ der Notiz auf JS Backend und versuche es erneut."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your Trilium server works, but its SSO handoff note doesn’t answer. In Trilium, set the note’s type to JS Backend, then try again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tu servidor Trilium funciona, pero su nota de traspaso de SSO no responde. En Trilium, establece el tipo de la nota como JS Backend e inténtalo de nuevo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Votre serveur Trilium fonctionne, mais sa note de transfert SSO ne répond pas. Dans Trilium, définissez le type de la note sur JS Backend, puis réessayez."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "आपका Trilium सर्वर काम कर रहा है, लेकिन उसका SSO हैंडऑफ़ नोट जवाब नहीं दे रहा। Trilium में नोट का प्रकार JS Backend रखें, फिर दोबारा कोशिश करें।"
+          }
+        },
+        "hu" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A Trilium-kiszolgálód működik, de az SSO-átadó jegyzete nem válaszol. A Triliumban állítsd a jegyzet típusát JS Backend értékre, majd próbáld újra."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il tuo server Trilium funziona, ma la sua nota di passaggio SSO non risponde. In Trilium, imposta il tipo della nota su JS Backend, poi riprova."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Twój serwer Trilium działa, ale jego notatka przekazania SSO nie odpowiada. W Trilium ustaw typ notatki na JS Backend i spróbuj ponownie."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ваш сервер Trilium работает, но его заметка для передачи SSO не отвечает. В Trilium выберите для заметки тип JS Backend и повторите попытку."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你的 Trilium 服务器工作正常，但其 SSO 交接笔记没有响应。请在 Trilium 中将笔记类型设为 JS 后端，然后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你的 Trilium 伺服器運作正常，但其 SSO 交接筆記沒有回應。請在 Trilium 中將筆記類型設為 JS 後端，然後再試一次。"
           }
         }
       }

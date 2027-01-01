@@ -64,42 +64,83 @@ final class InkTiledView: UIView {
 }
 
 /// Every page of a handwriting note at the width of the screen, as tall as that makes it: it scrolls with the note
-/// around it, not by itself.
+/// around it, not by itself. A pinch or a double tap zooms into it in place; until it is zoomed out again, a finger
+/// moves the pages inside that same space, and the note scrolls along behind them.
 struct InkPagesView: UIViewRepresentable {
     let scene: InkScene
     /// Changes when the scene's content does, so the view knows to redraw.
     let revision: Int
+    /// Another note starts at the width of the screen; the same one keeps its zoom when it is drawn again.
+    let noteId: String
     var onHeightChanged: (CGFloat) -> Void
+    var onZoomedChanged: (Bool) -> Void = { _ in }
 
     func makeUIView(context: Context) -> FitWidthView {
         let view = FitWidthView()
-        view.onHeightChanged = onHeightChanged
-        view.show(scene, revision: revision)
+        updateUIView(view, context: context)
         return view
     }
 
     func updateUIView(_ view: FitWidthView, context: Context) {
         view.onHeightChanged = onHeightChanged
-        view.show(scene, revision: revision)
+        view.onZoomedChanged = onZoomedChanged
+        view.show(scene, revision: revision, noteId: noteId)
     }
 
-    final class FitWidthView: UIView {
+    final class FitWidthView: UIView, UIScrollViewDelegate {
+        /// What a double tap zooms to, as a multiple of the width of the screen, as for pictures.
+        static let doubleTapZoom: CGFloat = 2.5
+
+        let scrollView = UIScrollView()
+        /// What the scroll view zooms: the pages at the width of the screen.
+        private let page = UIView()
         private let tiled = InkTiledView()
         private var world = CGRect.zero
         private var shownRevision: Int?
+        private var shownNoteId: String?
+        private var laidOutWorld = CGRect.zero
+        private var laidOutSize = CGSize.zero
         private var reportedHeight: CGFloat = 0
+        private var reportedZoomed = false
+        private weak var noteScrollView: UIScrollView?
+        private var lastOffsetY: CGFloat = 0
+        private var isSharingScroll = false
         var onHeightChanged: ((CGFloat) -> Void)?
+        var onZoomedChanged: ((Bool) -> Void)?
+
+        var isZoomed: Bool { scrollView.zoomScale > 1.01 }
 
         override init(frame: CGRect) {
             super.init(frame: frame)
             clipsToBounds = true
-            addSubview(tiled)
+            scrollView.delegate = self
+            // Pages pulled smaller than the screen, or past their edge, would only show the note's background.
+            scrollView.bounces = false
+            scrollView.bouncesZoom = false
+            // The note's own scroll view scrolls until this is zoomed.
+            scrollView.isScrollEnabled = false
+            scrollView.showsVerticalScrollIndicator = false
+            scrollView.showsHorizontalScrollIndicator = false
+            // With two scroll views that would, a tap on the status bar scrolls neither.
+            scrollView.scrollsToTop = false
+            scrollView.contentInsetAdjustmentBehavior = .never
+            scrollView.backgroundColor = .clear
+            addSubview(scrollView)
+            scrollView.addSubview(page)
+            page.addSubview(tiled)
+            let doubleTap = UITapGestureRecognizer(target: self, action: #selector(doubleTapped))
+            doubleTap.numberOfTapsRequired = 2
+            scrollView.addGestureRecognizer(doubleTap)
         }
 
         @available(*, unavailable)
         required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-        func show(_ scene: InkScene, revision: Int) {
+        func show(_ scene: InkScene, revision: Int, noteId: String) {
+            if noteId != shownNoteId {
+                shownNoteId = noteId
+                scrollView.zoomScale = 1
+            }
             guard revision != shownRevision else { return }
             shownRevision = revision
             world = scene.worldRect()
@@ -107,20 +148,148 @@ struct InkPagesView: UIViewRepresentable {
             setNeedsLayout()
         }
 
+        /// How far the pages zoom in: as far as pictures do, or to twice their real size where a wide canvas is drawn
+        /// very small, but not past what the tiles stay sharp at.
+        static func maximumZoom(fitScale: CGFloat) -> CGFloat {
+            max(2, min(max(6, 2 / fitScale), 8 / fitScale))
+        }
+
         override func layoutSubviews() {
             super.layoutSubviews()
             guard world.width > 0, bounds.width > 0 else { return }
             let scale = bounds.width / world.width
-            let height = (world.height * scale).rounded(.up)
+            let size = CGSize(width: bounds.width, height: (world.height * scale).rounded(.up))
+            guard size != laidOutSize || world != laidOutWorld else { return }
+            // Laid out unzoomed, then zoomed again by the scroll view, which owns the zoomed view's transform.
+            let zoom = size.width == laidOutSize.width ? scrollView.zoomScale : 1
+            let offset = scrollView.contentOffset
+            scrollView.zoomScale = 1
+            scrollView.frame = CGRect(origin: .zero, size: size)
+            page.frame = CGRect(origin: .zero, size: size)
+            scrollView.contentSize = size
             tiled.transform = .identity
             tiled.bounds = world
-            tiled.center = CGPoint(x: bounds.width / 2, y: height / 2)
+            tiled.center = CGPoint(x: size.width / 2, y: size.height / 2)
             tiled.transform = CGAffineTransform(scaleX: scale, y: scale)
-            if abs(height - reportedHeight) > 0.5 {
-                reportedHeight = height
-                let report = onHeightChanged
-                DispatchQueue.main.async { report?(height) }
+            laidOutSize = size
+            laidOutWorld = world
+            scrollView.maximumZoomScale = Self.maximumZoom(fitScale: scale)
+            scrollView.zoomScale = zoom
+            scrollView.contentOffset = CGPoint(
+                x: min(max(offset.x, 0), scrollView.contentSize.width - size.width),
+                y: min(max(offset.y, 0), scrollView.contentSize.height - size.height)
+            )
+            fitHeight()
+            zoomChanged()
+        }
+
+        /// The space the pages take: their height at the width of the screen, and while zoomed in as much more as they
+        /// fill, up to the height of the screen. A wide canvas is a low strip otherwise, too low to look around in.
+        private func fitHeight() {
+            let height = Self.shownHeight(of: laidOutSize.height, zoom: scrollView.zoomScale, viewportHeight: viewportHeight)
+            if scrollView.frame.height != height { scrollView.frame.size.height = height }
+            guard abs(height - reportedHeight) > 0.5 else { return }
+            reportedHeight = height
+            let report = onHeightChanged
+            DispatchQueue.main.async { report?(height) }
+        }
+
+        static func shownHeight(of height: CGFloat, zoom: CGFloat, viewportHeight: CGFloat) -> CGFloat {
+            max(height, min((height * zoom).rounded(.up), viewportHeight.rounded(.down)))
+        }
+
+        /// The height of the note's part of the screen, between its bars.
+        private var viewportHeight: CGFloat {
+            guard let note = noteScrollView else { return 0 }
+            return note.bounds.height - note.adjustedContentInset.top - note.adjustedContentInset.bottom
+        }
+
+        // MARK: Zooming
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { page }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            fitHeight()
+            zoomChanged()
+        }
+
+        private func zoomChanged() {
+            let zoomed = isZoomed
+            if scrollView.isScrollEnabled != zoomed { scrollView.isScrollEnabled = zoomed }
+            guard zoomed != reportedZoomed else { return }
+            // Later, because layout runs inside a SwiftUI update, which must not change state itself; and only what it
+            // is by then, because laying out a zoomed note takes the zoom away for a moment.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, isZoomed != reportedZoomed else { return }
+                reportedZoomed = isZoomed
+                onZoomedChanged?(isZoomed)
             }
+        }
+
+        // MARK: Scrolling along
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            var ancestor = superview
+            while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
+            noteScrollView = ancestor as? UIScrollView
+        }
+
+        /// Moves the note's own scroll view along with the zoomed pages, without what is on screen moving any further:
+        /// one goes on by as much as the other goes back. The pages then end where the note does, and zooming out stays
+        /// at the page being read.
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            guard !isSharingScroll else { return }
+            let moved = scrollView.contentOffset.y - lastOffsetY
+            lastOffsetY = scrollView.contentOffset.y
+            guard moved != 0, isZoomed, !scrollView.isZooming, scrollView.isDragging || scrollView.isDecelerating,
+                  let note = noteScrollView else { return }
+            let step = Self.noteScroll(
+                moved: moved,
+                offset: scrollView.contentOffset.y,
+                visibleTop: note.contentOffset.y + note.adjustedContentInset.top - convert(CGPoint.zero, to: note).y,
+                height: scrollView.frame.height,
+                zoomedHeight: scrollView.contentSize.height,
+                viewportHeight: viewportHeight
+            )
+            guard step != 0 else { return }
+            isSharingScroll = true
+            note.contentOffset.y += step
+            scrollView.contentOffset.y -= step
+            lastOffsetY = scrollView.contentOffset.y
+            isSharingScroll = false
+        }
+
+        /// How much of what a finger just `moved` the zoomed pages by the note takes over. `offset` is how far the pages
+        /// are scrolled, and `visibleTop` how far the note is into them: negative while its title still shows, which
+        /// then goes off with the finger. The note never moves against the finger, nor faster than it.
+        static func noteScroll(
+            moved: CGFloat, offset: CGFloat, visibleTop: CGFloat,
+            height: CGFloat, zoomedHeight: CGFloat, viewportHeight: CGFloat
+        ) -> CGFloat {
+            let position = offset + visibleTop
+            let share = max(0, height - viewportHeight) / max(1, zoomedHeight - viewportHeight)
+            let behind = (position > 0 ? position * share : position) - visibleTop
+            return moved > 0 ? min(max(behind, 0), moved) : max(min(behind, 0), moved)
+        }
+
+        @objc private func doubleTapped(_ gesture: UITapGestureRecognizer) {
+            toggleZoom(at: gesture.location(in: page), animated: true)
+        }
+
+        /// Zooms in around `point` (in the unzoomed pages), or all the way out.
+        func toggleZoom(at point: CGPoint, animated: Bool) {
+            guard !isZoomed else {
+                scrollView.setZoomScale(1, animated: animated)
+                return
+            }
+            let zoom = min(Self.doubleTapZoom, scrollView.maximumZoomScale)
+            // The point stays where the finger is: this part of the pages then fills the space they have.
+            let size = CGSize(width: laidOutSize.width / zoom, height: laidOutSize.height / zoom)
+            scrollView.zoom(
+                to: CGRect(origin: CGPoint(x: point.x - point.x / zoom, y: point.y - point.y / zoom), size: size),
+                animated: animated
+            )
         }
     }
 }

@@ -69,7 +69,7 @@ function goToLogin() { location.replace("/login"); }
 function goToAuthenticate() { location.replace(authenticate); }
 fetch(authenticate, { method: "GET", redirect: "manual", credentials: "same-origin" })
     .then(function (r) {
-        if (r.status === 404 || r.status === 405) goToLogin();
+        if (r?.status === 404 || r?.status === 405) goToLogin();
         else goToAuthenticate();
     })
     .catch(goToLogin);
@@ -120,7 +120,7 @@ function goSignIn() {
     document.getElementById("hint").textContent = "Your previous Safari session expired.";
     fetch(authenticate, { method: "GET", redirect: "manual", credentials: "same-origin" })
         .then(function (r) {
-            if (r.status === 404 || r.status === 405) goToLogin();
+            if (r?.status === 404 || r?.status === 405) goToLogin();
             else goToAuthenticate();
         })
         .catch(goToLogin);

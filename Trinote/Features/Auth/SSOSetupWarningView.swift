@@ -90,6 +90,29 @@ struct SSOSetupWarningView: View {
                 number: 3,
                 text: String(localized: "Paste the handler script into that note and save.", comment: "SSO setup step 3")
             )
+            VStack(alignment: .leading, spacing: 6) {
+                labeledStep(
+                    number: 4,
+                    text: String(
+                        localized: "On Trilium v0.104 or later, turn on backend scripting, which is off by default on servers. Set this environment variable, or backendScriptingEnabled=true under [Security] in config.ini, then restart Trilium:",
+                        comment: "SSO setup step 4; the environment variable follows on its own line"
+                    )
+                )
+                scriptingVariable
+                    .padding(.leading, 36)
+            }
+        }
+    }
+
+    /// On one line: broken over two, the name would show a hyphen it doesn't have.
+    private var scriptingVariable: some View {
+        let text = Text(verbatim: "TRILIUM_SECURITY_BACKEND_SCRIPTING_ENABLED=true")
+            .monospaced()
+            .textSelection(.enabled)
+        return ViewThatFits(in: .horizontal) {
+            text.font(.footnote).fixedSize()
+            text.font(.caption2).fixedSize()
+            ScrollView(.horizontal) { text.font(.footnote).fixedSize() }
         }
     }
 

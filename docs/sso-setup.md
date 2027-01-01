@@ -51,7 +51,26 @@ Paste the full script into the JS backend note and save.
 
 Upgrading from v0.105 to **v0.106** needs no change: the handler uses only `api.req` / `api.res`, so the removal of `api.cheerio` and the server's move to ESM (`main.mjs`) don't affect it.
 
-### 4. Confirm it works
+### 4. Turn on backend scripting (Trilium v0.104 or later)
+
+The handler is a backend script. Since v0.104, Trilium servers don't run backend scripts unless you allow it. Do one of these, then **restart Trilium**:
+
+- In `config.ini`, in Trilium's data directory:
+
+  ```ini
+  [Security]
+  backendScriptingEnabled=true
+  ```
+
+- Or as an environment variable, for example in Docker:
+
+  ```
+  TRILIUM_SECURITY_BACKEND_SCRIPTING_ENABLED=true
+  ```
+
+**Before you turn it on:** backend scripts have full access to the server Trilium runs on, and this setting allows every backend script in your notes, not only this one. Leave it on only if you trust everyone who can edit notes there.
+
+### 5. Confirm it works
 
 In Safari on your phone (or any browser), open:
 
@@ -62,7 +81,7 @@ You should see one of:
 - **“Taking you to sign-in…”** — then your SSO provider (Authelia, etc.), or  
 - **“Checking session…”** — if you are already signed in to Trilium in that browser.
 
-If you see **“No handler matched”**, the label or note type is wrong, or the note was not saved.
+If you see something else, look it up under [Troubleshooting](#troubleshooting).
 
 ---
 
@@ -108,7 +127,10 @@ This is only needed when API calls from the app require those headers in additio
 
 | Symptom | What to try |
 |--------|-------------|
-| Safari says **“No handler matched”** | Create the JS backend note, set `#customRequestHandler=trinote-sso-handoff`, paste the latest script, save. |
+| Safari says **“No handler matched”**, or Trinote says the server has **no SSO handoff note** | This server has no note with the label. Create the JS backend note, set `#customRequestHandler=trinote-sso-handoff`, paste the latest script, save. If you made the note in another Trilium, such as the desktop app, let it sync, then check that it is there when you open the server in a browser. |
+| **“Backend script execution is disabled on this server”**, or Trinote says **backend scripting is turned off** | Turn it on and restart Trilium: see [step 4](#4-turn-on-backend-scripting-trilium-v0104-or-later). |
+| The handoff page **never loads**, or Trinote says the note **doesn't answer** | The note has the label but isn't a script the server can run. Set its type to **JS backend**. |
+| Trinote says the handoff script **failed**, or Safari shows a short **error text** | Replace the note's whole content with the latest script. The error is also in Trilium's log. |
 | Jumps to **“Opening Trinote…”** but the app says authentication failed | Safari had an old cookie, or the handler script is outdated. On Trilium **v0.105+**, re-copy the latest handler script, then tap **Continue** in the app to sign in again. |
 | Stuck on **“Taking you to sign-in…”** | Confirm Trilium OAuth works in Safari at your server URL. Check Trilium logs and your IdP redirect URI (`https://<your-server>/callback`). |
 | **Too many redirects** | Often Cloudflare Access or a proxy loop. Add Access service-token credentials under **Advanced**, or fix proxy auth so `/api/app-info` is reachable after login. |

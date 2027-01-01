@@ -241,6 +241,8 @@ struct NoteDetailView: View {
     /// A file is being dragged over the note (iPad layout); dropping it adds an attachment.
     @State private var isFileDropTargeted = false
     @State private var isTabBarReordering = false
+    /// The handwriting shown for reading is zoomed in.
+    @State private var isHandwritingZoomed = false
 
     private var persistedLastActiveOpenTabId: String {
         LastActiveOpenTabStore.get(profileId: appState.activeProfile?.id)
@@ -1483,6 +1485,8 @@ struct NoteDetailView: View {
         if isGeoMapNote(viewModel?.note, contentString: viewModel?.contentString, vm: viewModel) { return true }
         // Mind map (read or edit): edge swipes are used to pan the diagram.
         if viewModel?.note?.type == .mindMap { return true }
+        // Handwriting zoomed in: a finger moves the page sideways too.
+        if isHandwritingZoomed { return true }
         return false
     }
 
@@ -1533,7 +1537,8 @@ struct NoteDetailView: View {
             .background {
                 NavigationPopGestureBlocker(
                     blocked: shouldBlockNavigationPopGesture,
-                    keepsEdgeSwipe: viewModel?.isEditing == true && !usesEditorBackButton && !isTabBarReordering
+                    keepsEdgeSwipe: (isHandwritingZoomed || viewModel?.isEditing == true && !usesEditorBackButton)
+                        && !isTabBarReordering
                 )
             }
             .background {
@@ -3534,7 +3539,8 @@ struct NoteDetailView: View {
                     attachments: vm.attachments,
                     attachmentsLoaded: vm.attachmentsLoaded,
                     client: vm.client,
-                    viewModel: vm
+                    viewModel: vm,
+                    onZoomedChanged: { isHandwritingZoomed = $0 }
                 )
                 .lightPaper(note.isAlwaysLight))
             }

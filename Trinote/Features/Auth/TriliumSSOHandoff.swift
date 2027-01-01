@@ -22,6 +22,27 @@ enum TriliumSSOHandoff {
         body.localizedCaseInsensitiveContains("No handler matched for custom")
     }
 
+    /// What the server's answer to the handoff address says is wrong with the setup, if anything. Only Trilium's own
+    /// answers count: a proxy's error page says nothing about the note, and Safari may well get past it.
+    static func setupProblem(status: Int, contentType: String?, body: String) -> SSOLoginError? {
+        if responseIndicatesMissingHandler(body) { return .handlerMissing }
+        if status == 403, body.localizedCaseInsensitiveContains("Backend script execution is disabled") {
+            return .backendScriptingOff
+        }
+        if status == 500, contentType?.lowercased().hasPrefix("text/plain") == true {
+            let message = body.trimmingCharacters(in: .whitespacesAndNewlines)
+                .split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+            return .handlerFailed(message.count > 200 ? message.prefix(200) + "…" : message)
+        }
+        return nil
+    }
+
+    /// Trilium's answer to `/api/health-check`, which needs no sign-in. A proxy's sign-in page isn't one.
+    static func isHealthy(status: Int, body: Data) -> Bool {
+        guard status == 200, let answer = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return false }
+        return answer["status"] as? String == "ok"
+    }
+
     static func isHandoffURL(_ url: URL) -> Bool {
         url.scheme == callbackScheme && url.host == callbackHost
     }
@@ -154,7 +175,7 @@ function goToLogin() { location.replace("/login"); }
 function goToAuthenticate() { location.replace(authenticate); }
 fetch(authenticate, { method: "GET", redirect: "manual", credentials: "same-origin" })
     .then(function (r) {
-        if (r.status === 404 || r.status === 405) goToLogin();
+        if (r?.status === 404 || r?.status === 405) goToLogin();
         else goToAuthenticate();
     })
     .catch(goToLogin);
@@ -205,7 +226,7 @@ function goSignIn() {
     document.getElementById("hint").textContent = "Your previous Safari session expired.";
     fetch(authenticate, { method: "GET", redirect: "manual", credentials: "same-origin" })
         .then(function (r) {
-            if (r.status === 404 || r.status === 405) goToLogin();
+            if (r?.status === 404 || r?.status === 405) goToLogin();
             else goToAuthenticate();
         })
         .catch(goToLogin);

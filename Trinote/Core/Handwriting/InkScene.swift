@@ -17,14 +17,13 @@ struct InkAppearance: Equatable, Sendable {
     func text(alpha: CGFloat) -> CGColor { text.copy(alpha: alpha) ?? text }
 }
 
-/// The pictures a handwriting note shows, once loaded: its images by attachment, and the PDF pages that lie on its
-/// sheets by PDF and page. A PDF page is the paper written on, so it is also kept as Trilium shows it in a dark theme
+/// The pictures a handwriting note shows, once loaded: its images and the PDFs whose pages lie on its sheets, by
+/// attachment. A PDF page is the paper written on, so in a dark theme it is drawn as Trilium shows it
 /// (`invert(93%) hue-rotate(180deg)`), where the ink turns light. An image is drawn as it is in either theme: Trilium
 /// darkens images too, which turns a photo into its negative.
 final class InkAssetStore {
     private var images: [String: CGImage] = [:]
-    private var pdfPages: [InkSheetSpec.PDFSource: CGImage] = [:]
-    private var darkPDFPages: [InkSheetSpec.PDFSource: CGImage] = [:]
+    private var pdfs: [String: InkPDFFile] = [:]
     private var textCache: [String: NSAttributedString] = [:]
     /// The shape of each stroke by the stroke as saved: one moved or restyled is saved anew and so gets a new shape.
     private var paths: [String: CGPath] = [:]
@@ -33,22 +32,21 @@ final class InkAssetStore {
         images[attachmentId] = image
     }
 
-    func setPDFPage(_ image: CGImage, source: InkSheetSpec.PDFSource) {
-        pdfPages[source] = image
-        darkPDFPages[source] = nil
+    func setPDF(_ document: PDFDocument, attachmentId: String) {
+        pdfs[attachmentId] = InkPDFFile(document: document)
+    }
+
+    func hasPDF(attachmentId: String) -> Bool {
+        pdfs[attachmentId] != nil
     }
 
     func image(attachmentId: String) -> CGImage? {
         images[attachmentId]
     }
 
-    func pdfPage(_ source: InkSheetSpec.PDFSource, isDark: Bool) -> CGImage? {
-        guard let image = pdfPages[source] else { return nil }
-        guard isDark else { return image }
-        if let dark = darkPDFPages[source] { return dark }
-        let dark = Self.darkened(image) ?? image
-        darkPDFPages[source] = dark
-        return dark
+    /// The page itself, not a picture of it: that is drawn when the page is shown.
+    func pdfPage(_ source: InkSheetSpec.PDFSource) -> InkPDFPage? {
+        pdfs[source.attachmentId]?.page(source.page)
     }
 
     func path(for stroke: InkStroke, saved: String) -> CGPath {
@@ -153,8 +151,9 @@ final class InkAssetStore {
     }
 }
 
-/// A handwriting note ready to draw: every shape worked out, every picture loaded, nothing left to compute. It never
-/// changes, so any thread can draw from it; an edit makes a new one.
+/// A handwriting note ready to draw: every shape worked out, every picture loaded, nothing left to compute but the
+/// pictures of PDF pages, which are drawn once they come into view. It never changes, so any thread can draw from it;
+/// an edit makes a new one.
 final class InkScene: @unchecked Sendable {
     struct Shape {
         let path: CGPath
@@ -169,12 +168,22 @@ final class InkScene: @unchecked Sendable {
         /// Where the whole picture lies before it is turned, when only the part in `shape` shows.
         var wholeRect: CGRect?
         let image: CGImage?
+        /// The page of a PDF this is, instead of an `image`.
+        let page: InkPDFPage?
         let bounds: CGRect
 
         init(shape: InkTurnedRect, wholeRect: CGRect? = nil, image: CGImage?) {
             self.shape = shape
             self.wholeRect = wholeRect
             self.image = image
+            page = nil
+            bounds = shape.bounds
+        }
+
+        init(page: InkPDFPage, rect: CGRect) {
+            shape = InkTurnedRect(rect: rect, pivot: rect.origin)
+            image = nil
+            self.page = page
             bounds = shape.bounds
         }
     }
@@ -203,6 +212,8 @@ final class InkScene: @unchecked Sendable {
         var adaptsColors = true
         /// What is drawn besides the paper: the saved picture draws each part as a layer of its own.
         var parts: Parts = .all
+        /// Draws PDF pages at their largest, for a file that is looked at closer than it is drawn here.
+        var drawsPagesAtFullSize = false
     }
 
     /// The parts of a note, from the bottom up.
@@ -312,9 +323,8 @@ final class InkScene: @unchecked Sendable {
         var pdfPages: [Picture] = []
         if document.layout == .pages {
             for (index, sheet) in document.sheets.enumerated() {
-                guard let source = sheet.pdf, let image = assets.pdfPage(source, isDark: appearance.isDark) else { continue }
-                let rect = Self.fit(CGSize(width: image.width, height: image.height), in: document.pages.sheetRect(index))
-                pdfPages.append(Picture(shape: InkTurnedRect(rect: rect, pivot: rect.origin), image: image))
+                guard let source = sheet.pdf, let page = assets.pdfPage(source) else { continue }
+                pdfPages.append(Picture(page: page, rect: Self.fit(page.size, in: document.pages.sheetRect(index))))
             }
         }
         self.pdfPages = pdfPages
@@ -351,11 +361,16 @@ final class InkScene: @unchecked Sendable {
         if options.drawsPaper { drawPaper(in: context, dirty: dirty, hairline: hairline) }
 
         context.interpolationQuality = .high
+        let pixelsPerUnit = hypot(context.ctm.a, context.ctm.b)
         let underInk = (options.parts.contains(.pdfPages) ? pdfPages : []) + (options.parts.contains(.pictures) ? pictures : [])
         for picture in underInk where picture.bounds.intersects(dirty) {
             context.saveGState()
             context.concatenate(picture.shape.transform)
-            if let image = picture.image {
+            let image = picture.image ?? picture.page?.image(
+                isDark: options.adaptsColors && appearance.isDark,
+                pixels: options.drawsPagesAtFullSize ? .infinity : max(picture.bounds.width, picture.bounds.height) * pixelsPerUnit
+            )
+            if let image {
                 if picture.wholeRect != nil { context.clip(to: picture.shape.rect) }
                 let rect = picture.wholeRect ?? picture.shape.rect
                 // Core Graphics draws images bottom up.
@@ -637,7 +652,7 @@ final class InkScene: @unchecked Sendable {
         let maxHeight = (maxWidth * CGFloat(InkFormat.pageHeight) / CGFloat(InkFormat.pageWidth)).rounded()
         let scale = min(1, maxWidth / area.width, maxHeight / area.height)
 
-        let hasPDFPage = pdfPages.contains { $0.image != nil && $0.bounds.intersects(area) }
+        let hasPDFPage = pdfPages.contains { $0.bounds.intersects(area) }
         let hasPictures = pictures.contains { $0.image != nil && $0.bounds.intersects(area) }
         var layers: [(parts: Parts, themed: Bool)] = []
         if hasPDFPage { layers.append((hasPictures ? .pdfPages : [.pdfPages, .ink], true)) }

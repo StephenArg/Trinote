@@ -30,7 +30,7 @@ struct InkExport {
         }
     }
 
-    private static let options = InkScene.Options(drawsPaper: true, drawsNoteBoxes: false)
+    private static let options = InkScene.Options(drawsPaper: true, drawsNoteBoxes: false, drawsPagesAtFullSize: true)
 
     private var width: CGFloat { pages.map(\.width).max() ?? 0 }
     private var height: CGFloat { pages.map(\.height).reduce(0, +) + Self.pageGap * CGFloat(max(0, pages.count - 1)) }
@@ -93,10 +93,11 @@ struct InkExport {
         guard !pages.isEmpty else { return nil }
         var text = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"\(Self.number(width))\" height=\"\(Self.number(height))\" viewBox=\"0 0 \(Self.number(width)) \(Self.number(height))\">"
         // A picture on several sheets is in the file once.
-        var pictures: [ObjectIdentifier: String] = [:]
+        var pictures: [String: String] = [:]
         var definitions = ""
-        func reference(_ image: CGImage) -> String? {
-            let key = ObjectIdentifier(image)
+        func reference(_ image: CGImage, of picture: InkScene.Picture) -> String? {
+            // A page's picture may be gone by the next page, and another then lie at its address.
+            let key = picture.page?.identifier ?? "\(ObjectIdentifier(image))"
             if let id = pictures[key] { return id }
             guard let png = UIImage(cgImage: image).pngData() else { return nil }
             let id = "picture-\(pictures.count + 1)"
@@ -111,7 +112,7 @@ struct InkExport {
             body += "<rect \(Self.attributes(page)) fill=\"#fff\"/>"
             body += paper(on: page)
             for (number, picture) in (scene.pdfPages + scene.pictures).enumerated() where picture.bounds.intersects(page) {
-                guard let image = picture.image, let id = reference(image) else { continue }
+                guard let image = picture.image ?? picture.page?.image(isDark: false), let id = reference(image, of: picture) else { continue }
                 body += element(picture, image: image, id: id, clipID: "crop-\(index + 1)-\(number + 1)")
             }
             for shape in scene.shapes where shape.bounds.intersects(page) {

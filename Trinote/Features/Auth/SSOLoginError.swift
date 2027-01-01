@@ -4,7 +4,14 @@ enum SSOLoginError: LocalizedError, Equatable {
     case cancelled
     case sessionProbeFailed
     case staleSafariSession
+    /// The server has no note with the handoff label.
     case handlerMissing
+    /// The server doesn't run backend scripts (Trilium's default on servers since v0.104).
+    case backendScriptingOff
+    /// The handoff note's script threw an error; the server's text about it.
+    case handlerFailed(String)
+    /// The server works but its handoff page never answers: the note isn't a backend script.
+    case handlerNeverAnswers
     case redirectLoop
     case invalidURL
 
@@ -29,6 +36,22 @@ enum SSOLoginError: LocalizedError, Equatable {
             return String(
                 localized: "Your Trilium server has no SSO handoff note yet. In Trilium, create a JS Backend note, add #customRequestHandler=trinote-sso-handoff, paste the handler script, then try again.",
                 comment: "SSO custom handler missing"
+            ) + "\n\n" + String(
+                localized: "If you made the note in another Trilium, such as the desktop app, let it sync to this server first.",
+                comment: "SSO custom handler missing: a note made on another device may not have reached the server"
+            )
+        case .backendScriptingOff:
+            return ScriptRunSession.backendScriptingOffMessage
+        case .handlerFailed(let message):
+            let text = String(
+                localized: "The SSO handoff script failed on your Trilium server. In Trilium, replace the note’s content with the handler script, then try again.",
+                comment: "SSO custom handler threw an error; the server's own text follows"
+            )
+            return message.isEmpty ? text : text + "\n\n" + message
+        case .handlerNeverAnswers:
+            return String(
+                localized: "Your Trilium server works, but its SSO handoff note doesn’t answer. In Trilium, set the note’s type to JS Backend, then try again.",
+                comment: "SSO custom handler note has the wrong type"
             )
         case .redirectLoop:
             return String(

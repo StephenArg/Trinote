@@ -85,7 +85,7 @@ If your Trilium server uses **built-in OAuth/OpenID** (Authelia, Authentik, Keyc
 
 Short version:
 
-1. Add the `trinote-sso-handoff` custom request handler on your Trilium server (script in `docs/trinote-sso-handoff.js`).
+1. Add the `trinote-sso-handoff` custom request handler on your Trilium server (script in `docs/trinote-sso-handoff.js`). On Trilium v0.104 or later, also [turn on backend scripting](docs/sso-setup.md#4-turn-on-backend-scripting-trilium-v0104-or-later), which is off by default on servers.
 2. In Trinote, enter your server URL and tap **Sign in with SSO**.
 3. Complete sign-in in Safari, return to Trinote, tap **Continue**.
 

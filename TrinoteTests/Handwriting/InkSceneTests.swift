@@ -1,4 +1,5 @@
 import UIKit
+import PDFKit
 import XCTest
 @testable import Trinote
 
@@ -192,17 +193,97 @@ final class InkSceneTests: XCTestCase {
         let model = InkEditorModel(document: InkDocument(content: ##"{"version":2,"paper":"ruled","objects":[]}"##), assets: InkAssetStore())
         model.visibleWorldRect = { CGRect(x: 0, y: 0, width: 794, height: 600) }
         model.addPDF(attachmentId: "pdf1", pageSizes: [CGSize(width: 816, height: 1056)])
-        let source = try XCTUnwrap(model.document.sheets.first?.pdf)
-        let white = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { context in
-            UIColor.white.setFill()
-            context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
-        }
-        model.assets.setPDFPage(try XCTUnwrap(white.cgImage), source: source)
+        model.assets.setPDF(try TestPDF.make(pages: 1), attachmentId: "pdf1")
         model.addStroke(points: [100, 100, 0.5, 200, 100, 0.5, 300, 100, 0.5], hasRealPressure: false)
 
         let scene = InkScene(document: model.document, assets: model.assets, appearance: InkAppearance(isDark: false))
         let layers = try layers(of: scene.thumbnailSVG())
         XCTAssertEqual(layers.map(\.themed), [true], "the page is paper, darkened with the ink on it")
+        // The page is narrower than its sheet, so it lies in the middle: from x = 41 in the picture.
+        XCTAssertGreaterThan(pixel(layers[0].image, x: 80, y: 40).r, 240, "the page's red corner")
+        XCTAssertLessThan(pixel(layers[0].image, x: 80, y: 40).g, 15)
+    }
+
+    // MARK: PDF pages
+
+    /// A note with the pages of `pdf` on its sheets, one each.
+    private func scene(of pdf: PDFDocument, isDark: Bool = false) -> InkScene {
+        let model = InkEditorModel(document: InkDocument(content: ##"{"version":2,"paper":"blank","objects":[]}"##), assets: InkAssetStore())
+        model.assets.setPDF(pdf, attachmentId: "pdf1")
+        model.addPDF(attachmentId: "pdf1", pageSizes: HandwritingEditorView.sheetSizes(of: pdf))
+        return InkScene(document: model.document, assets: model.assets, appearance: InkAppearance(isDark: isDark))
+    }
+
+    func testAPDFPageIsDrawnUprightAndDarkInADarkTheme() throws {
+        let pdf = try TestPDF.make(pages: 1)
+        let sheet = scene(of: pdf).pages.sheetRect(0)
+        XCTAssertEqual(sheet.size, CGSize(width: 400, height: 600))
+        let light = try XCTUnwrap(scene(of: pdf).image(of: sheet, scale: 1))
+        XCTAssertGreaterThan(pixel(light, x: 40, y: 40).r, 240, "red in the top left corner")
+        XCTAssertLessThan(pixel(light, x: 40, y: 40).g, 15)
+        XCTAssertGreaterThan(pixel(light, x: 240, y: 40).g, 240, "white beside it")
+        XCTAssertGreaterThan(pixel(light, x: 40, y: 360).g, 240, "and below it")
+
+        let dark = try XCTUnwrap(scene(of: pdf, isDark: true).image(of: sheet, scale: 1))
+        XCTAssertLessThan(pixel(dark, x: 240, y: 40).g, 40, "white paper goes dark")
+        XCTAssertGreaterThan(pixel(dark, x: 40, y: 40).r, pixel(dark, x: 40, y: 40).g, "red stays reddish")
+    }
+
+    func testATurnedPDFPageAndOneWithAnOffsetBoxAreDrawnInPlace() throws {
+        let changed = try TestPDF.make(pages: 2)
+        try XCTUnwrap(changed.page(at: 0)).rotation = 90
+        // The page without the 60 points at its left and the 90 at its bottom.
+        try XCTUnwrap(changed.page(at: 1)).setBounds(CGRect(x: 60, y: 90, width: 240, height: 360), for: .mediaBox)
+        let scene = scene(of: try XCTUnwrap(PDFDocument(data: try XCTUnwrap(changed.dataRepresentation()))))
+        XCTAssertEqual(scene.pages.sheetRect(0).size, CGSize(width: 600, height: 400))
+        XCTAssertEqual(scene.pages.sheetRect(1).size, CGSize(width: 320, height: 480))
+
+        let turned = try XCTUnwrap(scene.image(of: scene.pages.sheetRect(0), scale: 1))
+        XCTAssertLessThan(pixel(turned, x: 560, y: 40).g, 15, "the top left corner is at the top right")
+        XCTAssertGreaterThan(pixel(turned, x: 40, y: 40).g, 240)
+        XCTAssertGreaterThan(pixel(turned, x: 560, y: 360).g, 240)
+
+        let cropped = try XCTUnwrap(scene.image(of: scene.pages.sheetRect(1), scale: 1))
+        XCTAssertLessThan(pixel(cropped, x: 20, y: 20).g, 15, "40 of the 100 points of red are left")
+        XCTAssertGreaterThan(pixel(cropped, x: 80, y: 20).g, 240)
+        XCTAssertLessThan(pixel(cropped, x: 20, y: 120).g, 15)
+        XCTAssertGreaterThan(pixel(cropped, x: 20, y: 150).g, 240)
+    }
+
+    func testALongPDFIsDrawnPageByPageWithinItsRoom() throws {
+        let scene = scene(of: try TestPDF.make(pages: 200))
+        let pages = scene.pdfPages.compactMap(\.page)
+        XCTAssertEqual(pages.count, 200)
+        func kept(_ page: InkPDFPage) -> [CGImage] { InkPDFPage.pixelSteps.compactMap { page.kept(isDark: false, step: $0) } }
+        XCTAssertEqual(pages.flatMap(kept).count, 0, "a scene draws no page")
+
+        _ = scene.image(of: scene.pages.sheetRect(3), scale: 0.5)
+        XCTAssertEqual(pages.map { kept($0).count }.reduce(0, +), 1, "only the page in view")
+        XCTAssertEqual(kept(pages[3]).first?.height, 600, "no larger than it is shown")
+
+        for page in pages.prefix(30) { XCTAssertEqual(page.image(isDark: false)?.height, 2400) }
+        let bytes = pages.flatMap(kept).map { $0.bytesPerRow * $0.height }.reduce(0, +)
+        XCTAssertGreaterThan(bytes, 0)
+        XCTAssertLessThanOrEqual(bytes, InkPDFPage.maxKeptBytes)
+    }
+
+    func testAPageIsDrawnAgainOnlyWhenItIsShownMuchLarger() {
+        XCTAssertEqual([10, 600, 780, 781, 1560, 1561, 9000, .infinity].map(InkPDFPage.pixelStep(for:)), [600, 600, 600, 1200, 1200, 2400, 2400, 2400])
+    }
+
+    func testANotesPDFIsFetchedOnce() async throws {
+        let data = try XCTUnwrap(TestPDF.make(pages: 3).dataRepresentation())
+        let document = InkDocument(content: ##"{"version":2,"paper":"blank","layout":"pages","pdfs":["api/attachments/pdf1/open"],"sheets":[[400,600,0,0],[400,600,0,1],[400,600,0,7]],"objects":[]}"##)
+        XCTAssertEqual(document.sheets.compactMap(\.pdf).count, 3)
+        let assets = InkAssetStore()
+        var fetched: [String] = []
+        for expected in [true, false] {
+            let changed = await HandwritingAssetLoader.load(for: document, into: assets, imageData: { _ in nil }, fileData: { fetched.append($0); return data })
+            XCTAssertEqual(changed, expected)
+        }
+        XCTAssertEqual(fetched, ["pdf1"])
+        let scene = InkScene(document: document, assets: assets, appearance: InkAppearance(isDark: false))
+        XCTAssertEqual(scene.pdfPages.count, 2, "the PDF has no eighth page")
     }
 
     func testAnEmptyCanvasHasAnEmptyPicture() {
@@ -307,5 +388,20 @@ final class InkSceneTests: XCTestCase {
         XCTAssertEqual(Int(pixel.r), 18, accuracy: 3)
         XCTAssertEqual(Int(pixel.g), 18, accuracy: 3)
         XCTAssertEqual(Int(pixel.b), 18, accuracy: 3)
+    }
+}
+
+/// PDFs for tests: pages of 300 by 450 points, white with 100 points of red in the top left corner.
+enum TestPDF {
+    static func make(pages: Int, colors: [UIColor] = [.red]) throws -> PDFDocument {
+        let bounds = CGRect(x: 0, y: 0, width: 300, height: 450)
+        let data = UIGraphicsPDFRenderer(bounds: bounds).pdfData { context in
+            for index in 0..<pages {
+                context.beginPage()
+                colors[index % colors.count].setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 100, height: 100))
+            }
+        }
+        return try XCTUnwrap(PDFDocument(data: data))
     }
 }

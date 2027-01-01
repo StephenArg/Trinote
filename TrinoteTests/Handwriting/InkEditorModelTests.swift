@@ -355,6 +355,18 @@ final class InkEditorModelTests: XCTestCase {
         XCTAssertFalse(model.document.serialized().contains("pdfs"))
     }
 
+    /// Issue #50: which menu item opened the picker is forgotten by the time a file is picked.
+    func testAPDFIsToldByItsContentOrItsName() throws {
+        let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 100, height: 100)).pdfData { $0.beginPage() }
+        let png = try XCTUnwrap(UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { _ in }.pngData())
+        XCTAssertTrue(HandwritingEditorView.isPDF(data: pdf, filename: "MTA_Sensys_9110674_A5_screen.pdf"))
+        XCTAssertTrue(HandwritingEditorView.isPDF(data: pdf, filename: "Manual"))
+        XCTAssertTrue(HandwritingEditorView.isPDF(data: Data([0xEF, 0xBB, 0xBF]) + pdf, filename: "Manual"), "the header may come a little later")
+        XCTAssertTrue(HandwritingEditorView.isPDF(data: Data(), filename: "SCAN.PDF"), "so the message is about a PDF")
+        XCTAssertFalse(HandwritingEditorView.isPDF(data: png, filename: "Photo.png"))
+        XCTAssertFalse(HandwritingEditorView.isPDF(data: Data(), filename: "Photo.heic"))
+    }
+
     func testTurnedPDFPagesLieOnTurnedSheets() throws {
         let pdf = PDFDocument()
         let page = try XCTUnwrap(PDFPage(image: UIGraphicsImageRenderer(size: CGSize(width: 612, height: 792)).image { _ in }))

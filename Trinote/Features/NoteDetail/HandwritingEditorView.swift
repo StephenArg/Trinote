@@ -166,10 +166,9 @@ struct HandwritingEditorView: View {
             isPresented: Binding(get: { fileImport != nil }, set: { if !$0 { fileImport = nil } }),
             allowedContentTypes: fileImport == .pdf ? [.pdf] : [.image]
         ) { result in
-            let kind = fileImport
-            fileImport = nil
+            // `fileImport` is `nil` by now: the picker closes before it says what was picked.
             guard case .success(let url) = result else { return }
-            Task { await addFile(at: url, isPDF: kind == .pdf) }
+            Task { await addFile(at: url) }
         }
         .fullScreenCover(item: $pictureCrop) { request in
             HandwritingPictureCropView(picture: request.picture, start: request.start) { edit in
@@ -389,19 +388,27 @@ struct HandwritingEditorView: View {
         await addImage(data: data, filename: filename, mime: mime)
     }
 
-    private func addFile(at url: URL, isPDF: Bool) async {
+    private func addFile(at url: URL) async {
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url) else {
-            failureMessage = isPDF ? Self.pdfFailed(url.lastPathComponent) : Self.imageFailed(url.lastPathComponent)
+        let filename = url.lastPathComponent
+        let data = try? Data(contentsOf: url)
+        let isPDF = Self.isPDF(data: data ?? Data(), filename: filename)
+        guard let data else {
+            failureMessage = isPDF ? Self.pdfFailed(filename) : Self.imageFailed(filename)
             return
         }
         if isPDF {
-            await addPDF(data: data, filename: url.lastPathComponent)
+            await addPDF(data: data, filename: filename)
         } else {
             let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-            await addImage(data: data, filename: url.lastPathComponent, mime: mime)
+            await addImage(data: data, filename: filename, mime: mime)
         }
+    }
+
+    /// Whether a picked file is a PDF, by its first bytes or its name (Trilium's `isPdf` goes by type or name).
+    static func isPDF(data: Data, filename: String) -> Bool {
+        data.prefix(1024).range(of: Data("%PDF-".utf8)) != nil || filename.lowercased().hasSuffix(".pdf")
     }
 
     /// Uploads a picture as an attachment of the note and puts it in the middle of the view (Trilium's `uploadImage`).
@@ -537,13 +544,8 @@ struct HandwritingEditorView: View {
         defer { busyMessage = nil }
         do {
             let attachmentId = try await client.uploadNoteAttachment(noteId: noteId, data: data, filename: filename, contentType: "application/pdf")
+            model.assets.setPDF(pdf, attachmentId: attachmentId)
             model.addPDF(attachmentId: attachmentId, pageSizes: sizes)
-            let loaded = await HandwritingAssetLoader.load(
-                for: model.document, into: model.assets,
-                imageData: { _ in nil },
-                fileData: { $0 == attachmentId ? data : nil }
-            )
-            if loaded { model.assetsChanged() }
         } catch {
             Log.api.error("Failed to add a PDF to a handwriting note: \(error)")
             failureMessage = Self.pdfFailed(filename)
@@ -553,10 +555,7 @@ struct HandwritingEditorView: View {
     /// The sheet each page of `pdf` lies on, turned as the page is shown.
     static func sheetSizes(of pdf: PDFDocument) -> [CGSize] {
         (0..<min(pdf.pageCount, InkFormat.maxSheets)).compactMap { index in
-            guard let page = pdf.page(at: index) else { return nil }
-            let box = page.bounds(for: .mediaBox).size
-            let turned = (page.rotation / 90) % 2 != 0
-            return InkEditorModel.sheetSize(ofPagePoints: turned ? CGSize(width: box.height, height: box.width) : box)
+            pdf.page(at: index).map { InkEditorModel.sheetSize(ofPagePoints: InkPDFFile.shownSize(of: $0)) }
         }
     }
 
@@ -1091,12 +1090,11 @@ enum HandwritingToolNames {
     }
 }
 
-/// Loads the pictures a handwriting note shows: its images, and the PDF pages that lie on its sheets.
+/// Loads what a handwriting note shows: its images, and the PDFs whose pages lie on its sheets.
 @MainActor
 enum HandwritingAssetLoader {
     /// The longest side a picture is kept at: more than a phone shows, less than fills its memory.
     static let maxImageSide: CGFloat = 2048
-    private static let maxPDFPageSide: CGFloat = 2400
 
     /// Loads what `document` needs and `store` lacks. `imageData` gives an image attachment's bytes, `fileData` any
     /// attachment's. Returns whether anything new was loaded.
@@ -1120,20 +1118,10 @@ enum HandwritingAssetLoader {
             changed = true
         }
         guard document.layout == .pages else { return changed }
-        var pdfs: [String: PDFDocument] = [:]
-        for sheet in document.sheets {
-            guard let source = sheet.pdf, store.pdfPage(source, isDark: false) == nil else { continue }
-            if pdfs[source.attachmentId] == nil, let data = await fileData(source.attachmentId), let pdf = PDFDocument(data: data), !pdf.isLocked {
-                pdfs[source.attachmentId] = pdf
-            }
-            guard let page = pdfs[source.attachmentId]?.page(at: source.page) else { continue }
-            let bounds = page.bounds(for: .mediaBox)
-            let scale = maxPDFPageSide / max(bounds.width, bounds.height, 1)
-            let picture = page.thumbnail(of: CGSize(width: bounds.width * scale, height: bounds.height * scale), for: .mediaBox)
-            if let cgImage = picture.cgImage {
-                store.setPDFPage(cgImage, source: source)
-                changed = true
-            }
+        for attachmentId in Set(document.sheets.compactMap { $0.pdf?.attachmentId }) where !store.hasPDF(attachmentId: attachmentId) {
+            guard let data = await fileData(attachmentId), let pdf = PDFDocument(data: data), !pdf.isLocked else { continue }
+            store.setPDF(pdf, attachmentId: attachmentId)
+            changed = true
         }
         return changed
     }

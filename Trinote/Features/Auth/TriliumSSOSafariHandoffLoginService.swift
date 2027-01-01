@@ -19,7 +19,7 @@ final class TriliumSSOSafariHandoffLoginService {
         SSOHandoffInbox.prepare()
 
         let startURL = TriliumSSOHandoff.startURL(baseURL: baseURL, nonce: nonce)
-        try await Self.verifyHandlerExists(at: startURL)
+        try await Self.verifyHandler(at: startURL, baseURL: baseURL)
 
         let opened = await UIApplication.shared.open(startURL)
         guard opened else { throw SSOLoginError.invalidURL }
@@ -64,24 +64,50 @@ final class TriliumSSOSafariHandoffLoginService {
         return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorHTTPTooManyRedirects
     }
 
-    private static func verifyHandlerExists(at url: URL) async throws {
-        var request = URLRequest(url: url)
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.timeoutInterval = 15
-        request.httpShouldHandleCookies = false
+    /// Asks for the handoff page once before Safari does, to say what is missing on the server rather than leave the
+    /// person with a bare line of text or an empty page there. What it can't judge is left to Safari.
+    static func verifyHandler(
+        at url: URL,
+        baseURL: URL,
+        session: URLSession = .shared,
+        timeout: TimeInterval = 15
+    ) async throws {
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-            if (300...399).contains(status) { return }
-            let body = String(data: data, encoding: .utf8) ?? ""
-            if TriliumSSOHandoff.responseIndicatesMissingHandler(body) {
-                throw SSOLoginError.handlerMissing
+            let (data, response) = try await session.data(for: preflightRequest(url, timeout: timeout))
+            guard let response = response as? HTTPURLResponse, !(300...399).contains(response.statusCode) else { return }
+            if let problem = TriliumSSOHandoff.setupProblem(
+                status: response.statusCode,
+                contentType: response.value(forHTTPHeaderField: "Content-Type"),
+                body: String(data: data, encoding: .utf8) ?? ""
+            ) {
+                throw problem
             }
         } catch let error as SSOLoginError {
             throw error
+        } catch let error as URLError where error.code == .timedOut {
+            // Trilium never answers for a note with the label that isn't a backend script. A server that is slow or
+            // out of reach doesn't answer its health check either.
+            if await isHealthy(baseURL: baseURL, session: session, timeout: timeout) {
+                throw SSOLoginError.handlerNeverAnswers
+            }
+            Log.auth.debug("SSO handoff preflight skipped: the server didn't answer in time")
         } catch {
             if isRedirectLoop(error) { return }
             Log.auth.debug("SSO handoff preflight skipped: \(error.localizedDescription)")
         }
+    }
+
+    private static func isHealthy(baseURL: URL, session: URLSession, timeout: TimeInterval) async -> Bool {
+        let url = baseURL.appendingPathComponent("api").appendingPathComponent("health-check")
+        guard let (data, response) = try? await session.data(for: preflightRequest(url, timeout: min(timeout, 5))) else { return false }
+        return TriliumSSOHandoff.isHealthy(status: (response as? HTTPURLResponse)?.statusCode ?? -1, body: data)
+    }
+
+    private static func preflightRequest(_ url: URL, timeout: TimeInterval) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.timeoutInterval = timeout
+        request.httpShouldHandleCookies = false
+        return request
     }
 }

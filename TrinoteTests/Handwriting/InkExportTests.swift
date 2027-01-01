@@ -92,6 +92,22 @@ final class InkExportTests: XCTestCase {
         XCTAssertEqual(reader.nodes.filter { $0.name == "use" }.count, 2)
     }
 
+    func testEachPageOfAPDFIsInTheFile() throws {
+        let pdf = try TestPDF.make(pages: 2, colors: [.red, .blue])
+        let model = InkEditorModel(document: InkDocument(content: ##"{"version":2,"paper":"blank","objects":[]}"##), assets: InkAssetStore())
+        model.assets.setPDF(pdf, attachmentId: "pdf1")
+        model.addPDF(attachmentId: "pdf1", pageSizes: HandwritingEditorView.sheetSizes(of: pdf))
+        let export = InkExport(document: model.document, assets: model.assets)
+
+        let images = read(try XCTUnwrap(export.svg())).nodes.filter { $0.name == "image" }
+        XCTAssertEqual(images.map { $0.attributes["height"] }, ["2400", "2400"], "at their largest")
+        XCTAssertEqual(Set(images.compactMap { $0.attributes["xlink:href"] }).count, 2, "each page its own")
+
+        let file = try XCTUnwrap(PDFDocument(data: try XCTUnwrap(export.pdf(title: "Note"))))
+        XCTAssertEqual(file.pageCount, 2)
+        XCTAssertNotNil(export.png())
+    }
+
     func testNumbersAreShort() {
         XCTAssertEqual([0, 1.5, -0.05, 12.345, 100, -3.999].map { InkExport.number($0) }, ["0", "1.5", "-0.05", "12.35", "100", "-4"])
     }

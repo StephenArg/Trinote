@@ -124,11 +124,6 @@ final class InkEditorModel {
         InkScene(document: document, assets: assets, appearance: appearance, excluding: excluding, noteTitle: noteTitle)
     }
 
-    /// Draws everything again: pictures have loaded into `assets`.
-    func assetsChanged() {
-        onChange?(nil)
-    }
-
     /// How many sheets the note has, with the empty one after the last written on.
     var pageCount: Int { document.pageCount }
 

@@ -13,6 +13,8 @@ struct HandwritingNoteView: View {
     var attachmentsLoaded = false
     let client: (any TriliumClientProtocol)?
     let viewModel: NoteDetailViewModel
+    /// Whether the pages are zoomed in, so that a finger moves them.
+    var onZoomedChanged: (Bool) -> Void = { _ in }
 
     /// The widest the saved picture is drawn: an A4 page at 96 dpi, the size of a page in Trilium (`PAGE_WIDTH`).
     static let maxPictureWidth: CGFloat = 794
@@ -65,8 +67,15 @@ struct HandwritingNoteView: View {
         Group {
             if let scene {
                 VStack(spacing: 0) {
-                    InkPagesView(scene: scene, revision: sceneRevision) { pagesHeight = $0 }
-                        .frame(height: pagesHeight)
+                    InkPagesView(
+                        scene: scene,
+                        revision: sceneRevision,
+                        noteId: note.noteId,
+                        onHeightChanged: { pagesHeight = $0 },
+                        onZoomedChanged: onZoomedChanged
+                    )
+                    .frame(height: pagesHeight)
+                    .onDisappear { onZoomedChanged(false) }
                     if document?.isNewerThanSupported == true { newerVersionNotice }
                 }
             } else if json != nil {
